@@ -360,7 +360,8 @@ static void dirty(R r) {
   for (int y = r.y0 / TS; y <= (r.y1 - 1) / TS; y++) memset(r_dt + y * TW + r.x0 / TS, 1, (r.x1 - 1) / TS - r.x0 / TS + 1);
 }
 static void dirty_all(void) { dirty(CANVAS); }
-static int r_tint(void) { return A.tool == T_SELPEN || A.tool == T_SELERASE; }
+static int r_refining;
+static int r_tint(void) { return !r_refining && (A.tool == T_SELPEN || A.tool == T_SELERASE); }
 static const u32 *composite(void) {
   static int was[9]; int now[9] = {D.w, D.h, D.cur, D.f, (int)D.bg, A.play ? 0 : A.onion, r_tint(),A.onion_alpha,A.onion_side}, live = 0, any = 0;
   if (r_op.k && (r_op.ctx[0] != D.cur || r_op.ctx[1] != D.lay || r_op.ctx[2] != D.f)) ras_commit();
@@ -504,22 +505,27 @@ static inline u8 r_near(const u8 *a,const u8 *u,const u8 *b,int l,int i,int r,u8
   if(diag)d=MAX(d,MAX(MAX(u[l]^k,u[r]^k),MAX(b[l]^k,b[r]^k)));
   return MAX(c,d)^k;
 }
-static void r_extrema(u8 *restrict d,const u8 *a,const u8 *u,const u8 *b,int w,u8 k,int diag) {
-  d[0]=r_near(a,u,b,0,0,w>1,k,diag);
-  for(int i=1;i<w-1;i++)d[i]=r_near(a,u,b,i-1,i,i+1,k,diag);
-  if(w>1)d[w-1]=r_near(a,u,b,w-2,w-1,w-1,k,diag);
+static void r_extrema(u8 *restrict d,const u8 *a,const u8 *u,const u8 *b,int w,u8 k,int diag,int step) {
+  for(int i=0;i<MIN(step,w);i++)d[i]=r_near(a,u,b,0,i,MIN(i+step,w-1),k,diag);
+  if(diag)for(int i=step;i<w-step;i++)d[i]=r_near(a,u,b,i-step,i,i+step,k,1);
+  else for(int i=step;i<w-step;i++)d[i]=r_near(a,u,b,i-step,i,i+step,k,0);
+  for(int i=MAX(step,w-step);i<w;i++)d[i]=r_near(a,u,b,i-step,i,w-1,k,diag);
 }
 static int r_expand(u8 *m,int stride,int w,int h,int px,const u8 *lim) {
-  u8 *t=malloc(2*w);
+  int n=abs(px),box=n/2,cross=n-box;
+  u8 *t=malloc(w*MIN(h,lim?2:cross+1));
   if(!t)return 0;
-  FR(i,abs(px)) {
+  for(int i=0;i<n;) {
+    int diag=lim?i&1:i>=cross,step=lim?1:diag?MIN(n-i,2*(i-cross)+1):MIN(cross-i,MAX(1,i));
+    int rows=MIN(h,step+1);
     FR(y,h) {
-      u8 *d=t+(y&1)*w,*a=m+y*stride;
-      r_extrema(d,a,y?a-stride:a,y+1<h?a+stride:a,w,px<0?255:0,i&1);
+      u8 *d=t+(y%rows)*w;
+      r_extrema(d,m+y*stride,m+MAX(0,y-step)*stride,m+MIN(h-1,y+step)*stride,w,px<0?255:0,diag,step);
       if(lim)FR(j,w)d[j]=MIN(d[j],lim[y*stride+j]);
-      if(y)memcpy(a-stride,t+(!(y&1))*w,w);
+      if(y>=step)memcpy(m+(y-step)*stride,t+(y-step)%rows*w,w);
     }
-    memcpy(m+(h-1)*stride,t+((h-1)&1)*w,w);
+    for(int y=MAX(h-step,0);y<h;y++)memcpy(m+y*stride,t+y%rows*w,w);
+    i+=step;
   }
   return free(t),1;
 }
@@ -539,6 +545,66 @@ static void sel_grow(int px) {
   u8 *m=r_mask(D.sel);
   if(!m || !r_morph(m,px,0))return r_unmask(m),toast("Not enough memory to change the selection");
   undo_push(),r_seltake(m);
+}
+static u8 *r_previous(void) {
+  for(int i=r_pos-1;i>=0;i--) {
+    Doc *d=r_h+i;
+    if(d->w==D.w && d->h==D.h && d->cur==D.cur && d->sel && d->sel!=D.sel)return d->sel;
+  }
+  return 0;
+}
+static void sel_restore(void) {
+  u8 *m=r_previous();
+  if(m)++*SELH(m),undo_push(),r_seltake(m);
+}
+typedef struct { int smooth,shift,border,contrast,opacity; float feather; } Refine;
+static const Refine r_natural={.opacity=100};
+static void r_margin(u8 *m,int stride,R b,int px) {
+  if(b.x0>=px && b.y0>=px && b.x1<=D.w-px && b.y1<=D.h-px)return;
+  int w=b.x1-b.x0;
+  FR(y,b.y1-b.y0) {
+    if(y+b.y0<px || y+b.y0>=D.h-px)memset(m,0,w);
+    else {
+      if(b.x0<px)memset(m,0,MIN(w,px-b.x0));
+      if(b.x1>D.w-px) { int n=MIN(w,b.x1+px-D.w);memset(m+w-n,0,n); }
+    }
+    m+=stride;
+  }
+}
+static void r_levels(u8 *p,int w,int h,float slope,float opacity) {
+  u8 lut[256];
+  FR(i,256)lut[i]=(u8)(CL((i-127.5f)*slope+127.5f,0,255)*opacity+.5f);
+  FR(y,h) { FR(x,w)p[x]=lut[p[x]];p+=D.w; }
+}
+static int r_refine(u8 *m,R src,R *prev,Refine v) {
+  float smooth=v.smooth*.6f,blur=v.feather*.6f;
+  int pad=MAX(0,v.shift)+r_pad(smooth)+r_pad(blur)+1;
+  R b=isect(RR(src,pad),CANVAS);
+  int w=b.x1-b.x0,h=b.y1-b.y0;
+  if(!m || empty(b))return 0;
+  if(memcmp(prev,&b,sizeof b))for(int y=prev->y0;y<prev->y1;y++)memset(m+y*D.w+prev->x0,0,prev->x1-prev->x0);
+  *prev=b;
+  for(int y=b.y0;y<b.y1;y++)memcpy(m+y*D.w+b.x0,D.sel+y*D.w+b.x0,w);
+  u8 *p=m+b.y0*D.w+b.x0;
+  if(smooth>0) {
+    if(!r_soft(p,D.w,w,h,smooth))return 0;
+    r_levels(p,w,h,MAX(2,v.smooth*2),1);
+  }
+  if(v.shift && !r_expand(p,D.w,w,h,v.shift,0))return 0;
+  if(v.shift<0)r_margin(p,D.w,b,-v.shift);
+  if(v.border) {
+    u8 *t=malloc(w*h);
+    if(!t)return 0;
+    FR(y,h)memcpy(t+y*w,p+y*D.w,w);
+    if(!r_expand(t,w,w,h,-v.border,0))return free(t),0;
+    r_margin(t,w,b,v.border);
+    FR(y,h)FR(x,w)p[y*D.w+x]-=t[y*w+x];
+    free(t);
+  }
+  if(blur>0 && !r_soft(p,D.w,w,h,blur))return 0;
+  if(v.contrast || v.opacity!=100)r_levels(p,w,h,v.contrast==100?255:100.f/(100-v.contrast),v.opacity*.01f);
+  SELH(m)[1]=++r_serial;
+  return 1;
 }
 static int r_block(int i) { int s = i; if (CS.l[i].kind == L_FOLDER) while (s && CS.l[s - 1].depth > CS.l[i].depth) s--; return s; }
 static u32 *r_sample(int lay) {
@@ -713,7 +779,7 @@ static int r_fringe(Flood *f,R b) {
   if(!t)return 0;
   FR(y,h) {
     u8 *d=t+(y&1)*w,*a=m+y*D.w;
-    r_extrema(d,a,y?a-D.w:a,y+1<h?a+D.w:a,w,0,0);
+    r_extrema(d,a,y?a-D.w:a,y+1<h?a+D.w:a,w,0,0,1);
     if(f->edge==1 && memcmp(d,a,w))
       FR(x,w)if(d[x] && !a[x])d[x]=255-r_diff(r_read(f,b.x0+x,b.y0+y),f->key);
     if(y)memcpy(a-D.w,t+(!(y&1))*w,w);

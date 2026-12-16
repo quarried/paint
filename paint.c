@@ -544,7 +544,7 @@ API(app_flush) void app_flush(void) {
   tb_autosave(),tb_list();
 }
 
-API(app_suspend) void app_suspend(void) { if(ui.dlg==DLG_FILT)u_close(0); app_key(0,0,0), ras_commit(), f_finish(), app_flush(); }
+API(app_suspend) void app_suspend(void) { if(u_previewing())u_close(0); app_key(0,0,0), ras_commit(), f_finish(), app_flush(); }
 
 #if defined(PTM_ICONS) || defined(PTM_TEST)
 static void host_open(void) {}

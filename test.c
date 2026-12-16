@@ -10,6 +10,12 @@ static void host_save(const char *k,const void *p,int n) {
   file.n=0,put(&file,p,n);
 }
 static void input(void) {
+  FR(web,2) {
+    offline_copy=web?u_defaults:0;
+    u_defaults();
+    FR(i,LEN(u_keys))if(u_keys[i])FR(j,i)assert(u_keys[i]!=u_keys[j]);
+  }
+  offline_copy=0,u_defaults();
   assert(A.force.phi==.5f);
   u_cal.active=A.sensor=DEV_FORCE,u_cal.mode=2,u_cal.lo=1;
   A.raw=.03f,u_record(0),A.raw=.22f,u_record(1),u_record(2);
@@ -117,6 +123,35 @@ static void fills(void) {
   assert(D.sel && D.sel[34] && !D.sel[22] && !D.sel[30*D.w+34]);
   undo(),A.hardedge=0,A.tol=32;
   puts("Flood spans, gap repair, soft fill and folder opacity passed");
+}
+static void refinement(void) {
+  doc_new(207,119),u_tool(T_RECTSEL);
+  int x=99,y=62;
+  ras_down(x,y,1),ras_move(x+1,y+1,1),ras_up();
+  u8 *m=r_mask(0);
+  R prev={0},src=r_maskbox(D.sel);
+  for(int i=1;i<=99;i+=7) {
+    assert(r_refine(m,src,&prev,(Refine){.shift=i,.opacity=100}));
+    FR(j,D.h)FR(k,D.w) {
+      int a=abs(k-x),b=abs(j-y);
+      assert(m[j*D.w+k]==(MAX(a,b)<=i && a+b<=i+i/2?255:0));
+    }
+  }
+  r_unmask(m),sel_all(),u_do(UC_REFINE);
+  assert(r_refining && ui.dlg==DLG_REFINE);
+  u_ref.value.border=5,m=u_refmask();
+  FR(j,D.h)FR(i,D.w)assert(m[j*D.w+i]==(MIN(MIN(i,j),MIN(D.w-1-i,D.h-1-j))<5?255:0));
+  u_close(1),undo();
+  assert(D.sel[y*D.w+x] && r_pos<r_top);
+  u_do(UC_REFINE),u_ref.value=(Refine){.shift=-2,.feather=12,.contrast=48,.opacity=75};
+  assert(u_refmask() && u_ref.m[y*D.w+x]==191);
+  u_close(0),redo();
+  assert(!D.sel[y*D.w+x]);
+  sel_none(),lay_add(L_RASTER);
+  assert(!D.sel);
+  u_do(UC_RESELECT);
+  assert(D.sel && D.sel[0] && !D.sel[y*D.w+x]);
+  puts("Selection edges, border, preview and reselect passed");
 }
 static void stamps(void) {
   doc_new(96,96),u_tool(T_STAMP);
@@ -309,6 +344,6 @@ static void exchange(void) {
 int main(void) {
   app_boot(1280,800,1,0);
   FR(i,3)app_frame(16*i);
-  input(),pixels(),marquee(),fills(),adjustments(),filtering(),stamps(),paths(),artwork(),exchange();
+  input(),pixels(),marquee(),fills(),refinement(),adjustments(),filtering(),stamps(),paths(),artwork(),exchange();
   return 0;
 }
