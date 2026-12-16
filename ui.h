@@ -1604,13 +1604,13 @@ static void u_pxpen(int t) {
   if (VEC && !(LY.mask && LY.medit)) toast("Choose a raster layer for pixels");
 }
 static void u_pixelmode(int on) {
-  static Brush old[2]; static int tool, stab, snap, grid, wrap, tol, gap; static float feather;
+  static Brush old[2]; static int tool, stab, snap, grid, wrap, tol, gap, hard; static float feather;
   if (on) {
-    old[0] = A.b[T_PENCIL], old[1] = A.b[T_ERASER], tool = A.tool, stab = A.stab, snap = A.snap, grid = ui.o.grid, wrap = A.wrap, tol = A.tol, gap = A.gap, feather = A.feather;
+    old[0] = A.b[T_PENCIL], old[1] = A.b[T_ERASER], tool = A.tool, stab = A.stab, snap = A.snap, grid = ui.o.grid, wrap = A.wrap, tol = A.tol, gap = A.gap, feather = A.feather,hard=A.hardedge,A.hardedge=1;
     u_pxpen(T_ERASER), u_pxpen(T_PENCIL);
     ui.o.grid = 1, A.stab = A.snap = A.tol = A.gap = A.feather = 0, A.pixelperfect = 1;
   } else {
-    A.b[T_PENCIL] = old[0], A.b[T_ERASER] = old[1], A.stab = stab, A.snap = snap, ui.o.grid = grid, A.wrap = wrap, A.tol = tol, A.gap = gap, A.feather = feather, A.shade = 0;
+    A.b[T_PENCIL] = old[0], A.b[T_ERASER] = old[1], A.stab = stab, A.snap = snap, ui.o.grid = grid, A.wrap = wrap, A.tol = tol, A.gap = gap, A.feather = feather, A.shade = 0,A.hardedge=hard;
     u_tool(tool);
   }
 }
@@ -2305,6 +2305,7 @@ static void u_settings(R *r) {
     if (u_lineable(tool) && (VEC || tool>=T_PEN)) u_linebutton(u_cut(&head,'r',ui.big?120:76),tool);
     u_icon(u_cut(&head, 'l', 24), tool, 0), u_text(head, u_tools[tool].name, 0, 0x1f4d7a);
     if (tool == T_STAMP) { stamp_panel(r); return; }
+    if(tool==T_WAND || (tool==T_BUCKET && !VEC))if(u_check(u_row(r),"Smooth edges",!A.hardedge))A.hardedge^=1;
     if(tool==T_RECTSEL || tool==T_LASSO) {
       u_pickshape(u_row(r),tool,1);
       if(tool==T_RECTSEL && A.marquee<SEL_ROW) {
@@ -2325,6 +2326,7 @@ static void u_settings(R *r) {
     if (tool == T_GRAD || (tool >= T_ARROW && tool <= T_INK) || (VEC && tool == T_BUCKET)) u_paints(r);
   }
   FR(i, LEN(u_opts)) if (u_opts[i].tools >> tool & 1) {
+    if((tool==T_BUCKET && VEC) || (u_opts[i].off==AO(gap) && !A.contig))continue;
     if (u_opts[i].off == AO(width) && u_istext(tool)) continue;
     int ty = u_opts[i].type, o = u_opts[i].off; if (u_opts[i].group != group) group = u_opts[i].group, open = u_head(r, u_groups[group], 7 + group);
     if (!open || (!ui.o.input && ((o==BO(tsize) || o==BO(tdens)) && !(A.devices&DEV_TILT)))) { ui.id+=4; continue; }

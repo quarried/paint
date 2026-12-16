@@ -92,6 +92,32 @@ static void marquee(void) {
   undo(),u_selshape(T_LASSO,0);
   puts("Marquee shapes, preview and polygon lasso passed");
 }
+static void fills(void) {
+  doc_new(769,33),u_tool(T_BUCKET);
+  Cel *c=key_cur()->c;
+  u32 ink=A.col[0]=HX(0xe83366);
+  A.tol=0,A.hardedge=1;
+  FR(x,D.w)if(x&1)for(int y=1;y<D.h;y++)tile_own(c,x/TS,0)[y*TS+x%TS]=~0u;
+  ras_down(0,0,1),ras_up();
+  FR(y,D.h)FR(x,D.w)assert(pixel(x,y)==(y && (x&1)?~0u:ink));
+  undo();
+  FR(x,D.w)assert(pixel(x,2)==(x&1?~0u:0));
+  doc_new(85,63);
+  c=key_cur()->c;
+  FR(y,63)if(y!=30)tile_own(c,0,0)[TS*y+34]=~0u;
+  A.gap=4,A.feather=3;
+  ras_down(11,30,1),ras_up();
+  assert(pixel(9,17)==ink && !pixel(75,27));
+  assert(pixel(33,28)>>24 && pixel(33,28)>>24<255);
+  undo(),A.gap=A.feather=0;
+  u_tool(T_WAND);
+  ras_down(2,2,1),ras_up();
+  assert(D.sel && D.sel[70] && !D.sel[34]);
+  undo(),LY.depth=1,lay_add(L_FOLDER),LY.depth=0,sel_from_layer();
+  assert(D.sel && D.sel[34] && !D.sel[22] && !D.sel[30*D.w+34]);
+  undo(),A.hardedge=0,A.tol=32;
+  puts("Flood spans, gap repair, soft fill and folder opacity passed");
+}
 static void stamps(void) {
   doc_new(96,96),u_tool(T_STAMP);
   FR(i,LEN(sg_names))FR(j,12) {
@@ -283,6 +309,6 @@ static void exchange(void) {
 int main(void) {
   app_boot(1280,800,1,0);
   FR(i,3)app_frame(16*i);
-  input(),pixels(),marquee(),adjustments(),filtering(),stamps(),paths(),artwork(),exchange();
+  input(),pixels(),marquee(),fills(),adjustments(),filtering(),stamps(),paths(),artwork(),exchange();
   return 0;
 }
