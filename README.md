@@ -32,6 +32,6 @@ Pushing a release tag builds and attaches only `index.html`. For a portable copy
 
 ## Exchange
 
-Supported formats include PSD, PSB, SAI 1 and 2, Procreate, Krita, OpenRaster, XCF, Aseprite, SVG, PDF, EPS, OpenDocument, TIFF, EXR, PNG, JPEG, WebP, GIF and APNG. Clip Studio and PDF-compatible Illustrator documents are import only.
+Supported formats include PSD, PSB, SAI 1 and 2, Clip Studio, Procreate, Krita, OpenRaster, XCF, Aseprite, SVG, PDF, EPS, OpenDocument, TIFF, EXR, PNG, JPEG, WebP, GIF and APNG. PDF-compatible Illustrator documents are import only.
 
-The canvas uses 8-bit RGBA. Other editors’ effects, text, brushes and timelines may be approximated or rasterized. SAI linework is experimental. Availability of additional system codecs varies by device.
+The canvas uses 8-bit RGBA. Other editors’ effects, text, brushes and timelines may be approximated or rasterized. SAI linework and CLIP export are experimental. CLIP saves the current frame as raster layers, folders and masks. Availability of additional system codecs varies by device.

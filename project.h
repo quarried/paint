@@ -20,15 +20,18 @@ static Img j_paint(int i, int f, int *x, int *y, int raw) {
   return (Img){s.p, s.w, s.h};
 }
 static Img j_img(int i, int f, int *x, int *y) { return j_paint(i, f, x, y, 0); }
-static int j_end(int ok, u32 bg) {
+static int j_finish(int ok, u32 bg, int active) {
+  int n=CS.nl;
   Layer *l = CS.l; ok = ok && CS.nl && !j_full(); D.bg = bg;
   if (ok && !bg && !strcmp(l->name, "Paper") && l->kind == L_RASTER && l->vis && !l->depth && l->nk == 1 && !l->mask && l->lock && l->op == 255 && !l->blend) {
     Cel *c = l->k->c; u32 p = c->t[0] ? *c->t[0]->px : 0; int same = !!p; FR(y, D.h) for (int x = 0; same && x < D.w; x++) { Tile *t = c->t[y / TS * TW + x / TS]; same = t && t->px[y % TS * TS + x % TS] == p; }
     if (same && CS.nl > 1) D.bg = unpremul(p), cel_free(c), free(l->k), memmove(l, l + 1, sizeof *l * --CS.nl);
   }
   D.lay = CS.nl - 1; while (D.lay > 0 && (CS.l[D.lay].kind == L_FOLDER || !CS.l[D.lay].vis)) D.lay--;
+  if (active>0 && active<=n) D.lay=MAX(0,active-1-(n-CS.nl));
   return doc_end(ok), ok;
 }
+static int j_end(int ok,u32 bg) { return j_finish(ok,bg,0); }
 static int j_done(int ok) { return j_end(ok, 0); }
 typedef struct { u16 tag, off; u8 size, type; float max; } JF;
 typedef struct { int cel, at; u32 tile; } JRef;

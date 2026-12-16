@@ -305,6 +305,46 @@ static void artwork(void) {
   free(a.p),free(q.p),free(b.p);
   puts("SVG symbols, type and effects matched");
 }
+static void studios(void) {
+  doc_begin(519,259);
+  int n=D.w*D.h;
+  D.bg=HX(0xafd7c5);
+  Layer *l=j_lay(L_RASTER,"Base",1,0,255,1);
+  u32 *p=malloc(n*4);
+  FR(i,n)p[i]=RGBA(i&255,i/D.w,90,255);
+  cel_blit(l->k->c,&(Img){p,D.w,D.h},0,0);
+  l->mask=r_mask(0);
+  FR(i,n)l->mask[i]=i%256;
+  l=j_lay(L_RASTER,"Ink",2,B_MULTIPLY,153,1);
+  l->alock=1,l->mask=r_mask(0),l->mhide=1;
+  FR(i,n)l->mask[i]=i%519<315?255:i%256;
+  cel_blit(l->k->c,&(Img){p,90,80},199,138),free(p);
+  j_lay(L_FOLDER,"Fold",1,B_PASS,255,1)->open=0;
+  j_lay(L_FOLDER,"All",0,0,255,1);
+  j_lay(L_RASTER,"Spare",0,0,255,0)->lock=1;
+  D.lay=1,doc_end(1);
+  Img ref=i2_flat();
+  const char *ext[]={"art.clip","art.sai","art.procreate"};
+  int (*write[])(Buf *)={cl_save,st_write1,st_writepro};
+  FR(k,3) {
+    Buf b={0};
+    assert(write[k](&b));
+    doc_new(16,16),app_mode(1);
+    assert(app_file(ext[k],b.p,b.n));
+    free(b.p);
+    assert(D.w==519 && D.h==259 && D.lay==1 && !strcmp(LY.name,"Ink") && CS.nl==5);
+    if(!k) {
+      assert(D.bg==HX(0xafd7c5) && !CS.l[2].open && CS.l[2].blend==B_PASS && !CS.l[4].vis && CS.l[4].lock);
+      assert(LY.mask && LY.mhide && LY.depth==2 && LY.alock && LY.op==153 && LY.blend==B_MULTIPLY);
+      FR(i,n)assert(CS.l[0].mask[i]==i%256 && LY.mask[i]==(i%519<315?255:i%256));
+      Img after=i2_flat();
+      assert(!memcmp(ref.p,after.p,n*4));
+      free(after.p);
+    }
+  }
+  free(ref.p);
+  puts("CLIP layers and masks, active layers in CLIP, SAI and Procreate passed");
+}
 static void exchange(void) {
   doc_begin(96,64);
   Layer *l=j_lay(L_RASTER,"Background",0,0,255,1);
@@ -344,6 +384,6 @@ static void exchange(void) {
 int main(void) {
   app_boot(1280,800,1,0);
   FR(i,3)app_frame(16*i);
-  input(),pixels(),marquee(),fills(),refinement(),adjustments(),filtering(),stamps(),paths(),artwork(),exchange();
+  input(),pixels(),marquee(),fills(),refinement(),adjustments(),filtering(),stamps(),paths(),artwork(),studios(),exchange();
   return 0;
 }

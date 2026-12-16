@@ -148,8 +148,7 @@ static int st_procreate(const char *name,const u8 *d,int n) {
   int width=rot>=3?h:w,height=rot>=3?w:h;
   doc_begin(width,height);
   int ok=st_layers(&a,z,k_prop(&z,"unwrappedLayers").k==13?"unwrappedLayers":"layers",0);
-  ok=j_end(ok,bg);
-  if (ok && a.chosen && !as_image()) D.lay=MIN(a.chosen,CS.nl)-1;
+  ok=j_finish(ok,bg,a.chosen);
   if (!ok && (z.brush=k_prop(&z,"composite")).k==13) {
     doc_begin(width,height);
     ok=j_done(st_tiles(&a,z,j_lay(L_RASTER,"Composite",0,0,255,1),0,1));
@@ -244,7 +243,7 @@ typedef struct { int id,target; } StLink;
 typedef struct { int id,w,h,cols,rows,planes; u32 bg; u8 key[40]; } StPlane;
 typedef struct { const u8 *key; Rd data; } StChunk;
 typedef struct { int id; u8 key[40]; } StPath;
-typedef struct { int w,h,root,missing,objects,work; size_t masks; Buf layers,mips,info,planes,chunks,preview,paths,text; } StClip;
+typedef struct { int w,h,root,missing,objects,work,current,chosen; size_t masks; Buf layers,mips,info,planes,chunks,preview,paths,text; } StClip;
 static u32 st_rgb(const u8 *p) { return RGBA(p[0],p[4],p[8],255); }
 static int st_key(const u8 *p,const char *s) {
   for (;*s;s++,p+=2) if (*p || p[1]!=*s) return 0;
@@ -252,7 +251,7 @@ static int st_key(const u8 *p,const char *s) {
 }
 static int st_cb(void *ctx,int t,StFields *f) {
   StClip *c=ctx; const int *v=f->v;
-  if (t==1 && !c->w) c->w=v[0], c->h=v[1], c->root=v[2];
+  if (t==1 && !c->w) c->w=v[0], c->h=v[1], c->root=v[2],c->current=v[3];
   if (t==2) {
     StLayer l={v[0],v[2],v[3],v[4],v[5],CL(v[6],-65536,65536),CL(v[7],-65536,65536),CL(v[8],-65536,65536),CL(v[9],-65536,65536),v[10],v[11],v[12],v[13],v[14],v[15],v[16]};
     l.dx=l.x,l.dy=l.y,l.path=v[29];
@@ -481,13 +480,14 @@ static int st_objects(StClip *c,Layer *l,StLayer *p) {
   Cel *g=l->k->c; g->s=o.s,g->ns=o.ns,l->kind=L_VECTOR,c->objects+=o.ns,vec_cache(g);
   return 1;
 }
+static const u8 cl_modes[]={B_NORMAL,B_DARKEN,B_MULTIPLY,B_BURN,B_SHADE,B_SUB,B_DARKER,B_LIGHTEN,B_SCREEN,B_DODGE,B_DODGE,B_LUMI,B_LUMI,B_LIGHTER,B_OVERLAY,B_SOFT,B_HARD,B_VIVID,B_LUMISHADE,B_PIN,B_HMIX,B_DIFF,B_EXCLUDE,B_HUE,B_SAT,B_COLOR,B_LIGHT,[30]=B_PASS,[36]=B_DIVIDE};
 static int st_clayers(StClip *c,int id,int depth) {
-  static const u8 modes[]={B_NORMAL,B_DARKEN,B_MULTIPLY,B_BURN,B_SHADE,B_SUB,B_DARKER,B_LIGHTEN,B_SCREEN,B_DODGE,B_DODGE,B_LUMI,B_LUMI,B_LIGHTER,B_OVERLAY,B_SOFT,B_HARD,B_VIVID,B_LUMISHADE,B_PIN,B_HMIX,B_DIFF,B_EXCLUDE,B_HUE,B_SAT,B_COLOR,B_LIGHT,[30]=B_PASS,[36]=B_DIVIDE};
   while (id) {
     StLayer *p=st_index(c->layers,sizeof *p,id); if (!p || p->used || depth>60 || j_full()) return 0;
     p->used=1; int group=p->folder&1;
     if (group && !st_clayers(c,p->child,depth+1)) return 0;
-    Layer *l=j_lay(group?L_FOLDER:L_RASTER,*p->name?p->name:group?"Group":"Layer",depth,(u32)p->mode<LEN(modes)?modes[p->mode]:0,(CL(p->op,0,256)*255+128)/256,p->vis&1);
+    Layer *l=j_lay(group?L_FOLDER:L_RASTER,*p->name?p->name:group?"Group":"Layer",depth,(u32)p->mode<LEN(cl_modes)?cl_modes[p->mode]:0,(CL(p->op,0,256)*255+128)/256,p->vis&1);
+    if (p->id==c->current) c->chosen=CS.nl;
     l->lock=p->lock&1,l->alock=!!(p->lock&16),l->clip=!!p->clip,l->open=!(p->folder&16);
     if (!group) {
       int have=!p->solid && st_plane(c,l,p->mip,p->x,p->y,0,p->kind==1584?p->paper:0);
@@ -517,7 +517,7 @@ static int st_clip(const char *name,const u8 *d,int n) {
     if (!memcmp(t+4,"SQLi",4)) { db=(Rd){v,size}; break; }
     if (size>=56 && !memcmp(t+4,"Exta",4) && k_be(v,8)==40 && k_be(v+48,8)<=(u64)size-56) put(&c.chunks,&(StChunk){v+8,{v+56,size-56}},sizeof(StChunk));
   }
-  StTable t[]={{0},{"Canvas","CanvasWidth CanvasHeight CanvasRootFolder"},
+  StTable t[]={{0},{"Canvas","CanvasWidth CanvasHeight CanvasRootFolder CanvasCurrentLayer"},
     {"Layer","MainId LayerName LayerNextIndex LayerFirstChildIndex LayerType LayerFolder LayerOffsetX LayerOffsetY LayerMaskOffsetX LayerMaskOffsetY LayerRenderMipmap LayerLayerMaskMipmap LayerLock LayerClip LayerOpacity LayerVisibility LayerComposite LayerRenderOffscrOffsetX LayerRenderOffscrOffsetY DrawToRenderOffscreenType LayerMaskOffscrOffsetX LayerMaskOffscrOffsetY DrawColorEnable DrawColorMainRed DrawColorMainGreen DrawColorMainBlue GradationFillInfo LayerEffectAttached LayerEffectInfo VectorNormalStrokeIndex TextLayerString TextLayerAttributes TextLayerStringArray TextLayerAttributesArray"},
     {"Mipmap","MainId BaseMipmapInfo"},{"MipmapInfo","MainId Offscreen"},{"Offscreen","MainId Attribute BlockData"},{"CanvasPreview","ImageData"},{"VectorObjectList","MainId VectorData"},{0}};
   int ok=db.n && st_db(db.p,db.n,t,&c,st_cb) && z_dim(c.w,c.h);
@@ -535,7 +535,7 @@ static int st_clip(const char *name,const u8 *d,int n) {
         st_reference(m),free(m.p),original=1;
       }
     }
-    ok=j_done(ok);
+    ok=j_finish(ok,0,c.chosen);
     if (ok && (c.missing || c.objects)) {
       toast(c.missing?(original?"Unavailable layers. See Original preview":"Some layers were unavailable in this file"):original?"Fonts and brushes may differ. See Original preview":"Editable text and strokes may look different"),j_lost=1;
     }
@@ -755,11 +755,10 @@ static int st_sai(const char *name,const u8 *d,int n) {
       ids=calloc(10000,sizeof *ids),doc_begin(w,h);
       ok=st_open1(&f,dir,tbl,&file,ids,src,0);
       if (ok && st_find(root,"subtbl")) ok=st_file(&f,st_find(root,"sublayers"),&dir) && st_file(&f,st_find(root,"subtbl"),&tbl) && st_open1(&f,dir,tbl,&file,ids,src,1);
-      ok=j_done(ok);
-      if (ok && !as_image()) {
-        FR(i,CS.nl) if (ids[i]==chosen) D.lay=i;
-        if (f.lost) toast("Some SAI layer effects are unavailable"),j_lost=1;
-      }
+      int active=0;
+      if (ok && chosen) FR(i,CS.nl) if (ids[i]==chosen) active=i+1;
+      ok=j_finish(ok,0,active);
+      if (ok && !as_image() && f.lost) toast("Some SAI layer effects are unavailable"),j_lost=1;
     }
   }
   free(ids),free(root.p),free(file.p),free(dir.p),free(tbl.p);
@@ -1530,10 +1529,11 @@ static int st_writepro(Buf *b) {
   if (ok && (s.loss || CS.nf>1)) toast("Procreate saved the current frame. Some features were rasterised or approximated");
   return ok && b->cap>=0;
 }
+#include "clip.h"
 static const Fmt studio_fmts[]={
   {"sut","Clip Studio brush settings",FM_OPEN|FM_BRUSH,st_sut,0},
   {"procreate","Procreate document",FM_OPEN|FM_SAVE|FM_PROJECT,st_procreate,st_writepro},
-  {"clip","Clip Studio Paint",FM_OPEN|FM_PROJECT,st_clip,0},
+  {"clip","Clip Studio Paint",FM_OPEN|FM_SAVE|FM_PROJECT,st_clip,cl_save},
   {"sai","PaintTool SAI",FM_OPEN|FM_SAVE|FM_PROJECT,st_sai,st_write1},
   {"sai2","PaintTool SAI 2",FM_OPEN|FM_SAVE|FM_PROJECT,st_sai2,st_write2},{0}
 };

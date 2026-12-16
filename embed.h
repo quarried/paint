@@ -22,7 +22,7 @@ static const char *fmt_info(const Fmt *f) {
   const char *e=f->ext;
   if (!strcmp(e,"pdf") || !strcmp(e,"odg") || !strcmp(e,"odp") || !strcmp(e,"fodg")) return "Document pages";
   if (!strcmp(e,"ai")) return "PDF-compatible files";
-  if (!strcmp(e,"clip")) return "Import only";
+  if (!strcmp(e,"clip")) return "Raster layers and masks";
   if (f->flags&FM_BRUSH) return f->save?"Brush preset":"Import presets";
   if (f->flags&FM_PALETTE) return f->save?"Palette":"Import colours";
   if (f->flags&FM_FONT) return "Import typeface";
