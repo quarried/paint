@@ -1,7 +1,9 @@
 system := $(shell uname -s)
+VERSION := 0.1.2
+version := -DPAINT_VERSION='"$(VERSION)"'
 bin := paint
 src := src/paint.c $(wildcard src/*.h) Makefile
-flags := -O3 -fno-math-errno -ffp-contract=off -fno-strict-aliasing -Wall -Wno-unused-function
+flags := $(version) -O3 -fno-math-errno -ffp-contract=off -fno-strict-aliasing -Wall -Wno-unused-function
 HOSTCC ?= cc
 
 ifeq ($(system),Darwin)
@@ -20,7 +22,7 @@ endif
 all: $(bin) index.html
 
 tmp = set -e; t=$$(mktemp -d); trap 'rm -rf "$$t"' EXIT;
-icons = $(HOSTCC) -DPTM_ICONS -Os -fno-strict-aliasing src/paint.c -o "$$t/icons" -lm;
+icons = $(HOSTCC) $(version) -DPTM_ICONS -Os -fno-strict-aliasing src/paint.c -o "$$t/icons" -lm;
 
 $(bin): $(src)
 	@pkg-config --exists sdl3 || { echo 'Install SDL3 development files and pkg-config'; exit 1; }
@@ -40,7 +42,7 @@ pwa: index.html
 	@echo "Built pwa/"
 
 install: $(bin)
-	@$(tmp) $(icons) sh src/install.sh install "$$t/icons"
+	@$(tmp) $(icons) sh src/install.sh install "$$t/icons" "$(VERSION)"
 
 uninstall:
 	@sh src/install.sh uninstall

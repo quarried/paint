@@ -736,7 +736,7 @@ static int h_quit(void) {
   return toast("Save the project to keep your work"),0;
 }
 int main(int argc, char **argv) {
-  SDL_SetAppMetadata("Paint", "0.1.1", "click.thunk.paint");
+  SDL_SetAppMetadata("Paint", PAINT_VERSION, "click.thunk.paint");
   SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS, "0"), SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0"), SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0"), SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
   SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1"), SDL_SetHint(SDL_HINT_MAC_SCROLL_MOMENTUM, "1");
   if (!SDL_Init(SDL_INIT_VIDEO)) return SDL_Log("%s", SDL_GetError()), 1;

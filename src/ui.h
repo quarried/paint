@@ -4390,7 +4390,10 @@ static void u_dlg(void) {
       else toast("Could not prepare Paint. Try again");
     }
   } else if (d == DLG_ABOUT) {
-    q=u_cut(&c,'t',38), u_iconx(u_cut(&q,'l',34),T_BRUSH,HX(0x1f4d7a),HX(0xb3d6f2)), u_textx(q,"Paint",0,HX(0x1f4d7a),24*ui.k);
+    q=u_cut(&c,'t',38),u_iconx(u_cut(&q,'l',34),T_BRUSH,HX(0x1f4d7a),HX(0xb3d6f2));
+    u_textx(q,"Paint",0,HX(0x1f4d7a),24*ui.k);
+    q.x0+=u_tw("Paint",24*ui.k)+DP(9),q.y0+=DP(7);
+    u_text(q,PAINT_VERSION,0,DIM);
     u_text(u_cut(&c,'t',22),"Paint, draw and animate.",0,TXT);
     u_text(u_cut(&c,'t',22),ui.big ? "Hold a tool for more options." : "Right-click a tool for more options.",0,DIM);
     q=u_cut(&c,'b',ui.big ? 40:25);
