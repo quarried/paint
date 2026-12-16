@@ -4,22 +4,25 @@ static Shape *sg_part(Stamp *d,u32 fill,u32 stroke,float width) {
   Shape q = {.kind=S_PATH,.m=ID,.alpha=1,.width=width};
   if (fill) q.fill = f_solid(fill);
   if (stroke && width>0) q.line=f_solid(stroke);
-  R_PUSH(d->s,d->n,q); return d->s+d->n-1;
+  return io_ok() && R_PUSH(d->s,d->n,q)?d->s+d->n-1:0;
 }
 static Shape *sg_path(Stamp *d,u32 fill,u32 stroke,float width,const char *path) {
-  Shape *s=sg_part(d,fill,stroke,width); vg_parse(s,path,0); return s;
+  Shape *s=sg_part(d,fill,stroke,width);
+  if(!s || !vg_parse(s,path,0))return io_limit(),(Shape *)0;
+  return s;
 }
 static void sg_tone(Shape *s,u32 end,float x,float y,float dx,float dy) {
-  s->fill.kind=P_LINEAR, s->fill.c[1]=end,s->fill.g=(M){dx,dy,-dy,dx,x,y};
+  if(s)s->fill.kind=P_LINEAR, s->fill.c[1]=end,s->fill.g=(M){dx,dy,-dy,dx,x,y};
 }
 static Shape *sg_oval(Stamp *d,u32 fill,u32 stroke,float width,float x,float y,float w,float h) {
   Shape *s = sg_part(d,fill,stroke,width); float a=w*.55228475f,b=h*.55228475f;
   Node q[]={{x,y-h,-a,0,a,0,1,1},{x+w,y,0,-b,0,b,1},{x,y+h,a,0,-a,0,1},{x-w,y,0,b,0,-b,1}};
-  s->n=r_dup(q,sizeof q),s->nn=4,s->closed=1; return s;
+  if(!s || !(s->n=r_dup(q,sizeof q)))return 0;
+  return s->nn=4,s->closed=1,s;
 }
 static Shape *sg_dot(Stamp *d,u32 c,float x,float y,float r) { return sg_oval(d,c,0,0,x,y,r,r); }
 static M sg_turn(float a,float x,float y) { float z=a*.0174532925199f,c=cosf(z),s=sinf(z); return f_about((M){c,s,-s,c,0,0},(V){x,y}); }
-static void sg_turnpart(Shape *p,float a,float x,float y) { f_xf(p,p,sg_turn(a,x,y)); }
+static void sg_turnpart(Shape *p,float a,float x,float y) { if(p)f_xf(p,p,sg_turn(a,x,y)); }
 static Surf sg_icon(int n,int round) {
   const char *base=round?"M24 2H76C91 2 98 9 98 24V76C98 91 91 98 76 98H24C9 98 2 91 2 76V24C2 9 9 2 24 2Z":"M0 0H100V100H0Z";
   const char *handle="M40 46C50 35 72 15 79 15Q86 15 83 22C78 33 60 51 54 57Q50 49 40 46Z";
@@ -58,9 +61,10 @@ static SgOpt sg = {SG_PETS,0,5,52,0,0,1,144,0,100,1,100};
 #define SG_GREEN HX(0x42c36d)
 static Shape *sg_ray(Stamp *d,u32 fill,u32 edge,float rim,float x,float y,float r,float a,int n,float inner,float tangent) {
   Shape *s=sg_part(d,fill,edge,rim); int k=n*(inner!=1?2:1);
+  if(!s || !resize_array(&s->n,k,sizeof(Node)))return 0;
   FR(i,k) {
     float t=6.283185307f*(i/(float)k+a/360.f),sn=sinf(t),cs=cosf(t),h=i&1?r*inner:r,w=MIN(tangent*r*3/n,.91f*h*tanf(1.5707963f/n));
-    f_node(s,(Node){x+h*sn,y-h*cs,-w*cs,-w*sn,w*cs,w*sn,1,!i});
+    s->n[s->nn++]=(Node){x+h*sn,y-h*cs,-w*cs,-w*sn,w*cs,w*sn,1,!i};
   }
   return s->closed=1,s;
 }
@@ -68,7 +72,7 @@ static const u32 sg_colors[]={
   SG_INK,~0u,HX(0xffedca),HX(0xffb168),HX(0xff703c),HX(0xf14950),SG_PINK,HX(0xffb5ce),HX(0xd74285),HX(0x925aec),HX(0xcda4ff),HX(0x4868d8),HX(0x2199f0),HX(0x68d5ff),HX(0xc5efff),HX(0x36c2c5),HX(0x147f77),SG_GREEN,HX(0x99dc59),HX(0xfff59b),SG_GOLD,HX(0xff942d),HX(0xb8663d),HX(0x79403b),HX(0x868da8),HX(0xced7e2),HX(0x564751)
 };
 static Shape *sg_finish(Shape *s,u32 c) {
-  if (c&&c!=SG_INK) s->fill.c[0]=mix(c,~0u,42),sg_tone(s,mix(c,SG_DARK,24),43,19,13,69);
+  if(s && c && c!=SG_INK)s->fill.c[0]=mix(c,~0u,42),sg_tone(s,mix(c,SG_DARK,24),43,19,13,69);
   return s;
 }
 static void sg_layers(Stamp *d,const char *p) {
@@ -87,6 +91,7 @@ static void sg_layers(Stamp *d,const char *p) {
       memcpy(a,p,n),a[n]=0,p+=n;
       s=sg_path(d,fill,stroke,w,a);
     }
+    if(!s)return;
     if (*p=='|') p++;
     if (!flat && fill) sg_finish(s,c);
   }
@@ -96,9 +101,10 @@ static void sg_bright(Stamp *d,float x,float y,float r) {
   sg_dot(d,SG_INK,x,y,r),sg_dot(d,~0u,x-r*.29f,y-r*.34f,r*.32f);
 }
 static void sg_lips(Stamp *d,float y,int open) {
+  int first=d->n;
   sg_path(d,open?SG_DARK:0,SG_INK,3,open?"M31 56Q50 62 69 56Q67 79 50 79Q33 79 31 56Z":"M37 62Q50 77 63 62");
   if (open) sg_path(d,SG_PINK,0,0,"M38 70Q50 63 62 70Q50 85 38 70Z");
-  for(int i=d->n-1-open;i<d->n;i++) {
+  for(int i=first;i<d->n;i++) {
     Shape *s=d->s+i; f_xf(s,s,(M){1,0,0,1,0,y-62});
   }
 }
@@ -110,7 +116,8 @@ static void sg_smile(Stamp *d,int k) {
     int x=31+38*i;
     if (k<4||k==9) sg_oval(d,0x889366ff,0,0,x-5+10*i,57,9,5);
     if (k==3) {
-      Shape *p=sg_path(d,HX(0xfa3854),SG_DARK,4,sg_heart); f_xf(p,p,(M){.29f,0,0,.29f,x-14.5f,27});p->width=1.4f;
+      Shape *p=sg_path(d,HX(0xfa3854),SG_DARK,4,sg_heart); if(!p)return;
+      f_xf(p,p,(M){.29f,0,0,.29f,x-14.5f,27});p->width=1.4f;
     } else if (k==10) {
       if (!i) sg_layers(d,"-aM11 32H89V40L85 41Q79 69 57 50L53 40H47L43 50Q21 69 15 41L11 40Z|~bM23 44 30 37M27 48 38 37M62 44 69 37");
     } else if (k==11) {
@@ -200,7 +207,7 @@ static void sg_flower(Stamp *d,int k) {
     int u=k==5&&n==4?(i*2)%4+i/2:i;
     float t=(u+.5f*j)*360.f/n,v=j?.67f:1,w=v*MIN(k==5?1.03f:1.4f,(.64f+sg.depth*.006923f)*MIN(1.15f,(float)petals[k]/n));
     u32 hue=j?mix(c,k==9?HX(0x4acfff):SG_GOLD,95):c;
-    Shape *s=sg_path(d,hue,mix(hue,SG_INK,130),1.65f,blades[k]);
+    Shape *s=sg_path(d,hue,mix(hue,SG_INK,130),1.65f,blades[k]);if(!s)return;
     sg_tone(s,k==4?HX(0x3554b8):mix(c,HX(0xec4671),k==3?104:78),50,8,0,42);
     f_xf(s,s,(M){w,0,0,v,50-50*w,50-50*v});
     sg_turnpart(s,t,50,50);
@@ -209,7 +216,7 @@ static void sg_flower(Stamp *d,int k) {
   if (k==2||k==5||k==7) FR(i,10) {
     float t=.62831853f*i,x=50+sinf(t)*17,y=50+cosf(t)*17;
     u32 z=k==2?HX(0xbd3d63):SG_INK;
-    Shape *s=sg_part(d,0,z,1.45f);
+    Shape *s=sg_part(d,0,z,1.45f);if(!s)return;
     vg_node(s,(V){50,50},1),vg_node(s,(V){x,y},0);
     sg_dot(d,z,x,y,2.1f);
   }
@@ -405,7 +412,7 @@ static void sg_weather(Stamp *d,int k) {
   if (k==6) {
     FR(i,6) {
       float r=43-5.6f*i;
-      Shape *s=sg_part(d,0,sg_colors["fvurmj"[i]-'a'],sg.mode==3?1.65f:6.3f);
+      Shape *s=sg_part(d,0,sg_colors["fvurmj"[i]-'a'],sg.mode==3?1.65f:6.3f);if(!s)return;
       vg_node(s,(V){50-r,68},1);vg_arc(s,(V){50-r,68},(V){50+r,68},r,r,0,0,1);
     }
     sg_layers(d,"bM8 75Q-3 70 8 61Q13 51 23 61Q33 60 36 75ZM64 75Q66 60 76 61Q86 51 92 61Q103 70 92 75Z"); return;
@@ -417,13 +424,13 @@ static void sg_weather(Stamp *d,int k) {
     if (!k) { sg_bright(d,40,46,4),sg_bright(d,60,46,4),sg_layers(d,"~aM43 57Q50 64 57 57"); return; }
   }
   const char *cloud="M24 66C-1 64 0 34 22 33C19 9 62 0 68 29Q80 26 82 38C101 38 102 66 80 66Z";
-  Shape *p=sg_path(d,k==4?HX(0x9eb2d1):~0u,SG_INK,2.5f,cloud);
+  Shape *p=sg_path(d,k==4?HX(0x9eb2d1):~0u,SG_INK,2.5f,cloud);if(!p)return;
   sg_tone(p,k==4?HX(0x6a7599):HX(0xbcdffd),50,31,0,36);
   if (k<=2) f_xf(p,p,(M){1,0,0,1,0,k==2?19:11});
   else if(k==4) sg_layers(d,"uM47 50H67L51 70H61L34 96 42 76H31Z");
   else FR(i,4) {
     int x=25+i*18,y=i&1?87:77;
-    if(k==3)sg_oval(d,HX(0x2f9afa),0,0,x,y,3,7),sg_turnpart(d->s+d->n-1,25,x,y);
+    if(k==3)sg_turnpart(sg_oval(d,HX(0x2f9afa),0,0,x,y,3,7),25,x,y);
     else sg_ray(d,HX(0x318cd5),0,0,x,y,8,0,6,.42f,0);
   }
 }
@@ -434,8 +441,9 @@ static void sg_decor(Stamp *d,int k,u32 c) {
   if (k<8){
     int n=sg.sides+2;
     float arc=(k==6?116:168)*.017453293f, span=35*arc/n;
-    sg_part(d,0,c,1.6f);
-    Shape *leaves=sg_part(d,c,0,0),*stem=d->s+d->n-2;
+    if(!sg_part(d,0,c,1.6f))return;
+    Shape *leaves=sg_part(d,c,0,0);if(!leaves)return;
+    Shape *stem=leaves-1;
     leaves->closed=leaves->nonzero=1;
     FR(j,2){
       float sign=j?1:-1, a=sign*arc;
@@ -472,14 +480,14 @@ static void sg_form(Stamp *d,int pg,int k,const char *name,u32 c) {
     float r=lo+(hi-lo)*(u-.1f)*1.25f;
     float bend=(float[]){0,0,0,0,.5f,.4f,.24f,0,.75f,0,.85f,0}[k];
     if (k==7) {
-      Shape *s=sg_part(d,c,0,0);
+      Shape *s=sg_part(d,c,0,0);if(!s)return;
       FR(i,4*n) {
         float a=(i+.5f)*6.2831853f/(4*n),rad=i%4==0||i%4==3?43:43*r;
         vg_node(s,(V){50+sinf(a)*rad,50-cosf(a)*rad},!i);
       }
       s->closed=1;
     } else {
-      Shape *s=sg_ray(d,c,0,0,50,50,44,0,n,r,bend);
+      Shape *s=sg_ray(d,c,0,0,50,50,44,0,n,r,bend);if(!s || s->nn!=2*n)return;
       if(k==2||k==8||k==9||k==10)FR(i,n) {
         float t=i*6.2831853f/n, a=t+3.14159265f/n;
         Node *p=s->n+i*2,*q=p+1;
@@ -511,10 +519,11 @@ static void sg_form(Stamp *d,int pg,int k,const char *name,u32 c) {
   else if(k==1){
     Shape *s=sg_part(d,c,0,0);float z=44*u,t=.55228475f*z;
     Node a[]={{6+z,6,-t,0,0,0,1,1},{94-z,6,0,0,t,0,1},{94,6+z,0,-t,0,0,1},{94,94-z,0,0,0,t,1},{94-z,94,t,0,0,0,1},{6+z,94,0,0,-t,0,1},{6,94-z,0,t,0,0,1},{6,6+z,0,0,0,-t,1}};
-    s->n=r_dup(a,sizeof a),s->nn=8,s->closed=1;
+    if(!s || !(s->n=r_dup(a,sizeof a)))return;
+    s->nn=8,s->closed=1;
   } else if (k==2)sg_oval(d,c,0,0,50,50,45,45);
   else if(k==3) {
-    Shape *s=sg_dot(d,c,50,50,44);
+    Shape *s=sg_dot(d,c,50,50,44);if(!s)return;
     FR(i,4) {
       Node p=s->n[i]; float r=1-u;
       p.x=50+(p.x-50)*r,p.y=50+(p.y-50)*r,p.ix*=r,p.iy*=r,p.ox*=r,p.oy*=r;
@@ -523,11 +532,12 @@ static void sg_form(Stamp *d,int pg,int k,const char *name,u32 c) {
   }
   else {
     Shape *s=sg_part(d,k==6?c:0,k==6?0:c,k==4?CL(15.f/sg.sides,.8f,4.f):4);
+    if(!s)return;
     if(k==4) {
       int n=sg.sides*10;
       FR(i,n+1){
         float q=6.2831853f*i/10.f,r=44.f*i/n,h=.212f*r;
-        vg_node(s,(V){50+sinf(q)*r,50-cosf(q)*r},!i);
+        vg_node(s,(V){50+sinf(q)*r,50-cosf(q)*r},!i);if(!io_ok())return;
         Node *a=s->n+i;a->ox=cosf(q)*h,a->oy=sinf(q)*h,a->ix=-a->ox,a->iy=-a->oy;
       }
     } else {
@@ -555,7 +565,10 @@ static const char *sg_crease(int pg,int k) {
   return 0;
 }
 static Stamp sg_build(int pg,int k) {
-  Stamp d={0};const char *p=sg_names[pg][k];u32 c=A.col[0];
+  Stamp d={0};
+  if((unsigned)pg>=LEN(sg_names) || (unsigned)k>=12)return d;
+  if(!io_begin(0))return io_end(),d;
+  const char *p=sg_names[pg][k];u32 c=A.col[0];
   if (pg<SG_SMILE) sg_form(&d,pg,k,p,c);
   else if(pg==SG_SMILE)sg_smile(&d,k);
   else if(pg==SG_PETS)sg_pets(&d,k);
@@ -564,6 +577,7 @@ static Stamp sg_build(int pg,int k) {
   else sg_layers(&d,p+strlen(p)+1);
   const char *crease=sg_crease(pg,k);
   if(crease)sg_path(&d,0,sg.mode==1?c:sg.mode==2?A.col[1]:mix(c,(54*CH(c,0)+183*CH(c,1)+19*CH(c,2))>32000?HX(0):~0u,174),3,crease);
+  if(!io_end())return sg_drop(&d),d;
   FR(i,d.n){
     Shape *s=d.s+i; s->width*=sg.rim;
     if(pg==SG_GEOM&&k==4)s->width=MIN(s->width,34.f/sg.sides);
@@ -618,6 +632,7 @@ static void sg_thumb_at(R r,int pg,int k,int j) {
   if(!s->p || icon[j].key!=h || n!=icon[j].n) {
     free(s->p);*s=r_surf(n,n); if(!s->p)return;
     Stamp b=sg_build(pg,k);
+    if(!b.n){free(s->p);*s=(Surf){0};return;}
     float size=n*.93f/MAX(1,sg.aspect*.01f);
     M m=sg_matrix(n*.5f,n*.5f,size,sg.tilt,sg.aspect,sg.flip);
     Box box=f_nil;FR(i,b.n)box=f_jbox(box,f_box(b.s+i,m,0,1));
@@ -687,7 +702,7 @@ static void stamp_quick(R r) {
   u_slide(r,0,&sg.size,1,2048,"Size %.0f",3);
 }
 static R sg_bounds;
-static void stamp_drag(Key *k, V d) {
+static void sg_place(Key *k,V d) {
   float r=hypotf(d.x,d.y),size=sg.size,angle=sg.tilt;
   if (r>f_tol()*.48f) {
     if (A.mods&MOD_SHIFT) angle+=atan2f(d.y,d.x)*57.29578f;
@@ -707,30 +722,49 @@ static void stamp_drag(Key *k, V d) {
   }
   f_show(k,join(a,sg_bounds));sg_bounds=a;
 }
-static void stamp_begin(void) {
-  Stamp b=sg_build(sg.page,sg.item);
-  if(!b.n)return;
-  f_desel(); Key *k=f_begin();
-  if(!k)return sg_drop(&b);
-  Cel *c=k->c;
-  int raster=f_ras_layer();
+static void stamp_drag(Key *k,V d) {
+  if(k && io_begin(0))sg_place(k,d);
+  if(!k || !io_end())vec_cancel(),toast("Stamp cancelled");
+}
+static int sg_insert(Cel *c,Stamp *b) {
+  int raster=f_ras_layer(),grouped=!raster && sg.group && b->n>1;
   if(raster)while(c->ns)f_del(c,c->ns-1);
-  F.i=c->ns,F.mode=G_STAMP,F.copies=f_ncopies();
-  if(!raster && sg.group && b.n>1) {
+  F.i=c->ns,F.copies=f_ncopies();
+  int n=grouped?1:b->n;
+  if(!resize_array(&c->s,(size_t)c->ns+F.copies*n,sizeof(Shape)))return 0;
+  if(grouped) {
     Cel *group=cel_new();
-    group->s=b.s,group->ns=b.n;
+    if(!group)return 0;
+    group->s=b->s,group->ns=b->n,*b=(Stamp){0};
     vec_cache(group);
     int id=f_newsym(sg_names[sg.page][sg.item],L_VECTOR,group);
+    if(id<0)return cel_free(group),0;
     Shape s=f_inst(id,ID);s.alpha=sg.opacity*.01f;
-    FR(j,F.copies)f_put(c,c->ns,s);
+    FR(j,F.copies)c->s[c->ns++]=s;
   } else {
-    FR(j,F.copies)FR(i,b.n){
-      b.s[i].sel=!raster;
-      if(!raster || b.n==1)b.s[i].alpha=sg.opacity*.01f;
-      f_put(c,c->ns,j?f_dup(b.s+i):b.s[i]);
+    FR(i,n) {
+      Shape s=b->s[i];s.sel=!raster;
+      if(!raster || n==1)s.alpha=sg.opacity*.01f;
+      c->s[c->ns++]=s;
     }
-    free(b.s);
+    b->n=0;
+    for(int j=1;j<F.copies;j++)FR(i,n) {
+      c->s[c->ns++]=f_dup(c->s+F.i+i);
+      if(!io_ok())return 0;
+    }
   }
-  sg_bounds=(R){0};stamp_drag(k,(V){0});
+  return 1;
+}
+static void stamp_begin(void) {
+  Stamp b=sg_build(sg.page,sg.item);
+  if(!b.n || !r_start(&stamp_back)){sg_drop(&b);F.down=0;return;}
+  Key *k=f_rebase(f_prepare());
+  if(k)f_desel();
+  if(k && sg_insert(k->c,&b)) {
+    F.mode=G_STAMP,F.pushed=1,sg_bounds=(R){0};
+    sg_place(k,(V){0});
+  } else io_limit();
+  sg_drop(&b);
+  if(!io_end())vec_cancel(),toast("Not enough memory to stamp");
 }
 #include "cursor.h"

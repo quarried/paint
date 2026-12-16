@@ -25,12 +25,12 @@ static FxAsset *uf_mask(void) {
   return a;
 }
 static void u_adjsel(int i) {
-  fx_stage.at=i,ui.dv[7]=0;
+  fx_stage.at=i,fi.dv[7]=0;
   if(!fx_stage.n)return;
   Adjust *q=fx_stage.fx+i;
   u_fload(q->kind,0),fx_data=q->data;
-  FR(j,3)ui.fv[j]=q->v[j]*MAX(1,u_fadj[q->kind][j].hi);
-  ui.dv[2]=ui.fv[0]==ui.fv[1];
+  FR(j,3)fi.fv[j]=q->v[j]*MAX(1,u_fadj[q->kind][j].hi);
+  fi.dv[2]=fi.fv[0]==fi.fv[1];
   blur_center=q->point;
   memcpy(fx_brush.c,q->ink.c,sizeof fx_brush.c);
   if(q->kind==F_SHEAR)fx_shear=q->data.curve[0];
@@ -46,11 +46,11 @@ static int uf_refresh(Adjust *q) {
 }
 static void u_adjwrite(void) {
   if(!fx_stage.n)return;
-  Adjust *p=fx_stage.fx+fx_stage.at,q=fx_adjust(ui.fk,u_fval(0),u_fval(1),u_fval(2));
-  int same=p->kind==ui.fk;
+  Adjust *p=fx_stage.fx+fx_stage.at,q=fx_adjust(fi.fk,u_fval(0),u_fval(1),u_fval(2));
+  int same=p->kind==fi.fk;
   if(same) {
-    FR(j,3)if(ui.fv[j]==p->v[j]*MAX(1,u_fadj[ui.fk][j].hi))q.v[j]=p->v[j];
-    if(ui.fk==F_GRADMAP)q.ink=p->ink;
+    FR(j,3)if(fi.fv[j]==p->v[j]*MAX(1,u_fadj[fi.fk][j].hi))q.v[j]=p->v[j];
+    if(fi.fk==F_GRADMAP)q.ink=p->ink;
     if(q.pattern==p->pattern && fx_assetkind(&q)==fx_assetkind(p) && fx_below(&q)==fx_below(p) &&
       (q.kind!=F_PASTEALPHA || q.v[2]==p->v[2]))q.asset=p->asset;
   }
@@ -63,7 +63,7 @@ static int u_adjadd(int k,int recall) {
   if(fx_stage.n>=FX_LIMIT)return toast("Layer filter limit reached"),0;
   FxAsset *mask=uf_mask();
   if(D.sel && !mask)return toast("Not enough memory for the selection"),0;
-  fx_stage.at=fx_stage.n++,ui.dv[7]=0;
+  fx_stage.at=fx_stage.n++,fi.dv[7]=0;
   Adjust *p=fx_stage.fx+fx_stage.at;
   *p=(Adjust){.kind=255,.mix=1,.mask=mask};
   u_fload(k,recall),u_adjwrite();
@@ -72,8 +72,8 @@ static int u_adjadd(int k,int recall) {
 static void uf_reset(void) {
   Adjust *a=fx_stage.fx+fx_stage.at;
   a->blend=0,a->mix=1;
-  u_fload(ui.fk,0);
-  if(ui.fk==F_GRADMAP)a->ink=fx_adjust(ui.fk,0,0,0).ink;
+  u_fload(fi.fk,0);
+  if(fi.fk==F_GRADMAP)a->ink=fx_adjust(fi.fk,0,0,0).ink;
 }
 static void u_fpreview(void) {
   u_adjwrite(),su_preview();

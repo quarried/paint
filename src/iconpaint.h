@@ -97,6 +97,11 @@ static void u_mark(R r,int i,u32 line,u32 fill,u32 accent) {
   if(n<2 || (unsigned)i>=I_N)return;
   int x=r.x0+(r.x1-r.x0-n)/2,y=r.y0+(r.y1-r.y0-n)/2;R b={x,y,x+n,y+n};
   if(!u_show(b,UH(i,n,line,fill,accent)))return;
+  if(u_theme==2) {
+    if(accent==HX(0x9bacc1))line=HX(0x858b94),fill=HX(0x5b6169);
+    else if(!accent) {if(line!=HX(0x144479) && line!=HX(0x12385d))line=u_letters(line);if(fill==~0u)fill=HX(0x34383e);}
+    else line=mix(line,~0u,149);
+  }
   Bitmap *g=cache[i%128];int j=0;
   while(j<4 && !(g[j].i==i && g[j].n==n && g[j].line==line && g[j].fill==fill && g[j].accent==accent))j++;
   if(j==4){

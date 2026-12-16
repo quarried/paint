@@ -1,4 +1,5 @@
 #include <stdarg.h>
+static int u_theme,u_dark;
 #include <stddef.h>
 static int v_sizes(int *, int *, int *, int *);
 static void lib_ink(int),lib_unstyle(void),lib_tip_preview(R,const Brush *,u32,float),lib_quick(R), lib_default_brush(int), lib_tick(void), lib_sample(R, const Brush *, u32), lib_preview(R, const Brush *, u32);
@@ -197,7 +198,7 @@ static Glyph *u_glyph(int ch,float em) {
 enum { M_HIT, M_ACT, M_HASH, M_DRAW }; enum { E_NONE, E_DOWN, E_MOVE, E_UP, E_RIGHT, E_WHEEL };
 enum { W_HOT = 1, W_HELD = 2, W_DOWN = 4, W_DRAG = 8, W_CLICK = 16, W_DBL = 32, W_RIGHT = 64, W_UP = 128 };
 enum { U_CANVAS = 1, ON = 1, FLAT = 2, OFF = 4 };
-enum { DK_TOOLS, DK_COLOR, DK_OPTIONS, DK_SWATCH, DK_GRAD, DK_BRUSH, DK_TEXTURE, DK_STYLE, DK_LAYERS, DK_NAV, DK_PROPS, DK_SYMBOLS, DK_PALETTE, DK_TIME, DK_HISTORY, DK_INFO, DK_N };
+enum { DK_TOOLS, DK_COLOR, DK_OPTIONS, DK_SWATCH, DK_GRAD, DK_BRUSH, DK_TEXTURE, DK_STYLE, DK_LAYERS, DK_NAV, DK_PROPS, DK_SYMBOLS, DK_PALETTE, DK_TIME, DK_HISTORY, DK_INFO, DK_FX, DK_N };
 enum { Z_CANVAS, Z_BAR, Z_LEFT, Z_MID, Z_DOCK, Z_TIME, Z_STATUS, Z_SHEET, Z_DLG, Z_POP, Z_TIP, Z_DOCS, Z_PANEL, Z_DRAG=Z_PANEL+DK_N, Z_N };
 enum { IN_NONE, IN_UI, IN_RAS, IN_VEC, IN_PAN, IN_ZOOM, IN_ROT, IN_SIZE, IN_SYM, IN_WARP, IN_PLANE, IN_LENS, IN_FOCUS };
 typedef struct { R r; u32 h; } Prim;
@@ -213,7 +214,7 @@ static struct {
   float z, rot; V c; int flip, fit, rev, saved;
   int guides[2][16], ng[2], gi, ga, go;
   int tgt, sp, si, sheet, fly, drag, dragto, tf0, cue; u32 seen[4];
-  struct { int ver, tile, tw, th, tx, ty, tc, ta, tsnap, bounds, zoomwheel, touch, lefty, tab[3], side, dock, shelf, hide, grid, mode, scale, mat, ruler, notips, input, density, basic; u8 slots[2][13]; u32 fold, pins, preset[20]; float wl, wm, wd, ht, fw, fh, fx, fy, ph; } o;
+  struct { int ver, tile, tw, th, tx, ty, tc, ta, tsnap, bounds, zoomwheel, touch, lefty, tab[3], side, dock, shelf, hide, grid, mode, scale, mat, ruler, notips, input, density, basic; u8 slots[2][13],theme,fixed; u32 fold, pins, preset[20]; float wl, wm, wd, ht, fw, fh, fx, fy, ph; } o;
 } ui;
 #ifdef __APPLE__
 static int u_apple=1;
@@ -225,7 +226,8 @@ API(app_decimal) int app_decimal(void) { return ui.edit && ui.decimal; }
 static struct { R start, at; V origin; int sec, id, paint; u32 *img,token; } u_win;
 static int u_accel=1;
 static struct { Prim *p; int n, cap; } u_z[Z_N]; static unsigned u_sections;
-static struct { float off,max; int parent,reveal; } u_sc[36+DK_N];
+static struct { float off,max; int parent,reveal; } u_sc[38+DK_N];
+enum { SC_GALLERY=36+DK_N, SC_FX };
 static int u_scrollid=-1,u_focus;
 enum { U_PIXEL=4, U_SIMPLE };
 #define BASIC (ui.o.mode==U_SIMPLE && !ui.big)
@@ -245,6 +247,17 @@ static void u_add(R r) {
   ui.dirty[ui.nd++] = r;
 }
 static void ui_dirty(void) { ui.wake = ui.expose = 1; }
+static void u_dropwindow(void);
+static void u_appearance(int n) {
+  ui.o.theme=n;
+  n=n?n-1:2*u_dark;
+  if(u_theme==n)return;
+  u_theme=n,u_dropwindow(),u_add((R){0,0,ui.w,ui.h}),ui_dirty();
+}
+API(app_theme) int app_theme(int dark) {
+  if(dark>=0)u_dark=!!dark,u_appearance(ui.o.theme);
+  return u_theme;
+}
 static int u_show(R r, u32 h) {
   r = isect(r, ui.clip); if (ui.mode < M_HASH || empty(r)) return 0;
   if (ui.mode == M_DRAW) return (!u_win.paint || u_win.paint < 0 || ui.sec == u_win.paint) && !empty(isect(r, ui.s.clip));
@@ -278,7 +291,8 @@ static R u_mid(R r, float w, float h) { int a = DP(w), b = DP(h); r.x0 += (r.x1 
 
 static inline u32 u_lerp(u32,u32,int);
 static int u_edge(void) { return ui.k>=2.75f?2:1; }
-static void u_band(R r,float rad,u32 c0,u32 c1,int top,int end,int rim) {
+#include "theme.h"
+static void u_rawband(R r,float rad,u32 c0,u32 c1,int top,int end,int rim) {
   R c=isect(r,ui.s.clip); c.y0=MAX(c.y0,top),c.y1=MIN(c.y1,end);
   if(empty(c) || !((c0|c1)>>24))return;
   int cap=MIN(r.x1-r.x0,r.y1-r.y0)/2;
@@ -307,23 +321,31 @@ static void u_band(R r,float rad,u32 c0,u32 c1,int top,int end,int rim) {
     else for(;x<z;x++)p[x]=over(p[x],col);
   }
 }
+static void u_band(R r,float rad,u32 a,u32 b,int top,int end,int rim) {
+  if(u_theme)a=u_finish(a),b=u_finish(b);
+  u_rawband(r,rad,a,b,top,end,rim);
+}
+static void u_rawfill(R r,float rad,u32 a,u32 b) {u_rawband(r,rad,a,b,r.y0,r.y1,0);}
 static void u_fill(R r,float rad,u32 c0,u32 c1) {u_band(r,rad,c0,c1,r.y0,r.y1,0);}
-static void u_box(R r,float rad,u32 c0,u32 c1,u32 line) {
+static void u_panelbox(R r,float rad,u32 c0,u32 c1,u32 line,int plain) {
   if(ui.mode<M_HASH || !u_show(r,UH(c0,c1,line,(u32)(rad*256))))return;
+  if(u_theme && !plain)c0=u_finish(c0),c1=u_finish(c1),line=u_finish(line);
   rad*=ui.k;
   if(line) {
     int d=u_edge(),hollow=(c0&c1)>>24!=255;
-    u_band(r,rad,line,line,r.y0,r.y1,hollow?d:0);
+    u_rawband(r,rad,line,line,r.y0,r.y1,hollow?d:0);
     r=u_in(r,d),rad=MAX(0,rad-d);
   }
-  u_fill(r,rad,c0,c1);
+  u_rawfill(r,rad,c0,c1);
 }
+static void u_box(R r,float rad,u32 a,u32 b,u32 line) {u_panelbox(r,rad,a,b,line,0);}
+static void u_rawbox(R r,float rad,u32 a,u32 b,u32 line) {u_panelbox(r,rad,a,b,line,1);}
 static Glyph *u_next(const char **s, float em) { int c = (u8)**s < 128 ? *(*s)++ : (int)utf_read(s); return u_glyph(c, em); }
 static int u_tw(const char *s, float em) { int w = 0; while (*s) w += u_next(&s, em)->adv; return w; }
 static void u_textx(R r, const char *s, int al, u32 c, float em) {
   if (ui.mode < M_HASH || !u_show(r, u_hash(s, (int)strlen(s)) ^ UH(al, c, (u32)(em * 4)))) return;
   int w = u_tw(s, em), x, room = r.x1 - r.x0, y = (r.y0 + r.y1 + (int)roundf(em * .7f)) / 2, cut = w > room;
-  x = cut || !al ? r.x0 : al == 1 ? r.x0 + (room - w) / 2 : r.x1 - w; c = premul(c); R k = isect(r, ui.s.clip); int dots = u_glyph(127, em)->adv;
+  x = cut || !al ? r.x0 : al == 1 ? r.x0 + (room - w) / 2 : r.x1 - w; c = premul(u_letters(c)); R k = isect(r, ui.s.clip); int dots = u_glyph(127, em)->adv;
   for (int last = 0; *s && !last;) {
     Glyph *g = u_next(&s, em); if (cut && x + g->adv > r.x1 - dots) g = u_glyph(127, em), last = 1;
     FR(j, g->a ? g->h : 0) { int v = y + g->y + j; if (v >= k.y0 && v < k.y1) FR(i, g->w) { int t = g->a[j * g->w + i], u = x + g->x + i; if (t && u >= k.x0 && u < k.x1) ui.s.p[v * ui.w + u] = over(ui.s.p[v * ui.w + u], scale8(c, t)); } }
@@ -333,6 +355,11 @@ static void u_textx(R r, const char *s, int al, u32 c, float em) {
 static void u_text(R r, const char *s, int al, u32 c) { u_textx(r, s, al, HX(c), ui.em); }
 #include "iconpaint.h"
 
+static void u_rawglaze(R r,float rad,u32 a,u32 b,u32 c,u32 d) {
+  int y=r.y0+((r.y1-r.y0)*9+10)/20;
+  u_rawband(r,rad,HX(a),HX(b),r.y0,y,0);
+  u_rawband(r,rad,HX(c),HX(d),y,r.y1,0);
+}
 static void u_glaze(R r,float rad,u32 a,u32 b,u32 c,u32 d) {
   int y=r.y0+((r.y1-r.y0)*9+10)/20;
   u_band(r,rad,HX(a),HX(b),r.y0,y,0);
@@ -359,18 +386,21 @@ static void u_skin(R r,int i) {
   };
   if(!u_show(r,0x76f30500u+i))return;
   const u32 *c=t[i]; float rad=3*ui.k; int d=u_edge();
-  u_fill(r,rad,HX(c[0]),HX(c[1])),r=u_in(r,d);
-  u_fill(r,rad-d,HX(c[2]),HX(c[3])),r=u_in(r,d);
-  u_glaze(r,rad-2*d,c[4],c[5],c[6],c[7]);
+  if(u_theme==2 && i<7)c=u_slates[i];
+  if(u_theme==1 && (!i || (i>=4 && i<7)))c=u_pearls[i?i-3:0];
+  u_rawfill(r,rad,HX(c[0]),HX(c[1])),r=u_in(r,d);
+  u_rawfill(r,rad-d,HX(c[2]),HX(c[3])),r=u_in(r,d);
+  u_rawglaze(r,rad-2*d,c[4],c[5],c[6],c[7]);
   if((i==1 || i==3 || i>=7) && !empty(r)) {
     R k=isect(ui.s.clip,r);
+    u32 glow=HX(i>=7?0xffd860:u_theme==2?0x41caff:0xecffff);
     float u=1.f/(r.x1-r.x0),v=2.f/(r.y1-r.y0);
     for(int y=MAX(k.y0,(r.y0+r.y1)/2);y<k.y1;y++) {
       u32 *p=ui.s.p+(size_t)y*ui.w;
       float dy=(r.y1-y-.5f)*v;
       for(int x=k.x0;x<k.x1;x++) {
         float dx=(2*x+1-r.x0-r.x1)*u,f=1-dx*dx-dy*dy;
-        if(f>0)p[x]=u_lerp(p[x],HX(i>=7?0xffd860:0xecffff),(int)(108*f*f));
+        if(f>0)p[x]=u_lerp(p[x],glow,(int)(108*f*f));
       }
     }
   }
@@ -402,6 +432,11 @@ static void u_line(V a,V b,float w,u32 c0,u32 c1,int dash,float phase) {
     u_line(a,m,w,c0,c1,dash,phase),u_line(m,b,w,c0,c1,dash,phase+(dash?l*.5f:0));return;
   }
   if(l<.01f || !u_show(r,u_hash((float[]){a.x,a.y,b.x,b.y,w,phase},24)^UH(c0,c1,dash)))return;
+  if(u_theme==2 && ui.sec!=Z_CANVAS) {
+    if(c0==HX(TXT) || c0==HX(0x2b3e54) || c0==HX(PALE))c0=u_letters(c0);
+    if(c0==HX(0xc5d9e7) || c0==HX(0xe2ecf7) || c0==HX(0xc1d5e3))c0=HX(0x474c52);
+    if(c0==HX(ACC) || c0==HX(0x185fa8) || c0==HX(0x28679b))c0=HX(0x68c6ff);
+  }
   R k=isect(r,ui.s.clip);
   float g=fabsf(hx?d.x:d.y)/l,pad=axis?0:e/g;
   d.x/=l,d.y/=l,c0=premul(c0),c1=premul(c1);
@@ -476,7 +511,7 @@ static void u_ramp(R r, const u32 *c, int n) {
 static void u_chip(R r,u32 c,int on) {
   int d=u_edge();
   u_box(r,1,HX(on?ACC:0x748fa7),HX(on?0x004780:0x55718c),0),r=u_in(r,d+on*ui.lw);
-  u_box(r,0,~0u,~0u,0),u_ramp(u_in(r,d),(u32[]){c,c},2);
+  u_rawbox(r,0,~0u,~0u,0),u_ramp(u_in(r,d),(u32[]){c,c},2);
 }
 static void u_recess(R r,float rad,int state) {
   if(!u_show(r,UH(0xfa117650u,(int)(rad*16),state)))return;
@@ -486,11 +521,13 @@ static void u_recess(R r,float rad,int state) {
   r=u_in(r,d),rad-=d;
   if(state==2)u_fill(r,rad,HX(0x84d8ff),HX(0xc1eeff)),r=u_in(r,d),rad-=d;
   int y=MIN(r.y1,r.y0+DP(3));
-  u_band(r,rad,HX(state?0xe7f4fc:0xe0eaf2),~0u,r.y0,y,0);
-  u_band(r,rad,~0u,~0u,y,r.y1,0);
+  u32 bg=u_theme==2?HX(0x25282d):~0u;
+  u_rawband(r,rad,HX(u_theme==2?0x141619:u_theme==1?0xe4e7e9:state?0xe7f4fc:0xe0eaf2),bg,r.y0,y,0);
+  u_rawband(r,rad,bg,bg,y,r.y1,0);
 }
 static void u_sunk(R r,float rad) {u_recess(r,rad,0);}
 static void u_shade(R r,Surf s) {
+  u32 shadow=HX(u_theme==2?0x040608:u_theme==1?0x232833:0x0c294a);
   R c=isect(u_in(r,-DP(6)),s.clip),hole=u_in(r,DP(5));
   float k=5*ui.k;
   for(int y=c.y0;y<c.y1;y++) {
@@ -499,7 +536,7 @@ static void u_shade(R r,Surf s) {
     for(int x=c.x0;x<c.x1;x++) {
       if(y>=hole.y0 && y<hole.y1 && x>=hole.x0 && x<hole.x1) { x=hole.x1-1;continue; }
       float dx=MAX(0,MAX(r.x0-x-.5f,x+.5f-r.x1)+k),a=u_clamp(2-sqrtf(dx*dx+dy*dy)/k);
-      if(a>0)p[x]=over(p[x],scale8(HX(0x0c294a),(int)(108*a*a+.5f)));
+      if(a>0)p[x]=over(p[x],scale8(shadow,(int)(108*a*a+.5f)));
     }
   }
 }
@@ -634,8 +671,9 @@ static int u_slide(R r, const char *t, float *v, float lo, float hi, const char 
   if(!empty(q)) {
     int tick=q.x1<in.x1-DP(6)-u_tw(value,ui.em);
     if(u_show(q,UH(0x9520b334,f,tick))) {
-      u_glaze(q,ui.k-d,down?0xb2e3f7:0xf2fcff,hot||down?0xbbeeff:0xd2ecff,down?0x64bff2:hot?0x78cff9:0x9bcff3,hot||down?0xb4f3ff:0xc6eaff);
-      if(tick)u_fill((R){MAX(q.x0,q.x1-d),q.y0,q.x1,q.y1},0,HX(hot||down?0x158dc9:0x5798c3),HX(0x276ca3));
+      if(u_theme==2)u_rawglaze(q,ui.k-d,down?0x285472:hot?0x4382a7:0x426e8d,down?0x245a78:hot?0x2b668c:0x335b78,down?0x08456c:hot?0x0a456e:0x1c405d,hot||down?0x126691:0x27587b);
+      else u_rawglaze(q,ui.k-d,down?0xb2e3f7:0xf2fcff,hot||down?0xbbeeff:0xd2ecff,down?0x64bff2:hot?0x78cff9:0x9bcff3,hot||down?0xb4f3ff:0xc6eaff);
+      if(tick)u_fill((R){MAX(q.x0,q.x1-d),q.y0,q.x1,q.y1},0,HX(u_theme==2?0x329ce8:hot||down?0x158dc9:0x5798c3),HX(u_theme==2?0x108ce3:0x276ca3));
     }
   }
   return in.x1-=DP(4),u_text(in,value,2,hi>lo?TXT:DIM),ch;
@@ -759,7 +797,8 @@ static void u_scrolled(int i, R v, R rest, R old) {
   if (u_sc[i].max > 0) ui.id--, v.x0 = v.x1 - DP(ui.big ? 4 : 8), u_sc[i].off = u_sc[i].max * u_bar(v, 1, u_sc[i].off / u_sc[i].max, (v.y1 - v.y0) / (v.y1 - v.y0 + u_sc[i].max));
 }
 
-static R u_port(void);
+static R u_port(void),dk_room(R);
+static R u_clearport;
 static M u_matrix(int align) {
   float c = cosf(ui.rot) * ui.z, s = sinf(ui.rot) * ui.z, g = ui.flip ? -1 : 1; M m = {g * c, g * s, -s, c, 0, 0}; V o = app(m, ui.c);
   R r=u_port();
@@ -838,7 +877,8 @@ static inline u32 u_lerp(u32 a, u32 b, int t) {
   uint64_t m = 0xff00ff00ff00ffULL, x = (a | (uint64_t)a << 24) & m, y = (b | (uint64_t)b << 24) & m;
   x = ((x * (256 - t) + y * t + 0x80008000800080ULL) >> 8) & m; return (u32)(x | (x >> 24));
 }
-static const u32 u_mats[][2] = {{0xd0e7fb, 0x8baccd}, {0xe2e5e8, 0xc3c8cc}, {0x99a1a9, 0x76818a}, {0x495565, 0x303b49}, {0xe3ddd4, 0xc7bbac}};
+static int u_backdrop(int i) { return i?i-1:u_theme==2?3:u_theme; }
+static const u32 u_mats[][2] = {{0xd0e7fb, 0x8baccd}, {0xe2e5e8, 0xc3c8cc}, {0x99a1a9, 0x76818a}, {0x505358, 0x303236}, {0xe3ddd4, 0xc7bbac}};
 typedef struct { int i, f; } USample;
 static inline USample u_spanpos(int64_t t, int n, int sharp) {
   int i = (int)((t-(1<<23))>>24);
@@ -971,7 +1011,8 @@ static void u_blit(R r, M m, int nav) {
     }
     int xa = (int)ceilf(CL(lo, r.x0, r.x1)), xb = (int)ceilf(CL(hi, xa, r.x1));
     if (!nav && (xa != r.x0 || xb != r.x1)) {
-      u32 base = u_lerp(HX(u_mats[ui.o.mat][0]), HX(u_mats[ui.o.mat][1]), 256 * (y-top) / height);
+      int mat=u_backdrop(ui.o.mat);
+      u32 base=u_lerp(HX(u_mats[mat][0]),HX(u_mats[mat][1]), 256 * (y-top) / height);
       int inset=shade-(y-top);
       if(top && inset>0)base=u_lerp(base,HX(0x334d64),42*inset*inset/(shade*shade));
       FR(side, 2) {
@@ -1136,15 +1177,15 @@ static void ov_mark(M m,V a,V b) {
 }
 static void ov_handle(V p, int kind) {
   p = u_scr(p); float r = (ui.big ? 6 : 3.5f) * ui.k; R b = {(int)(p.x - r), (int)(p.y - r), (int)(p.x - r) + (int)(2 * r), (int)(p.y - r) + (int)(2 * r)};
-  if (kind == 1 || kind == 2) u_ring(p, r, ui.lw * 1.2f, HX(ACC), kind == 1 ? HX(0xffffff) : HX(0xbfe3f9)); else u_box(b, 0, kind ? HX(ACC) : HX(0xffffff), kind ? HX(ACC) : HX(0xffffff), kind ? HX(0xffffff) : HX(ACC));
+  if (kind == 1 || kind == 2) u_ring(p, r, ui.lw * 1.2f, HX(ACC), kind == 1 ? HX(0xffffff) : HX(0xbfe3f9)); else u_rawbox(b, 0, kind ? HX(ACC) : HX(0xffffff), kind ? HX(ACC) : HX(0xffffff), kind ? HX(0xffffff) : HX(ACC));
 }
 
 #define VEC (LY.kind==L_VECTOR || LY.pedit)
-enum { MN_FILE, MN_EDIT, MN_CANVAS, MN_LAYER, MN_FILTER, MN_MODIFY, MN_PIXEL, MN_TIME, MN_VIEW, MN_HELP, MN_N };
-static const char *const u_menus[] = {"File", "Edit", "Canvas", "Layer", "Filter", "Modify", "Pixel", "Timeline", "View", "Help"};
+enum { MN_FILE, MN_EDIT, MN_CANVAS, MN_LAYER, MN_FILTER, MN_MODIFY, MN_PIXEL, MN_TIME, MN_VIEW, MN_WINDOW, MN_HELP, MN_N };
+static const char *const u_menus[] = {"File", "Edit", "Canvas", "Layer", "Filter", "Modify", "Pixel", "Timeline", "View", "Window", "Help"};
 enum { DLG_NEW = 1, DLG_SIZE, DLG_FILT, DLG_EXPORT, DLG_IMPORT, DLG_PEN, DLG_KEYS, DLG_ABOUT, DLG_SAVE, DLG_LAYOUT, DLG_TILE, DLG_MAP, DLG_SLICE, DLG_SHEET, DLG_RENAME, DLG_DURATION, DLG_TAG, DLG_SKIN, DLG_CLOSE, DLG_LINE, DLG_REFINE, DLG_FILL, DLG_OFFLINE, DLG_FONTS, DLG_STYLE, DLG_SEAMS, DLG_WARP, DLG_PLANE, DLG_LENS };
 static int u_surface(int d) { return d>=DLG_WARP && d<=DLG_LENS; }
-static int u_previewing(void) { return u_surface(ui.dlg) || ui.dlg==DLG_FILT || ui.dlg==DLG_REFINE || ui.dlg==DLG_FILL || ui.dlg==DLG_STYLE; }
+static int u_previewing(void) { return u_surface(ui.dlg) || ui.dlg==DLG_REFINE || ui.dlg==DLG_FILL; }
 enum { HIDE_ALL = 1, HIDE_LEFT = 2, HIDE_MID = 4, HIDE_TIME = 8, HIDE_DOCK = 16, HIDE_NAV = 32, HIDE_COLOR = 64 };
 enum { SH_TOOLS = 1, SH_COLOR, SH_BRUSH, SH_LAYERS, SH_PROPS, SH_TIME };
 static const u8 u_slots[2][13]={
@@ -1165,8 +1206,10 @@ static void u_workspace(R q,const char *label) {
   if (ui.pop==2 && ui.pid==ui.id) return;
   if (ui.hot==ui.id) u_tip(W_HOT,"Choose a workspace");
 }
+static const u16 u_scales[]={67,75,80,85,90,95,100,105,110,115,120,125,133,140,150,160,175,200,225,250,275,300};
+enum { U_NORMAL=6 };
 static void u_reset(void) {
-  dk_clear();
+  dk_clear(),u_appearance(0),ui.o.fixed=0;
   ui.o.zoomwheel = ui.o.tile = ui.o.tsnap = ui.o.tc = ui.o.tx = ui.o.ty = 0, ui.o.ta = 62, ui.o.bounds = 1, ui.o.tw = ui.o.th = 16;
   ui.o.input = ui.o.density = ui.o.basic = ui.o.scale = ui.o.mat = ui.o.ruler = ui.o.notips = ui.o.lefty = 0, ui.reflow = 1;
   ui.o.wl = 232, ui.o.wm = 224, ui.o.ht = 146, ui.o.fw = 460, ui.o.fh = 440, ui.o.fx = ui.o.fy = -1, ui.o.ph = ui.o.wd = 0;
@@ -1174,10 +1217,10 @@ static void u_reset(void) {
   memcpy(ui.o.slots,u_slots,sizeof u_slots),memset(u_sc,0,sizeof u_sc),u_space(U_SIMPLE);
 }
 static void u_timeline(void) { dk_toggle(DK_TIME); }
-static struct { int sel,step,loops,depth,back; float zoom; TimelineMeta *meta; } u_anim={.depth=2,.zoom=1};
+static struct { int sel,step,loops,depth,back; float zoom; TimelineMeta *meta; Sym *doc; } u_anim={.depth=2,.zoom=1};
 static int u_range(TimelineTag *t) {
   if (!u_anim.sel) return 0;
-  if (u_anim.meta!=D.timing || !timeline_tag(u_anim.sel-1,t) || D.f<t->first || D.f>t->last || ui.cue>=CS.nf) return u_anim.sel=0;
+  if (u_anim.doc!=D.s || u_anim.meta!=D.timing || !timeline_tag(u_anim.sel-1,t) || D.f<t->first || D.f>t->last || ui.cue>=CS.nf) return u_anim.sel=0;
   return u_anim.sel;
 }
 static void u_view(TabView *v,int restore) {
@@ -1187,18 +1230,22 @@ static void u_view(TabView *v,int restore) {
     memcpy(v->guides,ui.guides,sizeof ui.guides),memcpy(v->ng,ui.ng,sizeof ui.ng);
     return;
   }
-  ui.gi=-1,ui.cue=ui.pop=ui.edit=0,ui.rev++,ui.expose=ui.wake=1;
+  tl_sel.layers=0,u_anim.sel=0,ui.gi=-1,ui.cue=ui.pop=ui.edit=0,ui.rev++,ui.expose=ui.wake=1;
   if (v && v->z>0) {
-    ui.z=v->z,ui.rot=v->rot,ui.c=v->c,ui.flip=v->flip,ui.fit=v->fit,ui.tf0=v->tf0,u_anim.sel=CL(v->tag,0,timeline_tags()),u_anim.meta=D.timing;
+    ui.z=v->z,ui.rot=v->rot,ui.c=v->c,ui.flip=v->flip,ui.fit=v->fit,ui.tf0=v->tf0;
     memcpy(ui.guides,v->guides,sizeof ui.guides),memcpy(ui.ng,v->ng,sizeof ui.ng);
     if (ui.fit) u_zoom(0);
   } else ui.ng[0]=ui.ng[1]=ui.flip=ui.tf0=u_anim.sel=0,u_zoom(0);
+}
+static int u_playrange(TimelineTag *t) {
+  if (tl_selected()) return *t=(TimelineTag){tl_first(),tl_last()},1;
+  return u_range(t);
 }
 static void u_play(int on) {
   TimelineTag t;
   if (!on) { tl_play(0); return; }
   if (CS.nf<2) { toast("Insert a frame or keyframe to play"); return; }
-  if (!u_range(&t)) { tl_play(1); return; }
+  if (!u_playrange(&t)) { tl_play(1); return; }
   int step=t.dir&1 ? -1:1;
   f_finish(),u_anim.step=step,u_anim.loops=0,A.t=0,A.play=1;
   if (t.dir<2 && D.f==(step>0?t.last:t.first)) tl_goto(step>0?t.first:t.last);
@@ -1207,7 +1254,7 @@ static void u_play(int on) {
 static void u_tick(double dt) {
   if (!A.play) return;
   TimelineTag t;
-  if (!u_range(&t)) { tl_tick(dt); return; }
+  if (!u_playrange(&t)) { tl_tick(dt); return; }
   int f=D.f,dir=t.dir&1?-1:1,limit=A.loop?t.repeat:1;
   A.t+=dt;
   for (int i=0;i<120 && A.play;i++) {
@@ -1232,9 +1279,9 @@ static void u_tick(double dt) {
 }
 static void u_selecttag(int i,int play) {
   TimelineTag t;
-  ui.pop=ui.cue=0,u_anim.sel=0;
+  tl_sel.layers=0,ui.pop=ui.cue=0,u_anim.sel=0;
   if (A.play) tl_play(0);
-  if (timeline_tag(i,&t)) u_anim.meta=D.timing,u_anim.sel=i+1,tl_goto(t.dir&1?t.last:t.first);
+  if (timeline_tag(i,&t)) u_anim.doc=D.s,u_anim.meta=D.timing,u_anim.sel=i+1,tl_goto(t.dir&1?t.last:t.first);
   if (play) u_play(1);
   ui_dirty();
 }
@@ -1453,22 +1500,22 @@ static void u_frepeat(void);
   X(VIEW, RULER, I_RULER, "Rulers and guides", K_F1 + 3, 0, 1 + ui.o.ruler, ui.o.ruler ^= 1) \
   X(VIEW, CLEAR, I_GUIDECLEAR, "Clear guides", 0, 0, ui.ng[0] || ui.ng[1], ui.ng[0] = ui.ng[1] = 0) \
   X(VIEW, SNAP, I_SNAP, "Hold to snap shapes", 0, 0, 1 + !!A.snap, A.snap = !A.snap) \
-  X(VIEW, LAYOUT, I_SLIDERS, "-Workspace settings...", ',', 2, 1, u_dialog(DLG_LAYOUT, 0)) \
+  X(WINDOW, LAYOUT, I_SLIDERS, "-Workspace settings...", ',', 2, 1, u_dialog(DLG_LAYOUT, 0)) \
   X(VIEW, PEN, I_INPUT, "Input settings...", ',', 3, 1, u_dialog(DLG_PEN, 0)) \
   X(VIEW, TOUCH, I_TOUCH, "Touch layout", 0, 0, 1 + ui.big, (ui.o.touch = ui.big ? 2 : 1, u_layout())) \
   X(VIEW, LEFTY, I_LEFTY, "Left-handed layout", 0, 0, 1 + !!ui.o.lefty, ui.o.lefty = !ui.o.lefty) \
   X(VIEW, PALL, I_PALL, "-Show interface", K_TAB, 0, 1 + !(ui.o.hide & HIDE_ALL), (ui.o.hide ^= HIDE_ALL, ui.fly = ui.sheet = 0)) \
-  X(VIEW, PLEFT, I_LAYERS, "Layers", 0, 0, 1+dk_on(DK_LAYERS), dk_toggle(DK_LAYERS)) \
-  X(VIEW, PMID, T_BRUSH, "Tools", 0, 0, 1+dk_on(DK_TOOLS), dk_toggle(DK_TOOLS)) \
-  X(VIEW, PTIME, I_FILM, "Timeline", K_F1 + 1, 0, 1+u_istime(), u_timeline()) \
-  X(VIEW, PNAV, T_ZOOM, "Navigator", 0, 0, 1+dk_on(DK_NAV), dk_toggle(DK_NAV)) \
-  X(VIEW, PDOCK, I_BRUSHES, "Brushes", K_F1 + 2, 2, 1+dk_on(DK_BRUSH), dk_toggle(DK_BRUSH)) \
-  X(VIEW, LBRUSH, I_LBRUSH, "-Brush library", K_F1 + 4, 2, 1 + (ui.fly == LB_BRUSH + 1), u_fly(LB_BRUSH)) \
-  X(VIEW, LCOLOR, I_LCOLOR, "Swatch library", K_F1 + 5, 2, 1 + (ui.fly == LB_COLOR + 1), u_fly(LB_COLOR)) \
-  X(VIEW, LGRAD, I_LGRAD, "Gradient library", 0, 0, 1 + (ui.fly == LB_GRAD + 1), u_fly(LB_GRAD)) \
-  X(VIEW, LGRAIN, I_LGRAIN, "Texture library", 0, 0, 1 + (ui.fly == LB_GRAIN + 1), u_fly(LB_GRAIN)) \
-  X(VIEW, LSTYLE, I_LSTYLE, "Style library", 0, 0, 1 + (ui.fly == LB_STYLE + 1), u_fly(LB_STYLE)) \
-  X(VIEW, RESET, I_RESET, "-Reset workspace", 0, 0, 1, u_reset()) \
+  X(WINDOW, PLEFT, I_LAYERS, "-Layers", 0, 0, 1+dk_on(DK_LAYERS), dk_toggle(DK_LAYERS)) \
+  X(WINDOW, PMID, T_BRUSH, "Tools", 0, 0, 1+dk_on(DK_TOOLS), dk_toggle(DK_TOOLS)) \
+  X(WINDOW, PTIME, I_FILM, "-Timeline", K_F1 + 1, 0, 1+u_istime(), u_timeline()) \
+  X(WINDOW, PNAV, T_ZOOM, "-Navigator", 0, 0, 1+dk_on(DK_NAV), dk_toggle(DK_NAV)) \
+  X(WINDOW, PDOCK, I_BRUSHES, "Brushes", K_F1 + 2, 2, 1+dk_on(DK_BRUSH), dk_toggle(DK_BRUSH)) \
+  X(WINDOW, LBRUSH, I_LBRUSH, "-Brush library", K_F1 + 4, 2, 1 + (ui.fly == LB_BRUSH + 1), u_fly(LB_BRUSH)) \
+  X(WINDOW, LCOLOR, I_LCOLOR, "Swatch library", K_F1 + 5, 2, 1 + (ui.fly == LB_COLOR + 1), u_fly(LB_COLOR)) \
+  X(WINDOW, LGRAD, I_LGRAD, "Gradient library", 0, 0, 1 + (ui.fly == LB_GRAD + 1), u_fly(LB_GRAD)) \
+  X(WINDOW, LGRAIN, I_LGRAIN, "Texture library", 0, 0, 1 + (ui.fly == LB_GRAIN + 1), u_fly(LB_GRAIN)) \
+  X(WINDOW, LSTYLE, I_LSTYLE, "Style library", 0, 0, 1 + (ui.fly == LB_STYLE + 1), u_fly(LB_STYLE)) \
+  X(WINDOW, RESET, I_RESET, "-Reset workspace", 0, 0, 1, u_reset()) \
   X(HELP, KEYS, I_KBD, "Keyboard shortcuts", K_F1, 0, 1, u_dialog(DLG_KEYS, 0)) \
   X(HELP, OFFLINE, I_DOWNLOAD, "Install or download...", 0, 0, !!offline_copy, u_dialog(DLG_OFFLINE,0)) \
   X(HELP, LICENCE, I_LICENCE, "Open source licences", 0, 0, 1, app_licence()) \
@@ -1502,16 +1549,16 @@ static void u_frepeat(void);
   X(EDIT, FILLFG, I_FILLFG, "Fill with foreground", K_DEL, 4, r_canfill(), r_solid(0)) \
   X(EDIT, FILLBG, I_FILLBG, "Fill with background", K_DEL, 2, r_canfill(), r_solid(1)) \
   X(EDIT, DEFINE, I_PIXELSET, "Define pattern", 0, 0, 1, l_capture(6)) \
-  X(VIEW, PCOLOR, I_PALETTE, "Colour", 0, 0, 1+dk_on(DK_COLOR), dk_toggle(DK_COLOR)) \
-  X(VIEW, POPTIONS, I_SLIDERS, "Tool settings", 0, 0, 1+dk_on(DK_OPTIONS), dk_toggle(DK_OPTIONS)) \
-  X(VIEW, PSWATCH, I_SWATCHES, "Swatches", 0, 0, 1+dk_on(DK_SWATCH), dk_toggle(DK_SWATCH)) \
-  X(VIEW, PGRAD, T_GRAD, "Gradients", 0, 0, 1+dk_on(DK_GRAD), dk_toggle(DK_GRAD)) \
-  X(VIEW, PTEXTURE, I_LGRAIN, "Textures", 0, 0, 1+dk_on(DK_TEXTURE), dk_toggle(DK_TEXTURE)) \
-  X(VIEW, PSTYLE, I_LSTYLE, "Styles", 0, 0, 1+dk_on(DK_STYLE), dk_toggle(DK_STYLE)) \
-  X(VIEW, PPROPS, I_PROPS, "Properties", 0, 0, 1+dk_on(DK_PROPS), dk_toggle(DK_PROPS)) \
-  X(VIEW, PSYMBOLS, I_SYMBOL, "Symbols", 0, 0, 1+dk_on(DK_SYMBOLS), dk_toggle(DK_SYMBOLS)) \
-  X(VIEW, PPALETTE, I_PIXELSET, "Pixel palette", 0, 0, 1+dk_on(DK_PALETTE), dk_toggle(DK_PALETTE)) \
-  X(VIEW, PRESET, I_RESET, "-Reset panel layout", 0, 0, 1, dk_restore()) \
+  X(WINDOW, PCOLOR, I_PALETTE, "Colour", 0, 0, 1+dk_on(DK_COLOR), dk_toggle(DK_COLOR)) \
+  X(WINDOW, POPTIONS, I_SLIDERS, "Tool settings", 0, 0, 1+dk_on(DK_OPTIONS), dk_toggle(DK_OPTIONS)) \
+  X(WINDOW, PSWATCH, I_SWATCHES, "Swatches", 0, 0, 1+dk_on(DK_SWATCH), dk_toggle(DK_SWATCH)) \
+  X(WINDOW, PGRAD, T_GRAD, "Gradients", 0, 0, 1+dk_on(DK_GRAD), dk_toggle(DK_GRAD)) \
+  X(WINDOW, PTEXTURE, I_LGRAIN, "Textures", 0, 0, 1+dk_on(DK_TEXTURE), dk_toggle(DK_TEXTURE)) \
+  X(WINDOW, PSTYLE, I_LSTYLE, "Styles", 0, 0, 1+dk_on(DK_STYLE), dk_toggle(DK_STYLE)) \
+  X(WINDOW, PPROPS, I_PROPS, "Properties", 0, 0, 1+dk_on(DK_PROPS), dk_toggle(DK_PROPS)) \
+  X(WINDOW, PSYMBOLS, I_SYMBOL, "Symbols", 0, 0, 1+dk_on(DK_SYMBOLS), dk_toggle(DK_SYMBOLS)) \
+  X(WINDOW, PPALETTE, I_PIXELSET, "Pixel palette", 0, 0, 1+dk_on(DK_PALETTE), dk_toggle(DK_PALETTE)) \
+  X(WINDOW, PRESET, I_RESET, "-Reset panel layout", 0, 0, 1, dk_restore()) \
   X(LAYER,EFFECTS,I_LSTYLE,"Layer style...",0,0,!LY.lock,u_dialog(DLG_STYLE,0)) \
   X(LAYER,FXBEVEL,I_F_EMBOSS,"-Bevel and emboss...",0,0,LY.lock?0:1+!!(LY.style && LY.style->e[LS_BEVEL].on),u_dialog(DLG_STYLE,1+LS_BEVEL)) \
   X(LAYER,FXSTROKE,I_F_STROKE,"Stroke...",0,0,LY.lock?0:1+!!(LY.style && LY.style->e[LS_STROKE].on),u_dialog(DLG_STYLE,1+LS_STROKE)) \
@@ -1546,10 +1593,20 @@ static void u_frepeat(void);
   X(FILTER,PLANE,I_PLANE,"Vanishing point...",0,0,!VEC&&r_editable(),u_dialog(DLG_PLANE,0)) \
   X(FILTER,LENS,I_LENS,"Adaptive wide angle...",0,0,!VEC&&r_editable(),u_dialog(DLG_LENS,0)) \
   X(LAYER,VISIBLE,I_MERGED,"New layer from visible",'e',7,1,pix_visible(0)) \
-  X(VIEW,HISTORY,I_HISTORY,"History",'h',4,1+dk_on(DK_HISTORY),dk_toggle(DK_HISTORY)) \
+  X(WINDOW, HISTORY,I_HISTORY,"History",'h',4,1+dk_on(DK_HISTORY),dk_toggle(DK_HISTORY)) \
   X(EDIT,LASTSAVE,I_SAVE,"Go to saved step",0,0,hist_saved()>=0 && hist_saved()!=r_pos,hist_jump(hist_saved())) \
-  X(VIEW,INFO,I_SAMPLE,"Info and histogram",'i',4,1+dk_on(DK_INFO),dk_toggle(DK_INFO)) \
-  X(EDIT,COPYHEX,T_PICK,"Copy ink hex code",'c',7,!!copy_text,l_copyhex(A.col[0]))
+  X(WINDOW, INFO,I_SAMPLE,"Info and histogram",'i',4,1+dk_on(DK_INFO),dk_toggle(DK_INFO)) \
+  X(EDIT,COPYHEX,T_PICK,"Copy ink hex code",'c',7,!!copy_text,l_copyhex(A.col[0])) \
+  X(TIME,FDUP,I_DUP,"Duplicate frames on all layers",0,0,1,tl_duplicate()) \
+  X(TIME,FTRIM,I_REMOVE,"Delete frames on all layers",0,0,CS.nf>1,tl_trim()) \
+  X(TIME,PREVKEY,I_PREV,"Previous keyframe",',',1,1,tl_seek(-1)) \
+  X(TIME,NEXTKEY,I_NEXT,"Next keyframe",'.',1,1,tl_seek(1)) \
+  X(WINDOW,PFX,I_LSTYLE,"Layer style",0,0,1+dk_on(DK_FX),dk_toggle(DK_FX)) \
+  X(WINDOW,AUTO,I_INPUT,"Use system appearance",0,0,1+!ui.o.theme,u_appearance(0)) \
+  X(WINDOW,BLUE,I_PANELS,"Aero blue",0,0,1+(ui.o.theme==1),u_appearance(1)) \
+  X(WINDOW,WHITE,I_DOC,"Aero white",0,0,1+(ui.o.theme==2),u_appearance(2)) \
+  X(WINDOW,DARK,I_CANVAS,"Graphite",0,0,1+(ui.o.theme==3),u_appearance(3)) \
+  X(WINDOW,FIXED,I_LOCK,"Lock panel positions",0,0,1+ui.o.fixed,ui.o.fixed^=1)
 #define X(m, id, ...) UC_##id,
 enum { U_CMDS(X) UC_N };
 #undef X
@@ -1566,9 +1623,12 @@ static void u_do(int c) {
   if (F.live==T_TEXT && f_live() && c>=UC_CUT && c<=UC_ALL && c!=UC_MERGED) {
     vec_key(u_cmds[c].key,u_cmds[c].mods);return;
   }
-  if ((m <= MN_MODIFY || m == MN_PIXEL || (m == MN_TIME && (c < UC_PLAY || (c>=UC_FIRST && c<=UC_LAST) || c==UC_SKIN))) && (c!=UC_CLEARSTYLE || !F.live)) u_before();
-  if (m == MN_TIME && c <= UC_FREV && !u_istime()) u_timeline();
+  if ((m <= MN_MODIFY || m == MN_PIXEL || (m == MN_TIME && (c < UC_PLAY || (c>=UC_FIRST && c<=UC_LAST) || c==UC_SKIN || c==UC_FDUP || c==UC_FTRIM))) && (c!=UC_CLEARSTYLE || !F.live)) u_before();
+  if (m == MN_TIME && (c<=UC_FREV || c==UC_FDUP || c==UC_FTRIM) && !u_istime()) u_timeline();
   int source=hist_cmd; hist_cmd=c+1;
+  if(c==UC_FPASTE && ui.cue>=CS.nf) {
+    int to=ui.cue;ui.cue=0;tl_paste_at(to);hist_cmd=source;return;
+  }
   if ((c == UC_KEY || c == UC_BLANK || c == UC_FRAME) && ui.cue >= CS.nf) {
     int from=CS.nf, to=MIN(ui.cue,999999); ui.cue=0;
     if (f_tl()) { if (c != UC_FRAME) f_insert(&LY, to, c == UC_BLANK); CS.nf = to + 1, timeline_splice(from,CS.nf-from), tl_goto(to); }
@@ -1968,7 +2028,7 @@ static void u_swatch(R r, int i, u32 c) {
   if (p == 5) l_copyhex(k);
   if (on) u_chip(r, k, 1);
   else {
-    u_box(r, 2, k, k, HX(0x95a6b9)); r = u_in(r, ui.lw);
+    u_rawbox(r, 2, k, k, HX(0x95a6b9)); r = u_in(r, ui.lw);
     if (k >> 24 != 255) u_ramp(r, (u32[]){k, k}, 2);
     r.y1 = r.y0 + ui.lw, u_box(r, 0, 0x55ffffff, 0x55ffffff, 0);
   }
@@ -1992,7 +2052,7 @@ static void u_color(R *r, int simple) {
   u_cbtn((R){fg.x1, l.y0, l.x1, bg.y0}, UC_SWAP, FLAT);
   l = (R){l.x0, fg.y1, bg.x0, l.y1};
   if (u_tip(u_wid(l), "Reset to black and white") & W_CLICK) u_setcol(0, HX(0), W_DOWN), u_setcol(1, ~0u, 0), ui.tgt = 0;
-  u_box(u_mid(l, 13, 13), 0, ~0u, ~0u, HX(DIM)), l = u_mid(l, 10, 10), l.x0 -= DP(3), l.x1 -= DP(3), l.y0 -= DP(3), l.y1 -= DP(3), u_box(l, 0, HX(0), HX(0), ~0u);
+  u_rawbox(u_mid(l, 13, 13), 0, ~0u, ~0u, HX(DIM)), l = u_mid(l, 10, 10), l.x0 -= DP(3), l.x1 -= DP(3), l.y0 -= DP(3), l.y1 -= DP(3), u_rawbox(l, 0, HX(0), HX(0), ~0u);
   u_cut(&p, 't', 4);
   if (p.y1 - p.y0 >= DP(ui.row + 17)) { R e = u_cut(&p, 't', 17); u_text(e, targets[ui.tgt], 1, DIM); }
   R e = u_cut(&p, 't', ui.row);
@@ -2067,7 +2127,7 @@ static void u_lineart(R r,int tool,LineStyle stroke) {
   if (!small) key^=u_hash(&A.line,sizeof A.line)^u_hash(&A.fill,sizeof A.fill)^
     u_hash((float[]){A.width,A.radius,A.inner,A.style_alpha,A.style_glow,A.style_blur,A.style_shadow},28)^UH(A.sides,A.style_fxcol,A.col[0],A.col[1]);
   if (!u_show(r,key)) return;
-  Shape s=small?(Shape){.m=ID,.alpha=1,.width=2.2f,.line=f_solid(HX(TXT))}:f_shape(S_PATH);
+  Shape s=small?(Shape){.m=ID,.alpha=1,.width=2.2f,.line=f_solid(u_letters(HX(TXT)))}:f_shape(S_PATH);
   s.stroke=stroke;
   if(tool==-3)s.width=6;
   if(tool==-2 && (stroke.head || stroke.tail))s.width=4;
@@ -2210,7 +2270,8 @@ static void u_tooltray(R r) {
   int d=u_edge();
   u_fill(r,3*ui.k,HX(0x688caf),HX(0x94b5d1)),r=u_in(r,d);
   u_fill(r,3*ui.k-d,~0u,HX(0xf0fbff)),r=u_in(r,d);
-  u_glaze(r,3*ui.k-2*d,0xffffff,0xe7f6ff,0xcce5fa,0xf4fbff);
+  if(u_theme==2)u_rawglaze(r,3*ui.k-2*d,0x555a61,0x41464c,0x292c31,0x35393f);
+  else u_glaze(r,3*ui.k-2*d,0xffffff,0xe7f6ff,0xcce5fa,0xf4fbff);
 }
 static void u_toolgrid(R *r) {
   int n = ui.big ? MAX(4, (int)((r->x1 - r->x0) / ui.k / 72)) : 8; R b = {0}; u_cut(r, 't', 4);
@@ -2422,7 +2483,7 @@ static void u_arrange(R *r) {
 }
 static void u_typesample(R q,u32 id,int small,const char *sample) {
   if(ui.mode<M_HASH)return;
-  Shape s=small?(Shape){.kind=S_TEXT,.fill=f_solid(HX(0x223e60)),.size=small==2?46:ui.big?19:15,.align=small==2,.alpha=1,.m=ID}:f_shape(S_TEXT);
+  Shape s=small?(Shape){.kind=S_TEXT,.fill=f_solid(u_letters(HX(0x223e60))),.size=small==2?46:ui.big?19:15,.align=small==2,.alpha=1,.m=ID}:f_shape(S_TEXT);
   if(!small) {
     Shape *t=u_selected();
     if(t && t->kind==S_TEXT)s.alpha=t->alpha,s.glow=t->glow,s.shadow=t->shadow,s.blur=t->blur,s.tint=t->tint,s.fxcol=t->fxcol;
@@ -2719,7 +2780,6 @@ static void u_nav(R *r) {
   q = u_row(r), e = u_cut(&q, 'r', ui.row), u_cut(&q, 'r', 2), z = ui.rot * 57.29578f; if (u_slide(q, "Angle", &z, -180, 180, "%.0f\302\260", 1)) ui.rot = fabsf(z) < 4 ? 0 : z / 57.29578f; u_cbtn(e, UC_VFLIP, FLAT);
 }
 static struct { u32 *p, h; int w, t, rev; void *id; } u_th[256];
-static int u_full(const Cel *c) { if (!c) return 0; if (c->ns) return 1; FR(i, (int)(GRID(c) & 65535) * (int)(GRID(c) >> 16)) if (c->t[i]) return 1; return 0; }
 static void u_thumb(R r, int i) {
   int w=r.x1-r.x0,h=r.y1-r.y0,index=i;
   if(w<=0 || h<=0 || empty(isect(r,ui.clip)))return;
@@ -3030,222 +3090,7 @@ static void u_symbols(R r) {
   u_scrolled(2, v, q, old);
 }
 
-static const char *const u_directions[]={"Forward","Reverse","Ping-pong","Reverse ping-pong"};
-static int u_tagat(int f) {
-  TimelineTag t;
-  if (u_range(&t) && t.first<=f && f<=t.last) return u_anim.sel-1;
-  for (int i=timeline_tags()-1;i>=0;i--) if (timeline_tag(i,&t) && t.first<=f && f<=t.last) return i;
-  return -1;
-}
-static double u_elapsed(int frame) {
-  static double seconds;
-  static TimelineMeta *meta;
-  static float rate;
-  static int at;
-  if (meta!=D.timing || D.fps!=rate || at!=frame || D.cur) {
-    seconds=meta==D.timing && rate==D.fps && at+1==frame && !D.cur ? seconds+timeline_seconds(at):timeline_elapsed(frame);
-    at=frame, rate=D.cur?0:D.fps, meta=D.timing;
-  }
-  return seconds;
-}
-static void u_tagrail(R q,int cell,int names) {
-  R old=ui.clip,b=u_cut(&q,'l',names);
-  TimelineTag t;
-  int active=u_range(&t),nt=timeline_tags();
-  if (nt) {
-    if (u_tip(u_btn(u_cut(&b,'r',ui.big?34:23),I_PLUS,0,FLAT),"Add a frame tag")&W_CLICK) u_before(),u_dialog(DLG_TAG,-1);
-    int hit=u_tip(u_btn(b,-1,0,FLAT|(active?ON:0)),"Play a tag or all frames");
-    if (hit&W_CLICK) u_picktag(b);
-    if (hit&W_RIGHT) ui.cmd=UC_TAG+1;
-    u_iconx(u_cut(&b,'r',18),I_DOWN,HX(DIM),0),b.x0+=DP(6);
-    u_text(b,active?t.name:"All frames",0,active?ACC:TXT);
-  } else if (u_tip(u_btn(b,-1,"New tag...",FLAT),"Name a range of frames")&W_CLICK) u_before(),u_dialog(DLG_TAG,-1);
-  int f=u_wid(q),at=CL(ui.tf0+(int)floorf((ui.x-q.x0)/cell),0,CS.nf-1);
-  static int start;
-  if (f&W_DOWN) start=at;
-  int drag=(f&W_HELD) && at!=start && fabsf(ui.x-ui.px)>DP(4);
-  if (drag && ui.mode==M_ACT) ui.own=1;
-  if ((f&W_RIGHT) || ((f&W_DBL) && u_tagat(at)>=0)) u_before(),u_dialog(DLG_TAG,u_tagat(at));
-  else if (f&W_CLICK) {
-    int i=u_tagat(at);
-    if (drag || i<0) {
-      u_before(),u_dialog(DLG_TAG,-1),ui.dv[0]=MIN(start,at)+1;
-      if (drag) ui.dv[1]=MAX(start,at)+1;
-    } else u_selecttag(i+1==active?-1:i,0);
-  }
-  if (ui.mode<M_HASH) return;
-  if (f&W_HOT && ui.mode==M_HASH) {
-    if (timeline_tag(u_tagat(at),&t)) u_tip(f,u_f("%s    %d to %d    %s    Click to select, right-click to edit",t.name,t.first+1,t.last+1,u_directions[CL(t.dir,0,3)]));
-    else u_tip(f,"Drag across frames to create a tag");
-  }
-  if (!u_show(q,UH((uintptr_t)D.timing,ui.tf0,cell,nt,active,drag?at:-1,start))) return;
-  u_scissor(isect(old,q)),u_box(q,0,HX(0xf3f8ff),HX(0xe6eef9),0);
-  int last=ui.tf0+(q.x1-q.x0)/cell;
-  if (!nt) u_textx(q,"Drag to name a range",1,HX(DIM),ui.em*.9f);
-  FR(j,nt+!!active) {
-    int i=j==nt ? active-1:j,sel=active==i+1;
-    if ((sel && j!=nt) || !timeline_tag(i,&t) || t.first>last || t.last<ui.tf0) continue;
-    int x=q.x0+(t.first-ui.tf0)*cell,y=q.x0+(t.last-ui.tf0+1)*cell-ui.lw;
-    R a={x,q.y0,y,q.y1-ui.lw}; u32 c=t.color|0xff000000;
-    u_box(a,2,mix(c,~0u,162),mix(c,~0u,92),sel?HX(0x174069):mix(c,HX(0x153453),40));
-    if (sel) u_box((R){x,a.y1-ui.lw,y,a.y1},0,HX(0x174069),HX(0x174069),0);
-    a.x0=MAX(a.x0,q.x0)+DP(4);
-    if (sel && a.x1-a.x0>DP(15)+u_tw(t.name,ui.em*.9f)) u_iconx(u_cut(&a,'l',15),I_PLAY,HX(0x12385d),HX(0x12385d));
-    if (a.x1-a.x0>DP(16)) u_textx(a,t.name,0,HX(0x102031),ui.em*.9f);
-  }
-  if (drag) u_box((R){q.x0+(MIN(start,at)-ui.tf0)*cell,q.y0,q.x0+(MAX(start,at)-ui.tf0+1)*cell,q.y1},1,0x5044a5f6,0x7064aafa,HX(0x874000));
-  u_scissor(old);
-}
-static void u_time(R r) {
-  static const int tr[]={UC_FIRST,UC_PREV,UC_PLAY,UC_NEXT,UC_LAST,UC_LOOP,UC_ONION,UC_KEY,UC_BLANK,UC_FRAME,UC_MOTION};
-  int f,nf=CS.nf,small=r.x1-r.x0<DP(ui.big?498:295),cur=A.play || ui.cue<nf ? D.f:ui.cue;
-  float bh=ui.big?40:22,rh=ui.big?36:18,arrow=ui.big?26:16;
-  R h=u_cut(&r,'t',bh),q,v,old=ui.clip;
-  if (small) bh=MIN(bh,((h.x1-h.x0)/ui.k-arrow)/8);
-  FR(i,LEN(tr)) {
-    if (small && (!i || i==4 || i==10)) continue;
-    if (!small && (i==5 || i==7)) u_cut(&h,'l',6);
-    R b=u_cut(&h,'l',bh);
-    if (tr[i]==UC_PLAY && A.play) {
-      if (u_tip(u_btn(b,I_PAUSE,0,FLAT|ON),u_f("Pause    %s",u_chord(UC_PLAY)))&W_CLICK) tl_play(0);
-    } else {
-      int hit=u_cbtn(b,tr[i],FLAT);
-      if (tr[i]==UC_ONION) {
-        if (hit&W_RIGHT) ui.pop=0,ui.cmd=UC_SKIN+1;
-        if (u_tip(u_btn(u_cut(&h,'l',arrow),I_DOWN,0,FLAT),"Onion skin settings")&W_CLICK) ui.cmd=UC_SKIN+1;
-      }
-      if (tr[i]==UC_PLAY && A.play==0 && ui.mode==M_HASH && (hit&W_HOT)) {
-        TimelineTag t;
-        u_tip(hit,nf<2?"Add a frame or keyframe to play":u_f("Play %s    %s",u_range(&t)?t.name:"all frames",u_chord(UC_PLAY)));
-      }
-    }
-  }
-  if (h.x1-h.x0>DP(96)) {
-    u_cut(&h,'l',8),u_text(u_cut(&h,'l',102),u_f("Frame %d / %d",cur+1,nf),0,TXT);
-    if (!D.cur && h.x1-h.x0>DP(72)) {
-      R b=u_cut(&h,'l',70);
-      if (u_tip(u_btn(b,-1,u_f("%.0f ms",timeline_seconds(D.f)*1000),FLAT),"Change the duration of this frame")&W_CLICK) ui.cmd=UC_DURATION+1;
-    }
-    if (h.x1-h.x0>DP(69)) u_text(u_cut(&h,'l',67),u_f("%.2f s",u_elapsed(MIN(cur,nf))),1,DIM);
-    if (!D.cur && h.x1-h.x0>DP(75) && u_tip(u_btn(u_cut(&h,'l',74),I_KEY,"Tags",FLAT),"Edit frame tags")&W_CLICK) ui.cmd=UC_TAG+1;
-    if (h.x1-h.x0>DP(168)) u_rate(u_cut(&h,'r',164));
-  }
-  u_cut(&r,'t',2); R box=r;
-  u_wid(box),u_sunk(box,1),r=u_in(r,ui.lw);
-  int names=ui.big?132:150;
-  R tags={0};
-  if (!D.cur && (timeline_tags() || (nf>1 && ui.big)) && r.y1-r.y0>=DP(ui.big?112:63)) tags=u_cut(&r,'t',ui.big?30:18);
-  R bar=u_cut(&r,'b',ui.big?18:9),ru=u_cut(&r,'t',ui.big?26:18),nm=u_cut(&ru,'l',names);
-  int x0=ru.x0,x,base=ui.big?20:11;
-  int cell=DP(base*u_anim.zoom);
-  float wheel=ui.wdy;
-  if (!ui.big) {
-    u_text(u_cut(&nm,'l',58),"  Layers",0,DIM);
-    if (u_tip(u_btn(u_cut(&nm,'l',23),I_MINUS,0,FLAT),"Narrow timeline cells")&W_CLICK) u_anim.zoom=MAX(.7f,u_anim.zoom-.2f);
-    if (u_tip(u_btn(u_cut(&nm,'r',23),I_PLUS,0,FLAT),"Widen timeline cells")&W_CLICK) u_anim.zoom=MIN(2.4f,u_anim.zoom+.2f);
-    if (u_tip(u_btn(nm,-1,u_f("%.0f%%",u_anim.zoom*100),FLAT),"Reset timeline scale")&W_CLICK) u_anim.zoom=1;
-  }
-  if (ui.mode==M_ACT && ui.ev==E_WHEEL && ui.hot/U_ID==ui.sec && u_has(box,ui.x,ui.y)) {
-    static float rem;
-    if (ui.mods&MOD_CTRL) {
-      float x=MAX(0,ui.x-x0);
-      u_anim.zoom=CL(u_anim.zoom*expf(-.006f*wheel/ui.ds),.7f,2.4f);
-      ui.tf0+=(int)roundf(x/cell-x/DP(base*u_anim.zoom)),ui.wdy=0;
-    } else {
-      rem+=ui.wdx;
-      if (ui.mods&MOD_SHIFT || ui.y<ru.y1 || !u_sc[6].max) rem+=ui.wdy,ui.wdy=0;
-      int steps=(int)(rem/cell); rem-=steps*cell,ui.tf0+=steps;
-    }
-    ui.prefms=ui.ms+1300;
-  }
-  cell=DP(base*u_anim.zoom);
-  int shown=MAX(1,(ru.x1-x0)/cell),max=MAX(0,nf+10-shown);
-  static int focus,layout;
-  if ((cur!=focus || layout!=ru.x1-x0 || A.play) && (cur<ui.tf0 || cur>=ui.tf0+shown)) ui.tf0=MAX(0,cur-MIN(2,shown-1));
-  focus=cur,layout=ru.x1-x0,ui.tf0=CL(ui.tf0,0,max);
-  if (!empty(tags)) u_tagrail(tags,cell,names);
-  f=u_wid(ru);
-  if (f&(W_DOWN|W_DRAG|W_RIGHT)) {
-    int to=CL(ui.tf0+(int)floorf((ui.x-x0)/cell),0,nf-1);
-    if (A.play) tl_play(0);
-    ui.own=!ui.big || fabsf(ui.x-ui.px)>DP(4),ui.cue=0;
-    if (to!=D.f) tl_goto(to);
-  }
-  if (f&W_DBL && !D.cur) ui.cmd=UC_DURATION+1;
-  if (f&W_RIGHT) u_context(MN_TIME,0);
-  if (f&W_HOT && ui.mode==M_HASH) {
-    int t=ui.tf0+(int)(ui.x-x0)/cell;
-    u_tip(f,t<nf ? u_f("Frame %d    %.1f ms    Double-click to edit    %s+wheel to zoom",t+1,timeline_seconds(t)*1000,u_apple?"Cmd":"Ctrl"):"Drag to scrub");
-  }
-  u_box((R){x0,ru.y0,ru.x1,ru.y1},0,HX(0xf7fafd),HX(0xe2ebf5),0),u_box((R){x0,ru.y1-ui.lw,ru.x1,ru.y1},0,HX(LINE),HX(LINE),0);
-  R clip=u_scissor(isect(old,ru));
-  for (int i=ui.tf0;(x=x0+(i-ui.tf0)*cell)<ru.x1;i++) {
-    int big=(i+1)%5==0 || !i;
-    u_box((R){x,ru.y1-DP(big?5:3),x+ui.lw,ru.y1},0,HX(LINE),HX(LINE),0);
-    if (big) u_textx((R){x+ui.lw*2,ru.y0,x+cell*5,ru.y1-DP(2)},u_f("%d",i+1),0,HX(i<nf?0x47617d:PALE),ui.em*.84f);
-  }
-  u_scissor(clip);
-  if (ui.big) {
-    if (!D.cur && u_tip(u_wid(nm),"Frame duration")&(W_CLICK|W_RIGHT)) ui.cmd=UC_DURATION+1;
-    u_text(nm,u_f("%d / %d   %g fps",cur+1,nf,D.fps),1,DIM);
-  }
-  u_cut(&bar,'l',names);
-  if (max) ui.tf0=(int)roundf(u_bar(bar,0,ui.tf0/(float)max,shown/(float)(nf+10))*max);
-  else ui.id++,ui.tf0=0;
-  v=r,q=u_scroll(6,r),ui.wdy=wheel;
-  static int move=-1,held;
-  int slot=-1,line=0;
-  if (ui.mode==M_ACT && (ui.ev==E_DOWN || !ui.act || ui.act!=held)) move=-1;
-  U_LAYERS(i) {
-    int on = i == D.lay; Layer *l = CS.l + i; R c = u_cut(&q, 't', rh), a = c, e; a.x1 = x0, c.x0 = x0; if (c.y1 <= v.y0 || c.y0 >= v.y1) { ui.id += 4; continue; }
-    f=u_tip(u_wid(a),"Drag to reorder layers. Double-click to rename. Right-click for options");
-    int id=ui.id;
-    if (f&W_DOWN) u_lay(i),ui.cue=0,held=id,ui.own=!ui.big || ui.x<a.x0+DP(28);
-    if (f&W_DBL) u_editstart(id,l->name);
-    if (f&W_RIGHT) u_lay(i),u_context(MN_LAYER,0);
-    if (f&W_DRAG && ui.own && fabsf(ui.y-ui.py)>DP(4) && ui.edit!=id) move=i;
-    if (ui.act==held && u_has(a,ui.x,ui.y)) {
-      int top=ui.y<(a.y0+a.y1)*.5f;
-      slot=i+top,line=top?a.y0:a.y1;
-    }
-    u_box(a, 0, HX(on ? 0xdcedfb : f & W_HOT ? 0xeef7fd : 0xffffff), HX(on ? 0xc6e1f6 : f & W_HOT ? 0xe2f1fb : 0xfafcfe), 0), u_cut(&a, 'l', 3 + l->depth * 8.f), u_icon(u_cut(&a, 'l', 18), l->kind == L_FOLDER ? I_FOLDER : l->kind == L_VECTOR ? I_VECTOR : I_RASTER, 0), u_cut(&a, 'l', 3);
-    FR(z, 2) { e = u_cut(&a, 'r', ui.big ? 30 : 18); u8 *p = z ? &l->vis : &l->lock; if (u_tip(u_wid(e), z ? "Show or hide" : "Lock") & W_CLICK) ras_commit(), undo_push(),hist_name(z?I_EYE:I_LOCK,z?"Layer visibility":"Layer lock"), l = CS.l + i, p = z ? &l->vis : &l->lock, *p ^= 1, dirty_all();
-      if (*p) u_iconx(e, z ? I_EYE : I_LOCK, HX(0x47617d), HX(z ? 0xffffff : 0xdfe8f1)); else u_ring((V){(e.x0 + e.x1) / 2.f, (e.y0 + e.y1) / 2.f}, 1.2f * ui.k, ui.lw, HX(PALE), 0); }
-    u_layname(a, i, id);
-
-    f = u_wid(c); int at = MAX(0, ui.tf0 + (int)floorf((ui.x - x0) / cell)), y = c.y1 - ui.lw; static int from; Key *k = key_at(l, at);
-    if (f&W_HOT && ui.mode==M_HASH) u_tip(f,at<nf ? u_f("Frame %d    %.1f ms    %s    Right-click for options",at+1,timeline_seconds(at)*1000,k && k->f==at?"Drag the keyframe":"Double-click for a keyframe") : u_f("Frame %d    Double-click for a keyframe",at+1));
-    if (f & (W_DOWN | W_RIGHT)) { if (A.play) tl_play(0); u_lay(i), ui.cue = at >= nf ? at : 0, tl_goto(MIN(at, nf - 1)), ui.dragto = at, l = CS.l + i, k = key_at(l, at), ui.drag = -1, from = k && k->f == at && f & W_DOWN ? at : -1; if (f & W_RIGHT) u_context(MN_TIME, 0); }
-    if (f & W_DBL) ui.cmd = !k || k->f!=at ? UC_KEY+1 : D.cur ? 0 : UC_DURATION+1;
-    if (f & W_DRAG) { if (from >= 0) ui.own = !ui.big || fabsf(ui.x-ui.px)>DP(4), ui.dragto = at; else if (!ui.big) ui.cue = at >= nf ? at : 0, tl_goto(MIN(at, nf - 1)); }
-    if (ui.mode == M_ACT && ui.ev == E_UP && ui.act == ui.id && from >= 0) { if (ui.dragto != from && f & (W_HOT | W_HELD) && fabsf(ui.x - ui.px) > cell / 2) tl_movekey(i, from, ui.dragto); from = -1; }
-    if (u_show(c, UH(ui.tf0, cell))) {
-      R g = isect(c, ui.s.clip); for (int yy = g.y0; yy < g.y1; yy++) for (int xx = g.x0; xx < g.x1; xx++) { int d = xx - x0, i5 = (ui.tf0 + d / cell + 1) % 5 == 0; ui.s.p[yy * ui.w + xx] = yy >= y || d % cell >= cell - ui.lw ? HX(0xdde6ef) : i5 ? HX(0xeef3f8) : ~0u; }
-    }
-    if (ui.mode < M_HASH || (ui.mode == M_DRAW && empty(isect(c, ui.s.clip)))) continue;
-    k = key_at(l, ui.tf0);
-    for (int m = k ? (int)(k - l->k) : 0; m < l->nk; m++) {
-      Key *p = l->k + m; int end = m + 1 < l->nk ? p[1].f : nf, a0 = x0 + (p->f - ui.tf0) * cell, a1 = x0 + (end - ui.tf0) * cell; if (a0 >= c.x1) break;
-      int full = u_full(p->c);
-      R s = {a0, c.y0, a1 - ui.lw, y}, sc = u_scissor(isect(ui.clip, c)); u32 t = p->tween == TW_MOTION ? 0xc5d3f8 : p->tween == TW_SHAPE ? 0xc3e6c6 : full ? 0xd9e0e8 : 0xffffff; u_box(s, 0, HX(t), HX(t), 0), u_box((R){s.x1, s.y0, s.x1 + ui.lw, s.y1}, 0, HX(0x8b9cb0), HX(0x8b9cb0), 0);
-      V d = {a0 + (cell - ui.lw) / 2.f, c.y1 - DP(ui.big ? 12 : 6)}, z = {a1 - cell * .4f, d.y}; u_ring(d, 2.4f * ui.k, ui.lw, HX(0x22303f), full ? HX(0x22303f) : HX(0xffffff)); if (p->act) u_textx((R){a0, c.y0, a0 + cell, c.y0 + DP(9)}, "a", 1, HX(ACC), ui.em * .75f);
-      if (p->tween && end - p->f > 1) { float g = 2.5f * ui.k; u32 k2 = HX(p->tween == TW_MOTION ? 0x3d5bb5 : 0x2f7d3c); u_line((V){d.x + 4 * ui.k, d.y}, z, ui.lw, k2, 0, m + 1 < l->nk ? 0 : DP(3), 0), u_line((V){z.x - g, z.y - g}, z, ui.lw, k2, 0, 0, 0), u_line((V){z.x - g, z.y + g}, z, ui.lw, k2, 0, 0, 0); }
-      u_scissor(sc);
-    }
-    if (on && cur >= ui.tf0) { x = x0 + (cur - ui.tf0) * cell; R s = {x, c.y0, x + cell - ui.lw, y}; if (x < c.x1) u_box(s, 0, 0x5cd0802a, 0x5cd0802a, HX(ACC)); }
-    if (from >= 0 && ui.act == ui.id && ui.dragto != from) { x = x0 + (ui.dragto - ui.tf0) * cell; u_box((R){x, c.y0, x + cell - ui.lw, y}, 0, 0x40d0802a, 0x40d0802a, HX(ACC)); }
-  }
-  if (move>=0 && ui.act==held && slot>=0 && u_has(v,ui.x,ui.y)) {
-    int to=slot>move?slot-1:slot;
-    if (to!=move) {
-      if (ui.mode==M_ACT && ui.ev==E_UP) u_before(),ras_commit(),lay_move(move,to),move=-1;
-      else u_box((R){v.x0,line-ui.lw,v.x1,line+ui.lw},0,HX(ACC),HX(ACC),0);
-    }
-  }
-  u_scrolled(6, v, q, old);
-  if (cur >= ui.tf0 && (x = x0 + (cur - ui.tf0) * cell) < v.x1) { R p = {x, ru.y0 + DP(1), x + cell - ui.lw, ru.y1 - ui.lw}; int c = (p.x0 + p.x1) / 2; u_box(p, 1, 0x60524be8, 0x8a4038d8, HX(0xb3261e)), u_box((R){c, ru.y1, c + ui.lw, v.y1}, 0, HX(0xd8433a), HX(0xd8433a), 0); }
-  u_box((R){x0 - ui.lw, ru.y0, x0, v.y1}, 0, HX(LINE), HX(LINE), 0);
-}
+#include "timeline.h"
 
 typedef struct { const char *name; float lo,hi,at; char fmt; } UFParam;
 #define Y(k,n,g,h,...) [k]=n,
@@ -3262,6 +3107,16 @@ static const UFParam u_fadj[F_N][3]={U_FILTERS(Y)};
 static int u_fcmd(int k) { return k<F_ALPHACUT ? UC_F_HUE+k : UC_F_ALPHACUT+k-F_ALPHACUT; }
 #undef U_FCMD
 static struct { float v[3]; int set; V point; u32 col[2]; } u_fhist[F_N];
+static struct {
+  int dlg,fk,dv[8],jump,find,focus,dirty,done,room;
+  float fv[3];
+  char search[56];
+  const Layer *target;
+  const Sym *doc;
+  int frame,tab;
+  Adjust saved[FX_LIMIT];
+  LayerStyle style;
+} fi;
 static float u_hist[256];
 #include "fxsettings.h"
 static int u_hashist(int k) { return k==F_CURVE || k==F_LEVELS || k==F_THRESHOLD; }
@@ -3278,7 +3133,7 @@ static void u_histogram(void) {
     u32 c=t?t->px[y%TS*TS+x%TS]:0;
     u32 a=c>>24;
     if (!a) continue;
-    float mval=ui.fk==F_CURVES && uf.channel?CH(c,uf.channel-1):r_lum(r_in(c));
+    float mval=fi.fk==F_CURVES && uf.channel?CH(c,uf.channel-1):r_lum(r_in(c));
     int j=CL((int)(mval*255/a+.5f),0,255);
     u_hist[j]+=a,top=MAX(top,u_hist[j]);
   }
@@ -3286,16 +3141,16 @@ static void u_histogram(void) {
   cel_free(src);
 }
 static void u_fload(int k,int recall) {
-  ui.fk=k,ui.edit=0,u_sc[8].off=0;
-  FR(i,3) ui.fv[i]=recall&&u_fhist[k].set?u_fhist[k].v[i]:u_fadj[k][i].at;
-  ui.dv[2]=ui.fv[0]==ui.fv[1];
+  fi.fk=k,ui.edit=0,u_sc[SC_FX].off=0;
+  FR(i,3) fi.fv[i]=recall&&u_fhist[k].set?u_fhist[k].v[i]:u_fadj[k][i].at;
+  fi.dv[2]=fi.fv[0]==fi.fv[1];
   uf_load(k,recall&&u_fhist[k].set);
 }
-static float u_fval(int i) { return ui.fv[i]/MAX(1,u_fadj[ui.fk][i].hi); }
+static float u_fval(int i) { return fi.fv[i]/MAX(1,u_fadj[fi.fk][i].hi); }
 #include "filterstack.h"
 #include "gallery.h"
-static int u_fbelow(void) { return ui.big && ((ui.h>=ui.w && ui.w<DP(740)) || (ui.dlg!=DLG_STYLE && !u_surface(ui.dlg) && ui.w<DP(458))); }
-static int u_froom(void) { return (int)(ui.h/ui.k*(u_fbelow()?.68f:1.f))-(u_fbelow()?0:12); }
+static int u_fbelow(void) { return ui.big && ((ui.h>=ui.w && ui.w<DP(740)) || (!u_surface(ui.dlg) && ui.w<DP(458))); }
+static int u_froom(void) { return fi.room?fi.room:(int)(ui.h/ui.k*(u_fbelow()?.68f:1.f))-(u_fbelow()?0:12); }
 static int u_fshort(void) { return ui.big && u_froom()<526; }
 static int u_tightcurve(int k) { return k==F_CURVES && ui.big && u_froom()<344; }
 static int u_fgraphic(int k) {
@@ -3313,7 +3168,6 @@ static int u_fgraphic(int k) {
 }
 static int lq_height(void);
 static int u_fheight(void) {
-  if(fx_stage.on)return MIN(MAX(210,u_froom()),ui.big?638:508);
   if(ui.dlg==DLG_WARP)return lq_height();
   if(ui.dlg==DLG_PLANE)return ui.big?MIN(384,MAX(246,u_froom())):260;
   if(ui.dlg==DLG_LENS)return MIN(MAX(208,u_froom()),ui.big?478:256);
@@ -3326,21 +3180,22 @@ static int u_fheight(void) {
 }
 static R u_port(void) {
   R r=ui.cv;
+  if(ui.fit && !u_previewing() && !empty(u_clearport))return u_clearport;
   if(!u_previewing() || (unsigned)ui.fk>=F_N)return r;
   if(u_fbelow())r.y1=MAX(r.y0+DP(60),ui.h-DP(u_fheight()+8));
-  else if(ui.o.lefty)r.x0=MAX(r.x0,DP(fx_stage.on?382:ui.dlg==DLG_WARP?314:344));
-  else r.x1=MIN(r.x1,ui.w-DP(fx_stage.on?382:ui.dlg==DLG_WARP?314:344));
+  else if(ui.o.lefty)r.x0=MAX(r.x0,DP(ui.dlg==DLG_WARP?314:344));
+  else r.x1=MIN(r.x1,ui.w-DP(ui.dlg==DLG_WARP?314:344));
   return r.x1-r.x0<DP(140)?ui.cv:r;
 }
 static int u_fgraph(R r) {
-  int curve=ui.fk==F_CURVE,threshold=ui.fk==F_THRESHOLD;
+  int curve=fi.fk==F_CURVE,threshold=fi.fk==F_THRESHOLD;
   int e=u_tip(u_wid(r),curve?"Drag a handle to adjust the curve. Right-click resets it":threshold?"Drag the threshold":"Drag the black and white points");
   u_sunk(r,1); R q=u_in(r,DP(3));
   u_ramp(u_cut(&q,'b',7),(u32[]){HX(0),~0u},2),u_cut(&q,'b',3);
   q=u_in(q,DP(4)); float w=MAX(1,q.x1-q.x0),h=MAX(1,q.y1-q.y0),x=u_clamp((ui.x-q.x0)/w);
-  if (e&(W_DOWN|W_RIGHT)) ui.own=1,ui.dv[1]=curve?(int)(x>.35f)+(int)(x>.65f):threshold?0:x*510>ui.fv[0]+ui.fv[2]?2:0;
-  int j=ui.dv[1];
-  if (e&W_RIGHT) ui.fv[j]=u_fadj[ui.fk][j].at;
+  if (e&(W_DOWN|W_RIGHT)) ui.own=1,fi.dv[1]=curve?(int)(x>.35f)+(int)(x>.65f):threshold?0:x*510>fi.fv[0]+fi.fv[2]?2:0;
+  int j=fi.dv[1];
+  if (e&W_RIGHT) fi.fv[j]=u_fadj[fi.fk][j].at;
   if (e&(W_DOWN|W_DRAG)) {
     if (curve) {
       float at=(j+1)*.25f,base=at,k=1;
@@ -3348,8 +3203,8 @@ static int u_fgraph(R r) {
         float weight=r_curve(at,i==0,i==1,i==2)-at;
         if (i==j) k=weight; else base+=weight*u_fval(i);
       }
-      ui.fv[j]=roundf(CL(((q.y1-ui.y)/h-base)/k,-1.f,1.f)*100);
-    } else ui.fv[j]=threshold?roundf(x*255):j?MAX(ui.fv[0]+1,roundf(x*255)):MIN(ui.fv[2]-1,roundf(x*255));
+      fi.fv[j]=roundf(CL(((q.y1-ui.y)/h-base)/k,-1.f,1.f)*100);
+    } else fi.fv[j]=threshold?roundf(x*255):j?MAX(fi.fv[0]+1,roundf(x*255)):MIN(fi.fv[2]-1,roundf(x*255));
   }
   if (ui.mode>=M_HASH && !empty(isect(r,ui.clip))) {
     FR(i,256) if (u_hist[i]>0) {
@@ -3389,23 +3244,23 @@ static void u_fopts(R c) {
   int panel=c.y1-c.y0>=DP(ui.big?200:145);
   int solo=fx_stage.n==1;
   if(panel && !solo && !u_adjbar(&c))return;
-  R s=u_scroll(8,c);
-  if(!panel && !solo && !u_adjbar(&s))return u_scrolled(8,c,s,old);
+  R s=u_scroll(SC_FX,c);
+  if(!panel && !solo && !u_adjbar(&s))return u_scrolled(SC_FX,c,s,old);
   R q=u_row(&s);
   int f=0;
   int unit=ui.big?36:27;
   if(solo) {
-    if(u_tip(u_btn(u_cut(&q,'r',unit),I_TRASH,0,0),"Remove this filter")&W_CLICK)return uf_step(0,4),u_scrolled(8,c,s,old);
-    if(u_tip(u_btn(u_cut(&q,'r',unit),I_PLUS,0,0),"Add another filter")&W_CLICK)return u_scrolled(8,c,s,old),fg_open(2);
+    if(u_tip(u_btn(u_cut(&q,'r',unit),I_TRASH,0,0),"Remove this filter")&W_CLICK)return uf_step(0,4),u_scrolled(SC_FX,c,s,old);
+    if(u_tip(u_btn(u_cut(&q,'r',unit),I_PLUS,0,0),"Add another filter")&W_CLICK)return u_scrolled(SC_FX,c,s,old),fg_open(2);
   }
   int reset=u_tip(u_btn(u_cut(&q,'r',unit),I_UNDO,0,0),"Reset filter   R")&W_CLICK;
   u_cut(&q,'r',4);
   if(u_tip(u_btn(u_cut(&q,'l',unit),I_GALLERY,0,0),"Replace from gallery   G")&W_CLICK)
-    return u_scrolled(8,c,s,old),fg_open(1);
+    return u_scrolled(SC_FX,c,s,old),fg_open(1);
   u_cut(&q,'l',4);
-  int n=u_groupcombo(q,u_fnames,u_fgroups,F_N,ui.fk);
+  int n=u_groupcombo(q,u_fnames,u_fgroups,F_N,fi.fk);
   if(reset)uf_reset(),f=1;else if(n>=0)u_fload(n,1),f=1;
-  int k=ui.fk,h=u_fgraphic(k);
+  int k=fi.fk,h=u_fgraphic(k);
   u_cut(&s,'t',4);
   if (h && k!=F_BALANCE) {
     if(k==F_CURVES || k==F_SHEAR || k==F_CUSTOM)
@@ -3414,13 +3269,13 @@ static void u_fopts(R c) {
     if(k==F_CURVES || k==F_SHEAR)f|=uf_curve(q,k==F_SHEAR);
     else if(k==F_CUSTOM)f|=uf_kernel(q);
     else if (u_hashist(k)) {
-      if (!ui.dv[7]) u_histogram(),ui.dv[7]=1;
+      if (!fi.dv[7]) u_histogram(),fi.dv[7]=1;
       f|=u_fgraph(q);
     }
     else if (k==F_HUE || k==F_TINT) {
       u32 hue[13]; FR(i,13) hue[i]=u_hsv(i/12.f+.5f,.85f,1);
       int e=u_tip(u_wid(q),"Choose hue");
-      if (e&(W_DOWN|W_DRAG)) ui.own=1,ui.fv[0]=roundf(360*u_clamp((ui.x-q.x0)/MAX(1,q.x1-q.x0))-180),f=1;
+      if (e&(W_DOWN|W_DRAG)) ui.own=1,fi.fv[0]=roundf(360*u_clamp((ui.x-q.x0)/MAX(1,q.x1-q.x0))-180),f=1;
       u_box(q,0,~0u,~0u,HX(LINE)),u_ramp(u_in(q,ui.lw),hue,13);
       V marker={q.x0+DP(4)+(q.x1-q.x0-DP(8))*(.5f+u_fval(0)*.5f),(q.y0+q.y1)*.5f};
       u_ring(marker,4.5f*ui.k,ui.lw,HX(TXT),0),u_ring(marker,3.4f*ui.k,1.5f*ui.k,~0u,0);
@@ -3438,35 +3293,35 @@ static void u_fopts(R c) {
       }
 
     } else if (k==F_MOSAIC) {
-      if (u_check(q,"Square tiles",ui.dv[2])) { ui.dv[2]^=1; if (ui.dv[2]) ui.fv[1]=ui.fv[0],f=1; }
+      if (u_check(q,"Square tiles",fi.dv[2])) { fi.dv[2]^=1; if (fi.dv[2]) fi.fv[1]=fi.fv[0],f=1; }
     } else u_text(q,k==F_INVERT?"Reverse light and dark colours":"Remove colour and keep brightness",0,DIM);
     u_cut(&s,'t',4);
   }
   FR(i,3) {
     const UFParam *p=u_fadj[k]+i;
     if (!p->name) break;
-    if(k==F_FLOYD && !i && ui.fv[2])continue;
+    if(k==F_FLOYD && !i && fi.fv[2])continue;
     q=u_row(&s);
     const char *const *opts=uf_modes(p->fmt);
     if(opts) {
-      int choice=u_combo(q,p->name,opts,1+(int)p->hi,(int)ui.fv[i]);
-      if(choice>=0)ui.fv[i]=choice,f=1;
+      int choice=u_combo(q,p->name,opts,1+(int)p->hi,(int)fi.fv[i]);
+      if(choice>=0)fi.fv[i]=choice,f=1;
       continue;
     }
     if (p->fmt=='b') {
-      if (u_check(q,p->name,ui.fv[i]>0)) ui.fv[i]=!ui.fv[i],f=1;
+      if (u_check(q,p->name,fi.fv[i]>0)) fi.fv[i]=!fi.fv[i],f=1;
       continue;
     }
     const char *label=p->name;
-    if (k==F_BALANCE && ui.fv[i]<0) label=((const char *const[]){"Cyan","Magenta","Yellow"})[i];
+    if (k==F_BALANCE && fi.fv[i]<0) label=((const char *const[]){"Cyan","Magenta","Yellow"})[i];
     int base=DP(ui.big?96:70),width=MAX(base,MIN(q.x1-q.x0-DP(89),u_tw(label,ui.em)+DP(7)));
     R name=q;name.x1=q.x0+=width;
     u_text(name,label,0,TXT);
-    if (u_slide(q,0,ui.fv+i,p->lo,p->hi,formats[(int)p->fmt],p->fmt=='r' && p->lo>=0?2:1)) {
+    if (u_slide(q,0,fi.fv+i,p->lo,p->hi,formats[(int)p->fmt],p->fmt=='r' && p->lo>=0?2:1)) {
       f=1;
-      if (k==F_MOSAIC && ui.dv[2]) ui.fv[!i]=ui.fv[i];
-      if (k==F_LEVELS) ui.fv[0]=MIN(ui.fv[0],254),ui.fv[2]=MAX(ui.fv[2],1);
-      if (k==F_LEVELS && ui.fv[2]<=ui.fv[0]) ui.fv[i?0:2]=ui.fv[i]+(i?-1:1);
+      if (k==F_MOSAIC && fi.dv[2]) fi.fv[!i]=fi.fv[i];
+      if (k==F_LEVELS) fi.fv[0]=MIN(fi.fv[0],254),fi.fv[2]=MAX(fi.fv[2],1);
+      if (k==F_LEVELS && fi.fv[2]<=fi.fv[0]) fi.fv[i?0:2]=fi.fv[i]+(i?-1:1);
     }
     if (k==F_BALANCE) {
       q=u_cut(&s,'t',5),q.x0+=DP(ui.big?96:70),q.y1-=DP(2);
@@ -3491,7 +3346,7 @@ static void u_fopts(R c) {
     }
   }
   if(f)u_fpreview();
-  u_scrolled(8,c,s,old);
+  u_scrolled(SC_FX,c,s,old);
 }
 static TimelineTag u_tag;
 static const Pressure u_force={1.32f,0,.65f};
@@ -3501,9 +3356,9 @@ static struct {
   int hist[257];
 } u_cal;
 static void u_settag(int i) {
-  if (i<-1) i=u_tagat(D.f);
+  if (i<-1) i=tl_selected()?-1:u_tagat(D.f);
   if (!timeline_tag(i,&u_tag)) {
-    i=-1, u_tag=(TimelineTag){D.f,CS.nf-1,0,0,HX(u_tilecol[timeline_tags()%3])};
+    i=-1,u_tag=(TimelineTag){tl_first(),tl_selected()?tl_last():CS.nf-1,0,0,HX(u_tilecol[timeline_tags()%3])};
     snprintf(u_tag.name,sizeof u_tag.name,"Tag %d",timeline_tags()+1);
   }
   ui.fk=i, ui.dv[0]=u_tag.first+1, ui.dv[1]=u_tag.last+1;
@@ -3550,11 +3405,12 @@ static void u_fxpage(int filters);
 #include "styleui.h"
 static void u_fxpage(int filters) {
   if(uf.browse)fg_free();
-  ui.dlg=filters?DLG_FILT:DLG_STYLE,ui.edit=ui.pop=ui.find=ui.jump=0,u_sc[8].off=0;
+  fi.dlg=filters?DLG_FILT:DLG_STYLE,ui.edit=ui.pop=fi.find=fi.jump=0,u_sc[SC_FX].off=0;
   if(filters && fx_stage.n)u_adjsel(CL(fx_stage.at,0,fx_stage.n-1));
   else if(filters)fg_open(2);
   ui.wake=1;
 }
+#include "inspector.h"
 #include "resizeui.h"
 #include "seamsui.h"
 #include "liquifyui.h"
@@ -3573,7 +3429,7 @@ static void u_dialog(int d, int arg) {
     u_before();
     if(!(d==DLG_WARP?lq_open(arg):d==DLG_PLANE?vp_open():ln_open(arg)))return;
   }
-  if(d==DLG_STYLE || d==DLG_FILT)u_before(),ras_commit();
+  if(d==DLG_STYLE || d==DLG_FILT)return fi_open(d,arg);
   if(d==DLG_FILL) {
     if(!r_begin(O_FILL,0))return;
     u_pour=(__typeof__(u_pour)){.value=A.bucket,.box=D.sel?r_maskbox(D.sel):CANVAS};
@@ -3591,14 +3447,16 @@ static void u_dialog(int d, int arg) {
   if(d==DLG_SIZE)resize_open();
   if (d == DLG_SLICE) ui.dv[0] = MIN(D.w,ui.o.tw), ui.dv[1] = MIN(D.h,ui.o.th), ui.dv[2] = ui.dv[3] = ui.dv[4] = ui.dv[5] = 0;
   if (d == DLG_MAP) ui.dv[0] = 0;
-  if (d==DLG_DURATION) ui.dv[0]=ui.dv[1]=(int)CL(round(timeline_seconds(D.f)*1000),1,65535000),ui.dv[2]=0;
+  if (d==DLG_DURATION) {
+    ui.fk=tl_first(),ui.dv[3]=tl_last(),ui.dv[4]=0;
+    ui.dv[0]=ui.dv[1]=(int)CL(round(timeline_seconds(ui.fk)*1000),1,65535000),ui.dv[2]=0;
+  }
   if (d==DLG_SKIN || d==DLG_LINE) ui.dv[3]=0;
   if (d==DLG_LINE) ui.dv[1]=A.line.kind?A.line.kind:P_SOLID;
   if (d==DLG_TAG) u_settag(arg);
   if (d==DLG_CLOSE) u_copy(ui.file,sizeof ui.file,tab_name(arg));
   if (d==DLG_PEN) memset(&u_cal,0,sizeof u_cal);
   if (d==DLG_FONTS)fp_open();
-  if(d==DLG_STYLE)su_open(arg);
   if (d == DLG_KEYS) *ui.search = 0, ui.bind = 0;
   if (d == DLG_RENAME) u_copy(ui.file,sizeof LY.name,LY.name),ui.dv[0]=1;
   if (d == DLG_EXPORT || d == DLG_SAVE || d == DLG_IMPORT) {
@@ -3608,14 +3466,6 @@ static void u_dialog(int d, int arg) {
     const Fmt *m; if (d != DLG_SAVE) for (int i = 0; (m = fmt_at(i)); i++) if ((d == DLG_EXPORT ? !!m->save : !!m->load) && (m->flags & FM_IMAGE) && !strncmp(m->ext, "png", 3)) { ui.fk = i; break; }
   }
   if(d==DLG_REFINE || d==DLG_FILL || u_surface(d))ui.dv[0]=1,ui.dv[3]=0;
-  if (d==DLG_FILT) {
-    ui.dv[0]=1,ui.dv[1]=ui.dv[3]=ui.dv[7]=0;
-    su_open(0);
-    if(arg==-2 || (arg==-1 && !fx_stage.n))fg_open(arg==-2?0:2);
-    else if(arg<0) { u_adjsel(fx_stage.n-1);if(arg==-3)fg_open(1); }
-    else if(u_adjadd(arg,1))su_preview();
-    else su_close(0),ui.dlg=0;
-  }
 }
 static void u_sheetexport(void) {
   const Fmt *m; for (int i = 0; (m = fmt_at(i)); i++) if ((m->flags & FM_ANIM) && !strcmp(m->ext,"png")) {
@@ -3651,25 +3501,16 @@ static void u_accept(int ok);
 static void u_close(int ok) {
   static const u16 id[]={[DLG_SIZE]=UC_RESIZE,[DLG_RENAME]=UC_RENAME,[DLG_MAP]=UC_PMAP,[DLG_SLICE]=UC_PSLICE,[DLG_REFINE]=UC_REFINE,[DLG_FILL]=UC_FILL,[DLG_STYLE]=UC_EFFECTS,[DLG_SEAMS]=UC_SEAMS,[DLG_WARP]=UC_LIQUIFY,[DLG_PLANE]=UC_PLANE,[DLG_LENS]=UC_LENS,[DLG_DURATION]=UC_DURATION};
   int src=hist_cmd;
-  if(ui.dlg==DLG_FILT && !uf.browse && (unsigned)ui.fk<F_N)hist_cmd=1+(fx_stage.n==LY.nfx+1?u_fcmd(ui.fk):UC_ADJUST);
-  else if(ui.dlg==DLG_WARP && ui.fk)hist_cmd=1+UC_GRIDWARP;
+  if(ui.dlg==DLG_WARP && ui.fk)hist_cmd=1+UC_GRIDWARP;
   else if((unsigned)ui.dlg<LEN(id) && id[ui.dlg])hist_cmd=1+id[ui.dlg];
   u_accept(ok),hist_cmd=src;
 }
 static void u_accept(int ok) {
-  if(ui.dlg==DLG_FILT) {
-    if(uf.browse && ok) {
-      if(fg.count)fg_pick(fg.id[fg.pick],0);
-      return;
-    }
-    if(uf.browse)fg_free();
-  }
   if(ui.dlg==DLG_SEAMS && !seam_close(ok))return;
   if(u_surface(ui.dlg)) {
     if(ui.grab>=IN_WARP && ui.grab<=IN_LENS)U_SURF.up(!ok),ui.grab=IN_NONE;
     U_SURF.close(ok);
   }
-  if((ui.dlg==DLG_STYLE || ui.dlg==DLG_FILT) && !su_close(ok))return;
   if(ui.dlg==DLG_FONTS&&!fp_close(ok))return;
   int d = ui.dlg, w = ui.dv[0], h = ui.dv[1]; ui.dlg = 0, ui.edit = ui.bind = 0;
   if (d==DLG_CLOSE) {
@@ -3694,9 +3535,12 @@ static void u_accept(int ok) {
     }
   }
   if (!ok) return;
-  if (d==DLG_DURATION && (ui.dv[2] || w!=h)) {
-    if (!timeline_set_ms(ui.fk,ui.dv[2]?0:w)) ui.dlg=d,toast("Could not set frame duration");
-    else if (u_anim.sel) u_anim.meta=D.timing;
+  if (d==DLG_DURATION && (ui.dv[2] || w!=h || (ui.dv[4] && ui.dv[3]!=ui.fk))) {
+    if (!timeline_set_span(ui.fk,ui.dv[3],ui.dv[2]?0:w)) ui.dlg=d,toast("Could not set frame duration");
+    else {
+      if (u_anim.sel) u_anim.meta=D.timing;
+      tl_mark(ui.fk,ui.dv[3]);
+    }
   }
   if (d==DLG_TAG) {
     u_tag.first=w-1, u_tag.last=h-1;
@@ -4279,8 +4123,8 @@ static void u_dlg(void) {
   R find={0};
   static const struct { const char *title, *ok; short w, h; } t[] = {{0}, {"New canvas", "Create", 592, 432}, {"Canvas size", "Apply", 332, 258}, {"Filter", "Apply", 334, 184}, {"Export", "Export", 564, 510}, {"Import", "Choose files...", 564, 510}, {"Input settings", 0, 414, 366}, {"Keyboard shortcuts", 0, 664, 510}, {"About Paint", 0, 340, 196}, {"Save project as", "Save", 386, 146}, {"Workspace settings", 0, 372, 376}, {"Grid and tiling",0,384,386}, {"Map layer to palette","Apply",354,282}, {"Slice into frames","Slice",426,380}, {"Output size","Done",406,348},{"Rename layer","Rename",326,126},{"Frame duration","Apply",360,210},{"Frame tags","Apply",398,310},{"Onion skin settings",0,324,173},{"Close document",0,358,144},{"Line settings",0,358,326},{"Refine selection","Apply",334,246},{"Fill","Apply",334,298},{"Install or download",0,334,201},{"Fonts","Use font",526,492},{"Layer style","Apply",372,420},{"Content-aware scale","Apply",420,416},{"Liquify","Apply",304,248},{"Vanishing point","Apply",334,260},{"Adaptive wide angle","Apply",334,256}};
   int d = ui.dlg, f, ok = 0, brief=u_brief(),preview=u_previewing(); Sym *doc = D.s; if (!d) return;
-  R scr = {0, 0, ui.w, ui.h}, w = u_mid(scr, MIN((fx_stage.on?374:d == DLG_NEW && ui.fk ? 346 : t[d].w) * (ui.big && d == DLG_NEW ? 1.28f : ui.big && d == DLG_SIZE ? 1.1f : 1), ui.w / ui.k - 12), MIN(d==DLG_PEN?u_inputheight():d==DLG_LINE?u_lineheight():preview ? u_fheight() : (d == DLG_NEW && ui.fk ? 322 : d == DLG_SHEET && !u_sheetfmt(fmt_at(ui.fk)) ? 196 : t[d].h) * (ui.big ? d == DLG_LAYOUT ? 1.72f : 1.4f : 1), ui.h / ui.k - 12)), c, q, old = ui.clip;
-  if ((u_wid(scr)&W_HOT) && preview && d!=DLG_WARP && u_has(ui.cv,ui.x,ui.y)) ui.cur=(d==DLG_FILT && !uf.browse && fx_stage.n && ui.dv[0] && fx_focus(ui.fk) && !ui.space) || (d==DLG_LENS && !lu.tab && !(ui.mods&MOD_ALT)) || d==DLG_PLANE ? CUR_CROSS : CUR_HAND;
+  R scr = {0, 0, ui.w, ui.h}, w = u_mid(scr, MIN((d == DLG_NEW && ui.fk ? 346 : t[d].w) * (ui.big && d == DLG_NEW ? 1.28f : ui.big && d == DLG_SIZE ? 1.1f : 1), ui.w / ui.k - 12), MIN(d==DLG_PEN?u_inputheight():d==DLG_LINE?u_lineheight():preview ? u_fheight() : (d == DLG_NEW && ui.fk ? 322 : d == DLG_SHEET && !u_sheetfmt(fmt_at(ui.fk)) ? 196 : t[d].h) * (ui.big ? d == DLG_LAYOUT ? 1.72f : 1.4f : 1), ui.h / ui.k - 12)), c, q, old = ui.clip;
+  if ((u_wid(scr)&W_HOT) && preview && d!=DLG_WARP && u_has(ui.cv,ui.x,ui.y)) ui.cur=(d==DLG_LENS && !lu.tab && !(ui.mods&MOD_ALT)) || d==DLG_PLANE ? CUR_CROSS : CUR_HAND;
   if (d==DLG_SKIN && !ui.big) w.y1=w.y0+MIN(w.y1-w.y0,DP(65+4*(ui.row+1)));
   if (u_win.paint!=Z_DLG && d!=DLG_LINE && d!=DLG_SKIN && !preview && d != DLG_TILE && d != DLG_SLICE) u_box(scr, 0, 0x38402c1a, 0x38402c1a, 0);
   if (u_win.paint==-Z_DLG) return;
@@ -4296,22 +4140,19 @@ static void u_dlg(void) {
   if (f&(W_HOT|W_HELD)) ui.cur=CUR_MOVE;
   if (f & W_DRAG && !u_win.sec) ui.dpos.x += ui.x - ui.lx, ui.dpos.y += ui.y - ui.ly;
   R x = u_cut(&q, 'r', ui.big ? 40 : 34); x.y1 -= DP(6); f = u_tip(u_wid(x),"Close   Esc"); u_skin(x,f&W_HOT ? 8:7), u_iconx(x,I_CLOSE,~0u,0); if (f & W_CLICK) { u_close(0); return; }
-  q.x0 += DP(8), q.y1 -= DP(3), u_caption(q,d==DLG_WARP && ui.fk?"Grid warp":d==DLG_FILL ? (r_op.under?"Fill layer mask":D.sel?"Fill selection":"Fill layer") : fx_stage.on ? (uf.browse?"Filter gallery":u_f("Layer style    %s",LY.name)) : d == DLG_NEW && ui.fk ? "New sprite" : t[d].title, 0, TXT);
+  q.x0 += DP(8), q.y1 -= DP(3), u_caption(q,d==DLG_WARP && ui.fk?"Grid warp":d==DLG_FILL ? (r_op.under?"Fill layer mask":D.sel?"Fill selection":"Fill layer") : d == DLG_NEW && ui.fk ? "New sprite" : t[d].title, 0, TXT);
   c=(R){c.x0+DP(5),c.y0,c.x1-DP(5),c.y1-DP(5)};
   u_paneview(c,t[d].ok && !brief?DP(ui.big?56:40)-2*u_edge():0),c=u_in(c,DP(brief?6:11));
-  if (t[d].ok) { q = u_cut(&c, 'b', ui.big ? brief ? 34 : 40 : 24); if (u_btn(u_cut(&q, 'r', preview && c.x1-c.x0<DP(260) ? 64:84), -1, "Cancel", 0) & W_CLICK) { u_close(0); return; } u_cut(&q, 'r', 8); if (u_btn(u_cut(&q, 'r', d == DLG_IMPORT ? 116 : preview && c.x1-c.x0<DP(260) ? 64:84), -1, uf.browse?fg.returning==1?"Replace":"Add":t[d].ok, ((d==DLG_EXPORT || d==DLG_IMPORT) && ui.fk<0)||(d==DLG_FONTS&&!fo.ready)||(fx_stage.on && (uf.browse?!fg.count:!!u_missing())) ? OFF : ON) & W_CLICK) ok = 1;
+  if (t[d].ok) { q = u_cut(&c, 'b', ui.big ? brief ? 34 : 40 : 24); if (u_btn(u_cut(&q, 'r', preview && c.x1-c.x0<DP(260) ? 64:84), -1, "Cancel", 0) & W_CLICK) { u_close(0); return; } u_cut(&q, 'r', 8); if (u_btn(u_cut(&q, 'r', d == DLG_IMPORT ? 116 : preview && c.x1-c.x0<DP(260) ? 64:84), -1, t[d].ok, ((d==DLG_EXPORT || d==DLG_IMPORT) && ui.fk<0)||(d==DLG_FONTS&&!fo.ready) ? OFF : ON) & W_CLICK) ok = 1;
     if (preview) {
-      if(uf.browse && !fg.returning)u_text(q,u_f("%d filters",fg.count),0,DIM);
-      else if(u_check(q,"Preview",ui.dv[0])) {
+      if(u_check(q,"Preview",ui.dv[0])) {
         ui.dv[0]^=1;
-        if(fx_stage.on)su_preview();
         if(u_surface(d))U_SURF.preview();
       }
       if (ui.hot==ui.id) u_tip(W_HOT,"Compare with the original   P");
     } else if (d==DLG_EXPORT && c.x1-c.x0>=DP(365) && fmt_at(ui.fk) && fmt_bundle(fmt_at(ui.fk))) u_embed(q); else ui.id++;
     u_cut(&c,'b',brief ? 4 : 10);
   }
-  if(fx_stage.on) { su_pages(&c);if(ui.dlg!=d)return; }
   if (d==DLG_RENAME) {
     q=u_row(&c);
     if (ui.dv[0]) u_editstart(ui.id+1,ui.file),ui.dv[0]=0;
@@ -4378,15 +4219,15 @@ static void u_dlg(void) {
     R old=ui.clip,s=u_scroll(8,c);
     u_fillopts(&s,&u_pour.value,1),u_scrolled(8,c,s,old);
   } else if(d==DLG_REFINE) { u_refopts(c);
-  } else if (d==DLG_FILT) { u_fopts(c);
   } else if (d == DLG_EXPORT || d == DLG_IMPORT) { ok |= u_formats(c, d == DLG_EXPORT, find);
   } else if (d==DLG_DURATION) {
     static const int ms[]={16,33,50,80,100,125,250,500};
     R s=u_scroll(8,c);
-    u_text(u_row(&s),u_f("Frame %d of %d    %.2f s",ui.fk+1,CS.nf,u_elapsed(ui.fk)),0,DIM);
+    u_text(u_row(&s),ui.fk==ui.dv[3]?u_f("Frame %d of %d    %.2f s",ui.fk+1,CS.nf,u_elapsed(ui.fk)):
+      u_f("Frames %d to %d    %d frames on all layers",ui.fk+1,ui.dv[3]+1,ui.dv[3]-ui.fk+1),0,DIM);
     q=u_row(&s);
-    FR(i,LEN(ms)) if (u_btn(u_col(q,i,LEN(ms),1),-1,u_f("%d",ms[i]),!ui.dv[2]&&ms[i]==ui.dv[0]?ON:0)&W_CLICK) ui.dv[0]=ms[i],ui.dv[2]=0;
-    if (u_number(u_row(&s),"Duration",ui.dv,65535000,"ms")) ui.dv[2]=0;
+    FR(i,LEN(ms)) if (u_btn(u_col(q,i,LEN(ms),1),-1,u_f("%d",ms[i]),!ui.dv[2]&&ms[i]==ui.dv[0]?ON:0)&W_CLICK) ui.dv[0]=ms[i],ui.dv[2]=0,ui.dv[4]=1;
+    if (u_number(u_row(&s),"Duration",ui.dv,65535000,"ms")) ui.dv[2]=0,ui.dv[4]=1;
     if (u_check(u_row(&s),u_f("Use document rate   %.2f fps",D.fps),ui.dv[2])) ui.dv[2]^=1,ui.dv[0]=ui.dv[2]?(int)round(1000/D.fps):ui.dv[1];
     u_scrolled(8,c,s,old);
   } else if (d==DLG_LINE) u_linedlg(c);
@@ -4443,21 +4284,29 @@ static void u_dlg(void) {
   } else if (d == DLG_PEN) {
     u_input(c);
   } else if (d == DLG_LAYOUT) {
-    static const char *const sizes[] = {"100%", "110%", "125%", "150%", "175%", "200%"}, *const mats[] = {"Sky blue", "Silver", "Slate", "Graphite", "Warm grey"}, *const modes[] = {"Automatic", "Touch", "Desktop"};
+    static const char *const sizes[] = {"67%","75%","80%","85%","90%","95%","100%","105%","110%","115%","120%","125%","133%","140%","150%","160%","175%","200%","225%","250%","275%","300%"}, *const mats[] = {"Follow theme", "Sky blue", "Silver", "Slate", "Graphite", "Warm grey"}, *const modes[] = {"Automatic", "Touch", "Desktop"};
     R v = c, s = u_scroll(8, v); int n;
     static const char *const density[]={"Normal","Compact","Roomy"};
     u_workspace(u_row(&s),"Workspace");
+    static const char *const themes[]={"Use system appearance","Aero blue","Aero white","Graphite"};
+    if((n=u_combo(u_row(&s),"Theme",themes,LEN(themes),ui.o.theme))>=0)u_appearance(n);
     if ((n=u_combo(u_row(&s),"Density",density,3,ui.o.density))>=0) ui.o.density=n,ui.reflow=1;
     PICKS(density,I_PANELS,I_TABS,I_TOOLSET);
-    if ((n = u_combo(u_row(&s), "UI scale", sizes, LEN(sizes), ui.o.scale)) >= 0) ui.o.scale = n, ui.reflow = 1;
+    q=u_row(&s);
+    int pct=ui.o.scale+U_NORMAL;
+    if(u_tip(u_btn(u_cut(&q,'r',ui.big?42:25),I_RESET,0,ui.o.scale?0:OFF),"Reset UI scale to 100%")&W_CLICK)pct=U_NORMAL;
+    u_cut(&q,'r',4);
+    if((n=u_combo(q,"UI scale",sizes,LEN(sizes),ui.o.scale+U_NORMAL))>=0)pct=n;
+    if(pct!=ui.o.scale+U_NORMAL)ui.o.scale=pct-U_NORMAL,ui.reflow=1;
     if ((n = u_combo(u_row(&s), "Interface", modes, LEN(modes), ui.o.touch)) >= 0) ui.o.touch = n, ui.reflow = 1;
     PICKS(modes,I_SLIDERS,I_TOUCH,I_PANELS);
     if ((n = u_combo(u_row(&s), "Backdrop", mats, LEN(mats), ui.o.mat)) >= 0) ui.o.mat = n;
     q = u_row(&s); FR(i, LEN(mats)) {
       R b = u_col(q, i, LEN(mats), 4);
       if (u_tip(u_wid(b), mats[i]) & W_CLICK) ui.o.mat = i;
-      u_box(b, 2, HX(u_mats[i][0]), HX(u_mats[i][1]), HX(ui.o.mat == i ? ACC : LINE));
-      if (ui.o.mat == i) u_iconx(b, I_CHECK, i == 3 ? ~0u : HX(0x144479), 0);
+      int j=u_backdrop(i);
+      u_rawbox(b,2,HX(u_mats[j][0]),HX(u_mats[j][1]),HX(ui.o.mat==i?ACC:LINE));
+      if(ui.o.mat==i || !i)u_iconx(b,ui.o.mat==i?I_CHECK:I_SLIDERS,j==3?~0u:HX(0x144479),0);
     }
     u_cut(&s, 't', 5), q = u_row(&s);
     if (u_check(u_col(q, 0, 2, 4), "Left-handed", ui.o.lefty)) ui.o.lefty ^= 1;
@@ -4507,8 +4356,7 @@ static void u_dlg(void) {
     }
     if (last == -2) u_text(u_row(&s), "No matching actions", 1, DIM);
     u_scrolled(8, c, s, old);
-  } else if(d==DLG_STYLE)su_panel(c);
-  else if(d==DLG_SEAMS)seam_panel(c);
+  } else if(d==DLG_SEAMS)seam_panel(c);
   else if(u_surface(d))U_SURF.panel(c);
   else if(d==DLG_FONTS)ok|=fp_panel(c);
   else if(d==DLG_OFFLINE && offline_copy) {
@@ -4553,7 +4401,8 @@ static MenuPane u_pane[8];
 static const char *u_group(int i) {
   if (ui.pop != 1) return ui.pop == 2 && ui.groups && ui.groups[i] ? ui.groups[i] : "";
   if (ui.pid < 0) return "";
-  if(i==UC_HISTORY || i==UC_INFO)return "Panels";
+  if(i==UC_FDUP || i==UC_FTRIM)return "Frames";
+  if(i==UC_PREVKEY || i==UC_NEXTKEY)return "Go to frame";
   int fx=fg_kind(i);
   if(fx>=0)return u_fgroups[fx];
   static const struct { int lo, hi; const char *name; } g[] = {
@@ -4565,7 +4414,7 @@ static const char *u_group(int i) {
     {UC_PATHREVERSE,UC_PATHWIND,"Edit paths"},{UC_ONCURVE,UC_LINEDLG,"Edit paths"},
     {UC_ALEFT,UC_DISTV,"Align and distribute"},{UC_PPREV,UC_PMAP,"Palette tools"},
     {UC_MOTION,UC_UNTWEEN,"Tween"},{UC_FCUT,UC_FREV,"Frames"},{UC_FIRST,UC_LAST,"Go to frame"},
-    {UC_VLEFT,UC_VZERO,"Rotate view"},{UC_PLEFT,UC_PDOCK,"Panels"},{UC_PCOLOR,UC_PRESET,"Panels"},{UC_LBRUSH,UC_LSTYLE,"Libraries"}
+    {UC_VLEFT,UC_VZERO,"Rotate view"},{UC_AUTO,UC_DARK,"Theme"},{UC_LBRUSH,UC_LSTYLE,"Libraries"}
   };
   FR(j,LEN(g)) if (i >= g[j].lo && i <= g[j].hi) return g[j].name;
   return "";
@@ -4593,10 +4442,13 @@ static void u_mbuild(int d, MenuRow branch) {
   p->n = p->h = 0, p->active = p->next = p->pick = -1, p->w = DP(ui.big ? 206 : 112);
   const char *prefix = d ? u_group(branch.id) : "";
   int n = ui.pop==4 ? u_cx.n : ui.pop == 1 ? UC_N : ui.pop == 2 ? ui.pn : MN_N;
+  static const u16 windows[]={UC_PMID,UC_POPTIONS,UC_PDOCK,UC_PCOLOR,UC_PSWATCH,UC_PGRAD,UC_PTEXTURE,UC_PSTYLE,UC_PPALETTE,UC_PLEFT,UC_PFX,UC_PPROPS,UC_PSYMBOLS,UC_PNAV,UC_HISTORY,UC_INFO,UC_PTIME,UC_LBRUSH,UC_LCOLOR,UC_LGRAD,UC_LGRAIN,UC_LSTYLE,UC_AUTO,UC_BLUE,UC_WHITE,UC_DARK,UC_LAYOUT,UC_FIXED,UC_PRESET,UC_RESET};
+  int window=ui.pop==1 && ui.pm==MN_WINDOW;
+  if(window)n=LEN(windows);
   static const int quick[]={UC_GALLERY,UC_FREPEAT,UC_FEDIT,UC_ADJUST,UC_BAKE};
   int extra=ui.pop==1 && ui.pm==MN_FILTER && !d ? LEN(quick):0;
   FR(index,n+extra) {
-    int i=ui.pop==4 ? u_cx.id[index] : index<extra?quick[index]:index-extra;
+    int i=window?windows[index]:ui.pop==4 ? u_cx.id[index] : index<extra?quick[index]:index-extra;
     if(extra && index>=extra && (i==UC_GALLERY || i==UC_FREPEAT || i==UC_FEDIT || i==UC_ADJUST || i==UC_BAKE))continue;
     if(ui.pop==1 && ui.pm==MN_EDIT && i>UC_REDO && i<=UC_LASTSAVE)i=i==UC_REDO+1?UC_LASTSAVE:i-1;
     if(ui.pop==1 && ui.pm==MN_LAYER && i>UC_LDUP && i<=UC_VISIBLE)i=i==UC_LDUP+1?UC_VISIBLE:i-1;
@@ -4616,6 +4468,7 @@ static void u_mbuild(int d, MenuRow branch) {
     }
     int sep = p->n && (ui.pop==1 ? *u_cmds[i].label=='-' : ui.pop==4 && (i==CX_BIND || i==CX_TEXTALL || i==UC_ZFIT || i==UC_LNEW || i==UC_CUT || i==UC_ALL || i==UC_SCOPY || i==UC_FXBEVEL));
     if(extra)sep=i==UC_F_HUE || i==UC_ADJUST;
+    if(window && !d)sep=i==UC_PCOLOR || i==UC_PLEFT || i==UC_PNAV || i==UC_LBRUSH || i==UC_AUTO || i==UC_RESET;
     if(ui.pop==2&&ui.pid==-6)sep=dk_sep(i);
     if (sep) p->h += DP(7);
     MenuRow a = {i,p->h,from,to,sep};
@@ -4713,7 +4566,7 @@ static void u_popups(void) {
   if (ui.pinit) ui.depth=ui.pinit=0, ui.pmove=-1, u_mbuild(0,(MenuRow){0});
   if (ui.jump && ui.mode == M_ACT) { int key = ui.jump; ui.jump = 0, u_mkey(key); return; }
   int pop=ui.pop, rh=DP(ui.big?40:22);
-  static const u8 icon[]={I_FOLDER,I_CUT,I_CANVAS,I_LAYERS,I_F_HUE,T_PEN,I_SPRITE,I_FILM,T_ZOOM,I_ABOUT};
+  static const u8 icon[]={I_FOLDER,I_CUT,I_CANVAS,I_LAYERS,I_F_HUE,T_PEN,I_SPRITE,I_FILM,T_ZOOM,I_PANELS,I_ABOUT};
   int art=u_menuart();
   for (int d=ui.big?ui.depth:0;d<=ui.depth;d++) {
     MenuPane *p=u_pane+d; R b=p->box, v=u_in(b,DP(3)), old=ui.clip;
@@ -4995,7 +4848,9 @@ static void u_ruler(R r, M m, int side) {
 static void u_canvas(R r) {
   R axis[2], origin;
   if (ui.o.ruler) axis[1] = u_cut(&r, 'l', ui.big ? 44 : 36), axis[0] = u_cut(&r, 't', ui.big ? 26 : 18), origin = u_cut(axis + 1, 't', ui.big ? 26 : 18);
-  ui.cv = r; if (!ui.big && !(ui.o.hide & HIDE_ALL)) ui.cv.x1 -= DP(11), ui.cv.y1 -= DP(11); if (ui.fit) ui.z = u_fitz(), ui.c = (V){D.w * .5f, D.h * .5f}, ui.rot = 0; u_wid(ui.cv); M m = u_vm();
+  ui.cv=r;if(!ui.big && !(ui.o.hide&HIDE_ALL))ui.cv.x1-=DP(11),ui.cv.y1-=DP(11);
+  u_clearport=ui.fit?dk_room(ui.cv):ui.cv;
+  if (ui.fit) ui.z = u_fitz(), ui.c = (V){D.w * .5f, D.h * .5f}, ui.rot = 0; u_wid(ui.cv); M m = u_vm();
   if (u_show(ui.cv, u_hash(&m, sizeof m) ^ UH(ui.o.grid, ui.o.mat, PIXMODE, A.wrap, ui.o.bounds, ui.o.tile, ui.o.tw, ui.o.th, ui.o.tx, ui.o.ty, ui.o.tc, ui.o.ta))) {
     u_blit(ui.cv, m, 0); if (ui.o.tile || A.wrap) u_tilegrid(m);
   }
@@ -5027,8 +4882,8 @@ static void u_glass(R r,int deep) {
   if(!u_show(r,0x36cb9657u+deep))return;
   int file=deep==1,d=u_edge();
   if(file) {
-    u_fill(r,2.5f*ui.k,HX(0x216ba6),HX(0x00356f)),r=u_in(r,d);
-    u_fill(r,2.5f*ui.k-d,HX(0xe2faff),HX(0x51aaff)),r=u_in(r,d);
+    u_rawfill(r,2.5f*ui.k,HX(0x216ba6),HX(0x00356f)),r=u_in(r,d);
+    u_rawfill(r,2.5f*ui.k-d,HX(0xe2faff),HX(0x51aaff)),r=u_in(r,d);
   } else {
     u32 top=deep==3?HX(0x6988a4):~0u,bottom=HX(deep==2?0x6084a4:0x6d99bf);
     u_band(r,0,top,top,r.y0,r.y0+d,0),u_band(r,0,bottom,bottom,r.y1-d,r.y1,0);
@@ -5042,7 +4897,8 @@ static void u_glass(R r,int deep) {
   }
   R c=isect(r,ui.s.clip);
   if(empty(c))return;
-  const u32 *p=tint[deep];
+  const u32 *p=u_theme && !file?u_frost[u_theme-1][deep?deep-1:0]:tint[deep];
+  u32 left=file?HX(0x45ecff):u_theme==2?HX(0x82868d):~0u,right=file?left:u_theme==2?HX(0x79808c):u_theme?~0u:HX(0xdbfdff);
   float w=1.f/(r.x1-r.x0),h=r.y1-r.y0,curve=deep==3?0:file?.10f:.15f;
   for(int y=c.y0;y<c.y1;y++) {
     u32 *row=ui.s.p+(size_t)y*ui.w;
@@ -5055,7 +4911,7 @@ static void u_glass(R r,int deep) {
       u32 z=f>=1?a:f<=0?b:u_lerp(b,a,(int)(f*256));
       float q=file?t:u<.54f?(u-.21f)*3.f:(u-.86f)*3.125f;
       float l=MAX(0,1-q*q),light=file?127*v*v:deep==3?46:deep==2?130:u<.54f?168:105;
-      z=u_lerp(z,file?HX(0x45ecff):u<.54f?~0u:HX(0xdbfdff),(int)(light*l*l));
+      z=u_lerp(z,u<.54f?left:right,(int)(light*l*l));
       if(file) {
         float rad=2.5f*ui.k-2*d,dx=rad-.5f-MIN(x-r.x0,r.x1-1-x),dy=rad-.5f-MIN(y-r.y0,r.y1-1-y);
         if(dx>0 && dy>0)z=u_lerp(row[x],z,(int)(256*u_clamp(rad+.5f-sqrtf(dx*dx+dy*dy))));
@@ -5523,6 +5379,7 @@ static void u_all(void) {
       u_frame(q), u_wid(q), q = u_in(q, DP(5));
       R t = u_cut(&q, 't', 23), g = u_cut(&t, 'l', 18), close = u_cut(&t, 'r', 24);
       int move=dk_hook(u_wid(g),g,ft[ui.fly-1],1);
+      if(ui.o.fixed)move=0;
       if(move&W_DOWN)u_holdwindow(frame,ui.id,(V){x,y}),dk.start=frame;
       if (move & W_HOT) ui.cur = CUR_MOVE;
       if (move & W_CLICK && ui.dbl) ui.o.fx = ui.o.fy = -1;
@@ -5539,7 +5396,7 @@ static void u_all(void) {
         FR(i,LB_CANVAS)if(ft[i]==pick)ui.fly=i+1;
       }
       u_paneview(q,0); g = (R){q.x1 - DP(13), q.y1 - DP(13), q.x1, q.y1}; if (ui.fly) u_library(ui.fly - 1, (R){q.x0 + DP(6), q.y0 + DP(6), q.x1 - DP(6), q.y1 - DP(14)});
-      int f = u_tip(u_wid(g), "Resize library"); if (f & W_DOWN) ui.own = 1;
+      int f = ui.o.fixed?0:u_tip(u_wid(g), "Resize library"); if (f & W_DOWN) ui.own = 1;
       if (f & W_DRAG) ui.o.fw = CL(fw + (ui.x - ui.lx) / ui.k, 376, w - x - 4), ui.o.fh = CL(fh + (ui.y - ui.ly) / ui.k, 220, h - y - 24);
       FR(i, 3) u_line((V){g.x1 - DP(3 + 3 * i), g.y1 - DP(2)}, (V){g.x1 - DP(2), g.y1 - DP(3 + 3 * i)}, ui.lw, HX(0x7c95b0), 0, 0, 0);
     }
@@ -5548,7 +5405,6 @@ static void u_all(void) {
   dk_feedback();
   float save=ui.row;
   if (ui.dlg) ui.row=u_previewing() && u_fshort()?36:ui.big?40:19;
-  if(ui.dlg==DLG_FILT && !uf.browse && u_tightcurve(ui.fk))ui.row=32;
   u_sec(Z_DLG), u_dlg(), u_sec(Z_POP), u_popups(), u_sec(Z_TIP), u_tips(), u_sec(Z_N), ui.row=save;
 }
 
@@ -5599,7 +5455,7 @@ static int u_movewindow(void) {
   int dx=roundf(ui.x-ui.px), dy=roundf(ui.y-ui.py);
   if (!u_win.img) {
     if (!ui.moved || (abs(dx)<DP(2) && abs(dy)<DP(2))) return 0;
-    if (ui.nd) return u_dropwindow(),0;
+    if(ui.nd)return 0;
     if(!u_liftwindow(r,w,h,pad))return u_dropwindow(),0;
   } else if(!ui.moved)return 1;
   int left=lib ? DP(4):0, top=lib ? DP(25):0, bot=lib ? DP(24):0;
@@ -5620,7 +5476,7 @@ static void u_event(int ev) {
   ui.wake = 1, ui.prefms = ui.ms + 2000;
 }
 static void u_commit(void) { if (ui.edit) ui.done = 1, u_event(E_NONE), ui.edit = 0; }
-enum { U_PREF = 11 };
+enum { U_PREF = 12 };
 static int u_typing(void) { return !ui.dlg && A.tool == T_TEXT && F.live == T_TEXT && f_live(); }
 static void u_release(int cancel) {
   u_dropwindow(),dk_cancel();
@@ -5694,31 +5550,34 @@ API(app_ptr) void app_ptr(int ev, float x, float y, float p, int btn, int mods) 
   if (u_cal.active) u_record(ev);
   if (ev < 3) ui.p = p;
   ui.mods = A.mods = mods;
-  if (ev == 3) { u_release(1), ui.act = ui.moved = 0, ui.drag = -1, ui.wake = 1; return; }
+  if (ev == 3) { if(ui.grab==IN_FOCUS || (ui.grab==IN_UI && fi.focus))fi_cancel();u_release(1), ui.act = ui.moved = 0, ui.drag = -1, ui.wake = 1; return; }
   if (ev && ui.grab > IN_UI) {
     A.mods |= ui.vmod;
     if (ui.constrain && (A.tool == T_GRAD || A.tool == T_MOVE || (A.tool >= T_LINE && A.tool <= T_STAR))) A.mods |= MOD_SHIFT;
     if (ev == 1 || x != ui.x || y != ui.y) u_drag(x, y);
     ui.x = x, ui.y = y, ui.wake = 1; if (ev == 1) return;
     if (ui.grab == IN_ZOOM && ui.old < 4 * ui.k) u_look(x, y, 0, 0, mods & MOD_ALT ? .5f : 2, 0);
-    u_release(0), ui.moved = 1; return;
+    u_release(0),fi_settle(),ui.moved=1;return;
   }
   if (ev == 1) {
     ui.x=x,ui.y=y,ui.pmove=-1,ui.moved=1;
     if(r_polygon() && !ui.grab)r_op.p1=u_has(ui.cv,x,y)?u_snap(u_doc(x,y),T_LASSO):r_pts[r_npt-1];
     return;
   }
-  if (ev == 2) { if (ui.grab == IN_UI) { u_dropwindow(); int changed = ui.moved || ui.x != x || ui.y != y; ui.x = x, ui.y = y; if (changed) u_event(E_MOVE); ui.moved = 0, u_run(M_HIT, 0), u_event(E_UP), ui.act = 0, ui.grab = IN_NONE, ui.drag = -1; } return; }
+  if (ev == 2) { if (ui.grab == IN_UI) { u_dropwindow(); int changed = ui.moved || ui.x != x || ui.y != y; ui.x = x, ui.y = y; if (changed) u_event(E_MOVE); ui.moved = 0, u_run(M_HIT, 0), u_event(E_UP),ui.act=0,ui.grab=IN_NONE,ui.drag=-1,fi_settle(); } return; }
+  fi_settle();
   if (btn == 6 || btn == 7) ui.touch = 1;
   u_release(0), ui.x = x, ui.y = y, ui.moved = 0, ui.dbl = ui.down && btn != 2 && ui.ms - ui.down < 400 && hypotf(x - ui.px, y - ui.py) < DP(ui.big ? 16 : 6), ui.down = ui.ms, ui.px = ui.lx = x, ui.py = ui.ly = y, ui.tipms = ui.show = 0;
   u_run(M_HIT, 0); int z = ui.hot / U_ID; ui.dbl &= ui.hot == ui.last, ui.last = btn == 2 ? 0 : ui.hot, ui.tap = ui.edit;
-  if (ui.edit && ui.hot != ui.edit && z!=Z_POP) u_commit();
+  if (ui.edit && ui.hot != ui.edit && z!=Z_POP) u_commit(),fi_settle();
   if (ui.pop && z != Z_POP && !(ui.pop == 1 && !ui.big && z == Z_BAR && y < DP(24))) { ui.pop = 0, ui.wake = 1; return; }
-  if(ui.dlg==DLG_FILT && !uf.browse && fx_stage.n && ui.dv[0] && fx_focus(ui.fk) && u_fback() && !ui.space && btn!=1 && btn!=6) {
+  if(fi_hot() && fi.dlg==DLG_FILT && !uf.browse && fx_stage.n && fi.dv[0] && fx_focus(fi.fk) && ui.hot==U_CANVAS && !ui.space && btn!=1 && btn!=6) {
     if(btn!=2)ui.grab=IN_FOCUS;
     ui.btn=btn,ui.wake=1,uf_move(x,y,btn==2);
     return;
   }
+  if(z==Z_PANEL+DK_FX)fi.focus=1;
+  else if(z!=Z_POP)fi_leave();
   if(u_surface(ui.dlg) && u_fback() && U_SURF.down(btn))return;
   if (u_fback()) { ui.grab=IN_PAN,ui.btn=btn,ui.wake=1; return; }
   if (ui.hot == U_CANVAS) { ui.cue = 0; if (A.play) tl_play(0); if (ui.big && ui.sheet && (!ui.pad || ui.w <= ui.h)) { ui.sheet = 0, ui.wake = 1; return; } ui.wake=1,ui.btn=btn;
@@ -5752,6 +5611,7 @@ API(app_pad) void app_pad(float x, float y, float zoom, float radians) {
 API(app_gest) void app_gest(float x, float y, float dx, float dy, float zoom, float rot) { ui.touch = 1; u_look(x - dx, y - dy, dx, dy, zoom, rot); }
 API(app_key) void app_key(int k, int mods, int down) {
   ui.wake = 1;
+  if(down)fi_settle();
   if (!k && !down) { pen_active=0; if (u_cal.active) u_record(3); u_release(0), ui.space = ui.act = ui.pop = ui.moved = 0, ui.drag = -1; return; }
   if (!ui.pop && ui.bind && ui.dlg == DLG_KEYS) { if (down) u_bind(k, mods); return; }
   if (ui.grab > IN_UI || (ui.grab == IN_UI && !ui.edit)) { if (down && k == K_ESC) app_ptr(3, 0, 0, 0, 0, 0); else if (k == ' ' && !down) ui.space = 0; return; }
@@ -5764,7 +5624,8 @@ API(app_key) void app_key(int k, int mods, int down) {
     return;
   }
   if(ui.dlg==DLG_FONTS&&fp_key(k,mods))return;
-  if ((ui.dlg == DLG_EXPORT || ui.dlg == DLG_IMPORT || uf.browse) && (!ui.edit || ui.edit == ui.find) && !ui.pop && k >= (ui.edit ? K_UP : K_LEFT) && k <= K_PGDN) { ui.jump = k, u_event(E_NONE); return; }
+  if(fi_hot() && uf.browse && (!ui.edit || ui.edit==fi.find) && k>=(ui.edit?K_UP:K_LEFT) && k<=K_PGDN) {fi.jump=k;u_event(E_NONE);return;}
+  if ((ui.dlg == DLG_EXPORT || ui.dlg == DLG_IMPORT) && (!ui.edit || ui.edit == ui.find) && !ui.pop && k >= (ui.edit ? K_UP : K_LEFT) && k <= K_PGDN) { ui.jump = k, u_event(E_NONE); return; }
   if (ui.edit) {
     int n=(int)strlen(ui.buf),c=ui.caret,lo=MIN(c,ui.anchor),hi=MAX(c,ui.anchor); char *b=ui.buf;
     if (mods & MOD_CTRL && (k=='c' || k=='x')) {
@@ -5778,7 +5639,8 @@ API(app_key) void app_key(int k, int mods, int down) {
     if (mods & MOD_CTRL && k=='v' && paste_text) { paste_text(); return; }
     if (k == K_ENTER || k == K_TAB) {
       int id = ui.edit, d = ui.dlg; u_commit();
-      if (k == K_ENTER && (uf.browse || d == DLG_EXPORT || d == DLG_SAVE || d == DLG_IMPORT || d == DLG_RENAME || d==DLG_DURATION || d==DLG_TAG || d==DLG_FONTS)) u_close(1);
+      if(k==K_ENTER && fi_hot() && uf.browse && id==fi.find){fi_confirm();return;}
+      if (k == K_ENTER && (d == DLG_EXPORT || d == DLG_SAVE || d == DLG_IMPORT || d == DLG_RENAME || d==DLG_DURATION || d==DLG_TAG || d==DLG_FONTS)) u_close(1);
       if (k == K_TAB && d == DLG_EXPORT) {
         if (id == ui.find) u_editstart(ui.form[0], ui.file); else u_editstart(ui.find, ui.search);
       } else if (k==K_TAB && d==DLG_LINE && id>=ui.form[0] && id<ui.form[0]+A.stroke.n) {
@@ -5805,24 +5667,32 @@ API(app_key) void app_key(int k, int mods, int down) {
     }
     return;
   }
-  if(k==K_ESC && uf.browse && fg.returning){fg_free(),ui.edit=ui.find=0;return;}
+  if(fi_hot()) {
+    if(k==K_ESC) {
+      if(uf.browse && fg.returning && fx_stage.n)fg_free(),ui.edit=fi.find=0;
+      else fi_hide();
+      return;
+    }
+    if(k==K_ENTER && !mods)return fi_confirm();
+    if(k==K_TAB && !(mods&~MOD_SHIFT))return u_fxpage(fi.dlg==DLG_STYLE);
+    if(!mods && !uf.browse) {
+      if(k=='p')return fi_compare(fi.dv[0]);
+      if(fi.dlg==DLG_FILT && k=='g')return fg_open(fx_stage.n?1:2);
+      if(fi.dlg==DLG_FILT && k=='r' && fx_stage.n)return uf_reset(),u_fpreview();
+    }
+    if(uf.browse && !mods && k>=32 && k<127)return;
+    fi_leave();
+  }
   if (k == K_ESC && (ui.dlg || ui.fly || ui.sheet || (ui.o.hide & HIDE_ALL))) { if (ui.dlg) u_close(0); else ui.fly = ui.sheet = 0, ui.o.hide &= ~HIDE_ALL; return; }
   if (ui.dlg) {
     if (k==K_ENTER) u_close(1);
-    else if(k==K_TAB && !(mods&~MOD_SHIFT) && fx_stage.on)u_fxpage(ui.dlg==DLG_STYLE);
     else if(u_surface(ui.dlg))U_SURF.key(k,mods);
-    else if(ui.dlg==DLG_STYLE && !mods) {
-      if(k=='p')ui.dv[0]^=1,su_preview();
-    } else if(ui.dlg==DLG_FILL && !mods) {
+    else if(ui.dlg==DLG_FILL && !mods) {
       if(k=='p')ui.dv[0]^=1;
       if(k=='r')u_pour.value=r_plain;
     } else if(ui.dlg==DLG_REFINE && !mods) {
       if(k=='p')ui.dv[0]^=1;
       if(k=='r')u_ref.value=r_natural;
-    } else if (ui.dlg==DLG_FILT && !mods && !uf.browse) {
-      if(k=='g')fg_open(fx_stage.n?1:2);
-      if (k=='p') ui.dv[0]^=1,su_preview();
-      if (k=='r' && fx_stage.n)uf_reset(),u_fpreview();
     }
     return;
   }
@@ -5845,7 +5715,8 @@ API(app_key) void app_key(int k, int mods, int down) {
 API(app_text) void app_text(int c) {
   if (ui.pop) return;
   if (ui.bind && ui.dlg == DLG_KEYS) { u_bind(c, 0); return; }
-  if(!ui.edit&&(ui.dlg==DLG_FONTS || uf.browse)&&ui.find&&c>=32&&c!=127)u_editstart(ui.find,ui.search);
+  if(!ui.edit && fi_hot() && uf.browse && fi.find && c>=32 && c!=127)u_editstart(fi.find,fi.search);
+  if(!ui.edit && ui.dlg==DLG_FONTS && ui.find && c>=32 && c!=127)u_editstart(ui.find,ui.search);
   if (!ui.edit && !ui.dlg && u_typing()) { vec_text(c); return; }
   if (!ui.edit || c < 32 || c == 127 || c > 0x10ffff) return;
   if (ui.decimal && c==',') c='.';
@@ -5880,22 +5751,20 @@ static int u_restore(const u8 *d, int n) {
   if(n<base)return 0;
   u32 ver;memcpy(&ver,d,4);
   u8 buf[sizeof p];
-  if((ver&65535)==10 && n>(int)offsetof(Pref,panels)) {
-    typedef struct {u8 area,active,n,tab[14];short x,y,w,h,space;} Group;
-    typedef struct {u8 init,n,last[4],home[14],back[14],sub[2];u16 linked;short span[3];Group d[14];} Old;
-    int count=2*(U_SIMPLE+1),at=n-count*(int)sizeof(Old);
+  int prior=ver&65535;
+  if((prior==10 || prior==11) && n>(int)offsetof(Pref,panels)) {
+    int k=prior==10?14:16,head=16+2*k,group=14+k,stride=head+k*group;
+    int count=2*(U_SIMPLE+1),at=n-count*stride;
     if(at<base || at>(int)offsetof(Pref,panels))return 0;
     memcpy(buf,d,at);
     FR(i,count) {
-      Old a;memcpy(&a,d+at+i*sizeof a,sizeof a);
-      Desk b={.init=a.init,.n=a.n,.linked=a.linked};
-      memcpy(b.home,a.home,sizeof a.home),memcpy(b.back,a.back,sizeof a.back),memcpy(b.sub,a.sub,sizeof a.sub);
-      memcpy(b.span,a.span,sizeof a.span),memcpy(b.last,a.last,sizeof a.last);
-      for(int j=14;j<DK_N;j++)b.home[j]=dk_default(j);
-      FR(j,14) {
-        Group g=a.d[j];
-        b.d[j]=(Dock){.area=g.area,.active=g.active,.n=g.n,.x=g.x,.y=g.y,.w=g.w,.h=g.h,.space=g.space};
-        memcpy(b.d[j].tab,g.tab,sizeof g.tab);
+      const u8 *a=d+at+i*stride;
+      Desk b={0};
+      memcpy(&b,a,6+k),memcpy(b.back,a+6+k,k),memcpy((u8 *)&b+offsetof(Desk,sub),a+6+2*k,10);
+      for(int j=k;j<DK_N;j++)b.home[j]=dk_default(j);
+      FR(j,k) {
+        const u8 *g=a+head+j*group;
+        memcpy(b.d+j,g,3+k),memcpy((u8 *)&b.d[j]+offsetof(Dock,x),g+4+k,10);
       }
       memcpy(buf+at+i*sizeof b,&b,sizeof b);
     }
@@ -5905,7 +5774,7 @@ static int u_restore(const u8 *d, int n) {
   if(saved) {
     int off=base+2*(saved+T_N),at=(off+3)&~3,tail=sizeof p-(int)offsetof(Pref,depth);
     size=sizeof p;
-    if(((ver&65535)!=U_PREF && (ver&65535)!=10) || saved<UC_OUTLINE || n!=at+tail)return 0;
+    if((prior!=U_PREF && prior!=11 && prior!=10) || saved<UC_OUTLINE || n!=at+tail)return 0;
     first=MIN(saved,UC_N),memcpy(&p,d,base+2*first),p.o.ver=U_PREF;
     memcpy(p.keys+UC_N,d+off-T_N*2,T_N*2),memcpy(&p.depth,d+at,tail);
   } else if (n==size && !(UC_N&1)) memcpy(&p,d,n);
@@ -5935,10 +5804,14 @@ static int u_restore(const u8 *d, int n) {
     }
   }
   if(legacy)p.o.ver=U_PREF,memset(p.curve,0,sizeof p.curve);
-  if(p.o.ver==10)p.o.ver=U_PREF;
+  if(prior==10 || prior==11 || legacy)p.o.ver=U_PREF,p.o.theme=0,p.o.mat=CL(p.o.mat,0,4)+(p.o.mat>0);
   if (p.o.ver != U_PREF || !(p.press > 0)) return 0;
   p.o.tw = CL(p.o.tw,1,IMG_MAX), p.o.th = CL(p.o.th,1,IMG_MAX), p.o.tx = CL(p.o.tx,0,IMG_MAX), p.o.ty = CL(p.o.ty,0,IMG_MAX), p.o.tc = CL(p.o.tc,0,LEN(u_tilecol)-1), p.o.ta = CL(p.o.ta,5,100);
-  p.o.scale = CL(p.o.scale, 0, 5), p.o.mat = CL(p.o.mat, 0, LEN(u_mats) - 1), p.o.ruler = !!p.o.ruler, p.o.touch = CL(p.o.touch, 0, 2), p.o.density=CL(p.o.density,0,2), p.o.input=!!p.o.input;
+  if(prior<U_PREF) {
+    static const u8 old[]={0,2,5,8,10,11};
+    p.o.scale=old[CL(p.o.scale,0,5)],p.o.fixed=0;
+  }
+  p.o.fixed=!!p.o.fixed,p.o.scale=CL(p.o.scale,-U_NORMAL,LEN(u_scales)-1-U_NORMAL), p.o.mat = CL(p.o.mat, 0, LEN(u_mats)), p.o.ruler = !!p.o.ruler, p.o.touch = CL(p.o.touch, 0, 2), p.o.density=CL(p.o.density,0,2), p.o.input=!!p.o.input;
   p.o.wl = CL(p.o.wl, 204, 360), p.o.wm = CL(p.o.wm, 204, 340), p.o.wd = CL(p.o.wd, 0, 1600), p.o.ph = CL(p.o.ph, 0, 1600), p.o.ht = CL(p.o.ht, 70, 400), p.o.fx = CL(p.o.fx, -1, 16384), p.o.fy = CL(p.o.fy, -1, 16384), p.o.fw = CL(p.o.fw, 376, 1200), p.o.fh = CL(p.o.fh, 220, 1000); FR(i, 3) p.o.tab[i] = CL(p.o.tab[i], 0, 2); p.o.side = CL(p.o.side, 0, 2), p.o.mode = CL(p.o.mode, 0, U_SIMPLE), p.o.dock = CL(p.o.dock, 0, 2), p.o.shelf = CL(p.o.shelf, 0, 2), p.o.lefty = !!p.o.lefty, p.o.grid = !!p.o.grid, p.o.hide &= ~HIDE_ALL;
   FR(k,2) {
     uint64_t used=0;
@@ -5970,7 +5843,7 @@ static int u_restore(const u8 *d, int n) {
   }
   dk_clear();
   if(size==(int)sizeof p)FR(i,2)FR(j,U_SIMPLE+1)if(dk_valid(&p.panels[i][j]))dk_saved[i][j]=p.panels[i][j];
-  ui.o = p.o, A.snap = p.snap, A.stab = CL(p.stab, 0, 15), A.quality = CL(p.quality, 1, 100), A.taper=CL(p.taper,0,2), A.finger=CL(p.finger,0,2); return u_layout(), 1;
+  ui.o=p.o,u_appearance(MIN(p.o.theme,3)),A.snap = p.snap, A.stab = CL(p.stab, 0, 15), A.quality = CL(p.quality, 1, 100), A.taper=CL(p.taper,0,2), A.finger=CL(p.finger,0,2); return u_layout(), 1;
 }
 API(app_file) int app_file(const char *name, const u8 *d, int n) { if(*name!=1 && u_previewing())u_close(0); int r = strcmp(name, "\1ui") ? file_open(name, d, n) : u_restore(d, n); if (*name!=1 && r && i_opened) ui.gi = -1, ui.ng[0] = ui.ng[1] = 0, u_zoom(0); return ui.wake = 1, r; }
 
@@ -5979,8 +5852,7 @@ static void u_flush(void) {
   if (memcmp(&p, &was, sizeof p)) was=p,p.o.ver|=UC_N<<16,host_store("ui",&p,sizeof p);
 }
 static void u_layout(void) {
-  static const float scale[] = {1, 1.1f, 1.25f, 1.5f, 1.75f, 2};
-  ui.k = MIN(MIN(4.f, ui.ds * scale[ui.o.scale]), MAX(ui.ds, MIN(ui.w / 320.f, ui.h / 270.f))), ui.reflow = 0;
+  ui.k = MIN(MIN(4.f, ui.ds * (u_scales[ui.o.scale+U_NORMAL]*.01f)), MAX(ui.ds, MIN(ui.w / 320.f, ui.h / 270.f))), ui.reflow = 0;
   float w = ui.w / ui.k, h = ui.h / ui.k; ui.big = ui.o.touch == 1 || (!ui.o.touch && ui.touch) || MIN(w, h) < 480 || w < 600, ui.pad = ui.big && MIN(w, h) >= 600, ui.wide = w >= 850;
   ui.em = roundf((ui.big ? 14 : 13) * ui.k), ui.lw = MAX(1, (int)(ui.k + .25f)), ui.row=ui.big ? ui.o.density==1 ? 36:ui.o.density==2 ? 44:40 : ui.o.density==1 ? 17:ui.o.density==2 ? 22:19, ui.sheet = ui.big ? ui.sheet : 0, ui.fly = ui.big ? 0 : ui.fly, ui.nd = 0, u_add((R){0, 0, ui.w, ui.h}), ui.wake = 1;
 }
@@ -6026,6 +5898,7 @@ API(app_frame) Frame *app_frame(double ms) {
     FR(i,ui.nd) all=join(all,ui.dirty[i]);
     goto present;
   }
+  fi_settle();
   if(u_surface(ui.dlg))U_SURF.tick();
   lib_tick(), ras_tick(dt), vec_tick(dt), u_tick(dt), autosave(ms);
   if (ui.touch && !ui.o.touch && ui.grab == IN_NONE && !ui.big) u_layout();
@@ -6045,7 +5918,7 @@ API(app_frame) Frame *app_frame(double ms) {
   if (ui.prefms && ms > ui.prefms && !ui.grab) u_flush();
   if (!r_refining && (D.sel || r_op.k == O_SEL) && ms >= ui.antms) ui.antms = (floor(ms / 120) + 1) * 120, ui.wake = 1;
   if (ui.wake) {
-    ui.wake=0, ui.quick=ui.grab>IN_UI && ui.grab!=IN_SIZE && ui.nd==0;
+    ui.wake=0, ui.quick=ui.grab>IN_UI && ui.grab!=IN_SIZE && ui.grab!=IN_FOCUS && ui.nd==0;
     if(ui.dlg==DLG_FILL)u_fillpreview(ui.dv[0]);
     u_sync(),u_damage();
     if (hover && ui.hot==U_CANVAS && !ui.fresh && !ui.nd) ui.quick=2;

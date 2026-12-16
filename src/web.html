@@ -292,6 +292,9 @@ const size = () => {
 size()
 if(!E.app_boot(c.width,c.height,scale,matchMedia('(pointer:coarse)').matches))throw document.body.textContent="Not enough memory to start Paint"
 E.app_apple(+/Mac|iPhone|iPad|iPod/.test(navigator.platform))
+const scheme=matchMedia('(prefers-color-scheme:dark)')
+scheme.onchange=()=>E.app_theme(+scheme.matches)
+scheme.onchange()
 const recover=async(k,name=k)=>{
   const b=await read(k)
   if(b?.byteLength)try{give('\x01'+name,new Uint8Array(b),0)}catch{E.app_notice(2)}
@@ -450,8 +453,8 @@ document.onpaste=e=>{
 }
 file.onchange=e=>{const l=[...file.files];file.value='';files(l,file.mode)}
 ondragover=e=>e.preventDefault();ondrop=e=>{e.preventDefault();files([...e.dataTransfer.files],0)}
-const pane=$('lift')
-let panel=0,ox,oy
+const pane=$('lift'),bar=document.querySelector('meta[name="theme-color"]')
+let panel=0,ox,oy,tint
 const tick=t=>{
   if(devicePixelRatio!=dpr)size()
   const f=E.app_frame(t),m=mem(),[p,w,h,x,y,X,Y,k,txt,n,rect,q,l,b,r,d,token]=new Int32Array(m,f,17)
@@ -472,6 +475,8 @@ const tick=t=>{
     }
     if(ox!=l||oy!=b){ox=l;oy=b;pane.style.transform='translate3d('+l/scale+'px,'+b/scale+'px,0)'}
   }else if(panel){pane.hidden=true;panel=pane.width=pane.height=0}
+  const theme=E.app_theme(-1)
+  if(tint!=theme)bar.content=document.body.style.backgroundColor=['#c8def2','#edf1f4','#383b40'][tint=theme]
   if(last!=k)c.style.cursor=cur[last=k]
   if(focus!=txt)typing(txt)
   if(t>=titleAt){titleAt=t+250;const p=E.app_title();if(p)document.title=str(p)}

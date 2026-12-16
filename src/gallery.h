@@ -13,11 +13,12 @@ static int fg_star(int k) { return fg_fav[k/32]>>(k&31)&1; }
 static void fg_toggle(int k) {
   fg_fav[k/32]^=1u<<(k&31),ui.prefms=ui.ms+600,ui.wake=1;
 }
-static void fg_free(void) {
+static void fg_clear(void) {
   free(fg.src),fg.src=0;
   FR(i,F_N)free(fg.p[i]),fg.p[i]=0;
-  uf.browse=0;
+  fg.key++;
 }
+static void fg_free(void) { fg_clear(),uf.browse=0; }
 static void fg_remember(int k) {
   int n=0;
   while(n<fg.nr && fg.recent[n]!=k)n++;
@@ -97,19 +98,19 @@ static void fg_art(R r,int k,int *budget) {
   }
 }
 static void fg_open(int returning) {
-  uf.browse=1,fg.returning=returning,fg.menu=ui.edit=ui.find=ui.jump=0,u_sc[7].off=0;
+  uf.browse=1,fg.returning=returning,fg.menu=ui.edit=fi.find=fi.jump=0,u_sc[SC_GALLERY].off=0;
   fg.count=0,fg.pick=0,fg.key++,fg.group=0;
-  *ui.search=0;
+  *fi.search=0;
 }
 static void fg_pick(int k,int how) {
-  ui.edit=ui.pop=ui.find=0,ui.wake=1;
+  ui.edit=ui.pop=fi.find=0,ui.wake=1;
   if(how==2) { fg_toggle(k);return; }
   int replace=fg.returning==1 && fx_stage.n;
   fg_free();
   if(replace)u_fload(k,how!=3),u_adjwrite();
   else if(!u_adjadd(k,how!=3))return;
   su_preview();
-  if(how==1)u_close(1);
+  if(how==1)fi.done=1;
 }
 static const char *fg_alias(int k) {
   switch(k) {
@@ -156,19 +157,19 @@ static void fg_list(R c) {
   R q=u_row(&c);
   if(fg.returning) {
     if(u_tip(u_btn(u_cut(&q,'l',ui.big?40:26),I_PREV,0,0),"Back to settings")&W_CLICK) {
-      fg_free(),ui.edit=ui.find=0;return;
+      fg_free(),ui.edit=fi.find=0;return;
     }
     u_cut(&q,'l',4);
   }
-  if(*ui.search && (u_tip(u_btn(u_cut(&q,'r',ui.big?36:24),I_CLOSE,0,FLAT),"Clear search")&W_CLICK))
-    *ui.search=0,ui.edit=0,fg.pick=0,u_sc[7].off=0;
-  else if(!*ui.search)ui.id++;
-  if(u_field(q,ui.search,sizeof ui.search,"Find a filter"))fg.pick=fg.group=0,u_sc[7].off=0;
-  ui.find=ui.id;
+  if(*fi.search && (u_tip(u_btn(u_cut(&q,'r',ui.big?36:24),I_CLOSE,0,FLAT),"Clear search")&W_CLICK))
+    *fi.search=0,ui.edit=0,fg.pick=0,u_sc[SC_GALLERY].off=0;
+  else if(!*fi.search)ui.id++;
+  if(u_field(q,fi.search,sizeof fi.search,"Find a filter"))fg.pick=fg.group=0,u_sc[SC_GALLERY].off=0;
+  fi.find=ui.id;
   q=u_row(&c);
   int j=u_combo(q,0,groups,count,fg.group);
   if(ui.pop==2 && ui.pl==groups)u_pic.n=count,memcpy(u_pic.id,icons,count*sizeof(int));
-  if(j>=0)fg.group=j,fg.pick=0,u_sc[7].off=0;
+  if(j>=0)fg.group=j,fg.pick=0,u_sc[SC_GALLERY].off=0;
   u_cut(&c,'t',4);
   int n=0;
   FR(i,fg.group==2?fg.nr:F_N) {
@@ -179,7 +180,7 @@ static void fg_list(R c) {
       int j=0;while(j<fx_stage.n && fx_stage.fx[j].kind!=k)j++;
       if(j==fx_stage.n)continue;
     }
-    if(!u_match(u_fnames[k],ui.search) && !u_match(u_fgroups[k],ui.search) && !u_match(fg_alias(k),ui.search))continue;
+    if(!u_match(u_fnames[k],fi.search) && !u_match(u_fgroups[k],fi.search) && !u_match(fg_alias(k),fi.search))continue;
     fg.id[n++]=k;
   }
   fg.count=n;
@@ -187,16 +188,16 @@ static void fg_list(R c) {
     u_text(c,fg.group==1?"Star a filter to keep it here":fg.group==2?"No recent filters":"No matching filters",1,DIM);return;
   }
   int step=ui.big?94:81,cols=2,rh=DP(step),rows=(n+cols-1)/cols;
-  if(ui.jump && ui.mode==M_ACT) {
-    int k=ui.jump;ui.jump=0;
+  if(fi.jump && ui.mode==M_ACT) {
+    int k=fi.jump;fi.jump=0;
     int d=k==K_UP?-cols:k==K_DOWN?cols:k==K_LEFT?-1:k==K_RIGHT?1:k==K_HOME?-n:k==K_END?n:(k==K_PGUP?-1:1)*MAX(1,(c.y1-c.y0)/rh)*cols;
     fg.pick=CL(fg.pick+d,0,n-1);
-    int y=fg.pick/cols*rh;u_sc[7].off=CL(u_sc[7].off,y+rh-c.y1+c.y0,y);
+    int y=fg.pick/cols*rh;u_sc[SC_GALLERY].off=CL(u_sc[SC_GALLERY].off,y+rh-c.y1+c.y0,y);
   }
   fg.pick=MIN(n-1,fg.pick);
   R old=ui.clip;
-  u_sc[7].max=MAX(0,rh*rows-c.y1+c.y0);
-  R rest=u_scroll(7,c);
+  u_sc[SC_GALLERY].max=MAX(0,rh*rows-c.y1+c.y0);
+  R rest=u_scroll(SC_GALLERY,c);
   int budget=3,top=rest.y0;
   FR(i,n) {
     int k=fg.id[i],y=top+i/cols*rh;
@@ -228,7 +229,7 @@ static void fg_list(R c) {
     }
   }
   rest.y0=top+rh*rows;
-  u_scrolled(7,c,rest,old);
+  u_scrolled(SC_GALLERY,c,rest,old);
   int action=u_picked(-7);
   if(action>=0)fg_pick(fg.menu,action);
 }

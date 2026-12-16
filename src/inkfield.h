@@ -1,12 +1,14 @@
 static int u_inkfield(R *r,const char *name,u32 *c,int id,int *active) {
   R q=u_row(r);u32 was=*c;
-  u_text(u_cut(&q,'l',ui.big?96:70),name,0,TXT);
+  float w=(q.x1-q.x0)/ui.k,chip=ui.big?33:22;
+  float hex=ui.big?77:67;
+  u_text(u_cut(&q,'l',CL(w-2*chip-hex-(ui.big?38:27),38,ui.big?96:70)),name,0,TXT);
   FR(i,2) {
-    R b=u_in(u_cut(&q,'r',ui.big?33:24),DP(2));
+    R b=u_in(u_cut(&q,'r',chip),DP(2));
     if(u_tip(u_wid(b),i?"Use foreground colour":"Use fill colour")&W_CLICK)*c=A.col[!i]|0xff000000;
     u_chip(b,A.col[!i],0);
   }
-  R t=u_cut(&q,'r',ui.big?79:74);
+  R t=u_cut(&q,'r',hex);
   if(u_tip(u_wid(t),"Type a hex colour")&W_DOWN && ui.edit!=ui.id)u_editstart(ui.id,u_hex(*c));
   char b[12];int a=u_edit(t,ui.id,b,sizeof b);
   if(!a)u_sunk(t,1),u_text(t,u_hex(*c),1,TXT);

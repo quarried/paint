@@ -765,6 +765,7 @@ int main(int argc, char **argv) {
   FR(i, LEN(cur)) cur[i] = SDL_CreateSystemCursor(sc[i]);
   io.limit=(size_t)CL(SDL_GetSystemRAM()/3,512,3072)*MIB,font_host=h_fonts;
   SDL_SetRenderVSync(ren,1),SDL_GetWindowSizeInPixels(win,&w,&ht);
+  app_theme(SDL_GetSystemTheme()==SDL_SYSTEM_THEME_DARK);
   if(!app_boot(w,ht,SDL_GetWindowDisplayScale(win),0))return SDL_Log("Not enough memory to start Paint"),SDL_Quit(),1;
 #if defined(PTM_APPLE) && defined(__OBJC__) || defined(PTM_FT) || defined(PTM_DWRITE)
   shaper=(__typeof__(shaper)){h_faceopen,h_faceclose,h_faceline};
@@ -793,6 +794,7 @@ int main(int argc, char **argv) {
       case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
         density=SDL_GetWindowPixelDensity(win);
         SDL_GetWindowSizeInPixels(win, &w, &ht); if (w && ht) app_resize(w, ht, SDL_GetWindowDisplayScale(win)); break;
+      case SDL_EVENT_SYSTEM_THEME_CHANGED: app_theme(SDL_GetSystemTheme()==SDL_SYSTEM_THEME_DARK);break;
       case SDL_EVENT_RENDER_DEVICE_RESET: case SDL_EVENT_RENDER_TARGETS_RESET: SDL_DestroyTexture(tex),SDL_DestroyTexture(pane),tex=pane=0,repaint=u_accel=1; break;
       case SDL_EVENT_WINDOW_EXPOSED: case SDL_EVENT_WINDOW_RESTORED: repaint = 1; break;
       case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {

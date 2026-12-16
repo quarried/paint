@@ -116,13 +116,15 @@ static void info_panel(R r) {
   int over=u_wid(v)&W_HOT,l=CL((int)((ui.x-v.x0)*256/w),0,255);
   if(u_show(v,UH(stamp,channel,over?l+1:0))) {
     R d=isect(ui.s.clip,v);
+    u32 bg=HX(u_theme==2?0x25282d:u_theme?0xfafafb:0xf9fcff),line=HX(u_theme==2?0x454a50:u_theme?0xe1e4e7:0xdae9f5);
+    u32 bar=u_letters(HX(col[channel]));
     for(int q=d.x0;q<d.x1;q++) {
       int start=(q-v.x0)*256/w,end=MAX(start+1,(q-v.x0+1)*256/w),m=0;
       for(int i=start;i<end;i++)m=MAX(m,bin[channel][i]);
       int t=v.y1-(int)ceilf(sqrtf((float)m/peak)*(v.y1-v.y0));
       for(int j=d.y0;j<d.y1;j++) {
         int grid=(q-v.x0)*4%w<4 || (j-v.y0)*4%(v.y1-v.y0)<4;
-        ui.s.p[(size_t)j*ui.w+q]=HX(over && l>=start && l<end?0xe48816:j>=t?col[channel]:grid?0xdae9f5:0xf9fcff);
+        ui.s.p[(size_t)j*ui.w+q]=over && l>=start && l<end?HX(0xe48816):j>=t?bar:grid?line:bg;
       }
     }
   }

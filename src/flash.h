@@ -852,11 +852,11 @@ static int f_hit(const Cel *c, V p, float tol) {
 
 enum { G_NONE, G_MARQ, G_MOVE, G_SCALE, G_ROT, G_SKEW, G_BEND, G_NODE, G_HANDLE, G_GRAD, G_RAMP, G_WIDTH, G_DRAW, G_PEN, G_FREE, G_SNAP, G_ERASE, G_STAMP, G_TYPE };
 static void stamp_begin(void),stamp_drag(Key *,V);
+static Doc stamp_back;
 static struct {
   int down, mode, pushed, i, j, h, node, live, tool, cur, lay, f, caret, anchor, written, op, copies, back[2]; float t, rest, press, press0;
   V p0, p, lp, still; M km, bm, T; Box box; Cel *base, *co; Shape er, *clip; int nclip;
 } F = {.node = -1};
-static struct { Key k; int kind; } f_kclip;
 static float f_el;
 static int f_ras_layer(void) { return LY.kind == L_RASTER && !LY.pedit; }
 static Key *f_key(void) { if(D.lay<CS.nl && LY.pedit)return f_el=0,&LY.path; Key *k = D.lay < CS.nl && LY.kind != L_FOLDER ? key_at(&LY, D.f) : 0; f_el = k ? D.f - k->f : 0; return k; }
@@ -885,13 +885,13 @@ static Key *f_insert(Layer *l, int f, int blank) {
   return l->k + at;
 }
 static int f_locked(void) { int n = !r_editable(); if (n) toast("This layer is locked, hidden or a folder"); return n; }
-static Key *f_edit(void) {
-  if (f_locked()) return 0;
-  undo_push(); Key *k = f_key(), *n; float t;
+static Key *f_prepare(void) {
+  Key *k = f_key(), *n; float t;
   if (!k) k = key_cur(); else if (!LY.pedit && (f_span(&LY, (float)D.f, &n, &t), n)) k = f_insert(&LY, D.f, 0);
   if(k){Cel *c=cel_own(k);if(!c)return 0;f_bake(c),f_key();}
   return k;
 }
+static Key *f_edit(void) { return f_locked()?0:(undo_push(),f_prepare()); }
 static Key *f_begin(void) { Key *k=f_rebase(f_edit());if(k)F.pushed=1;return k; }
 static Key *f_again(int op) {
   Key *k = f_key(); if (k && k->c && k->c == F.co && k->c->rc == 1 && F.op == op) return k;
@@ -1436,9 +1436,16 @@ static void vec_up(void) {
   if(mode==G_ERASE && !f_erase(k)){f_unbase();return;}
   if (mode==G_STAMP&&!f_ras_layer()) f_bake(k->c);
   if (f_ras_layer() && F.pushed && !F.live) while (k->c->ns) f_del(k->c, 0);
+  if(mode==G_STAMP)r_record(stamp_back),stamp_back=(Doc){0};
   if (!F.live) f_unbase();
 }
-static void vec_cancel(void) { if (F.down && F.pushed) r_rollback(), F.node = -1; F.down = F.mode = F.pushed = 0; if (!f_live()) F.live = 0, f_unbase(); ui_dirty(); }
+static void vec_cancel(void) {
+  if(stamp_back.s)doc_free(&D),D=stamp_back,stamp_back=(Doc){0},f_gen++,dirty_all();
+  else if(F.down && F.pushed)r_rollback(),F.node=-1;
+  F.down=F.mode=F.pushed=0;
+  if(!f_live())F.live=0,f_unbase();
+  ui_dirty();
+}
 static int t_class(const char *a,int i) {
   int c=(u8)a[i];
   return c<=32?0:c>=128 || c=='_' || (c>='0'&&c<='9') || ((c|32)>='a'&&(c|32)<='z')?1:2;
@@ -2048,7 +2055,38 @@ static void sym_del(int s) {
   FR(i, D.ns) FR(j, D.s[i].nl) FR(n, D.s[i].l[j].nk) if (D.s[i].l[j].k[n].c && D.s[i].l[j].k[n].c->ns) vec_cache(D.s[i].l[j].k[n].c);
 }
 
-static int f_tl(void) { f_finish(); if(D.lay<CS.nl && LY.pedit)return toast("Finish editing the vector mask first"),0; if (f_locked()) return 0; undo_push(), dirty_all(), ui_dirty(); return 1; }
+typedef struct { int a,b,layer; u32 rev; Layer *layers; } TLRange;
+static TLRange tl_sel;
+static int tl_selected(void) {
+  if (tl_sel.layers && (tl_sel.layers!=CS.l || tl_sel.rev!=D.rev || tl_sel.layer!=D.lay ||
+      D.f<MIN(tl_sel.a,tl_sel.b) || D.f>MAX(tl_sel.a,tl_sel.b) || MAX(tl_sel.a,tl_sel.b)>=CS.nf)) tl_sel.layers=0;
+  return tl_sel.layers && tl_sel.a!=tl_sel.b;
+}
+static void tl_mark(int a,int b) { tl_sel=(TLRange){a,b,D.lay,D.rev,a==b?0:CS.l}; }
+static int tl_first(void) { return tl_selected()?MIN(tl_sel.a,tl_sel.b):D.f; }
+static int tl_last(void) { return tl_selected()?MAX(tl_sel.a,tl_sel.b):D.f; }
+static int tl_left(Layer *l,int f) { Key *k=key_at(l,f-1); return k?(int)(k-l->k)+1:0; }
+static void tl_seek(int dir) {
+  if (A.play) tl_play(0);
+  Layer *l=&LY;
+  int i=dir>0?tl_left(l,D.f+1):tl_left(l,D.f)-1;
+  tl_sel.layers=0;
+  tl_goto(i<0?0:i>=l->nk?CS.nf-1:l->k[i].f);
+}
+static int tl_ready(void) {
+  f_finish();
+  if (D.lay<CS.nl && LY.pedit) return toast("Finish editing the vector mask first"),0;
+  return !f_locked();
+}
+static int f_tl(void) {
+  if (!tl_ready()) return 0;
+  ras_commit();
+  u32 rev=D.rev;
+  undo_push();
+  if (D.rev==rev) return toast("Not enough memory to edit"),0;
+  dirty_all(),ui_dirty();
+  return 1;
+}
 static void tl_resize(int count,int at) {
   int n=CS.nf;
   if (count!=n) {
@@ -2056,59 +2094,240 @@ static void tl_resize(int count,int at) {
     if (!D.cur) timeline_splice(at,count-n);
   }
 }
+static int tl_split(Layer *l,int f);
+static void tl_extend(int at) {
+  FR(i,LY.nk) {
+    Key *k=LY.k+i;
+    if (k->f>=at) k->f++;
+    if (k->act==ACT_GOTO && k->arg>=at) k->arg++;
+  }
+  tl_resize(CS.nf+1,at);
+}
 static void f_newkey(int blank) {
-  if (!f_tl()) return;
-  Key *k = f_key(); int f = D.f + (k && k->f == D.f && CS.nf > 0); tl_resize(MAX(CS.nf, f + 1),CS.nf);
-  if(f_insert(&LY,f,blank))tl_goto(f);else r_rollback();
+  if (!tl_ready()) return;
+  Key *k=f_key();
+  int f=D.f+(k && k->f==D.f),shift=k && k+1<LY.k+LY.nk && k[1].f==f;
+  if (f>=1000000 || (shift && CS.nf>=1000000)) return toast("Timeline limit reached");
+  Doc back;
+  if (!r_start(&back)) return;
+  if (shift || f>=CS.nf) tl_extend(f);
+  if (!(blank?f_insert(&LY,f,1)!=0:tl_split(&LY,f))) io_limit();
+  if (r_finish(back)) tl_goto(f);
 }
 static void tl_key(void) { f_newkey(0); }
 static void tl_blank(void) { f_newkey(1); }
-static void tl_insert(void) { if (!f_tl()) return; if (D.f >= CS.nf) { tl_resize(D.f+1,CS.nf); return; } FR(i, LY.nk) LY.k[i].f += LY.k[i].f > D.f; tl_resize(CS.nf+1,D.f+1); }
+static void tl_insert(void) {
+  if (CS.nf>=1000000) return toast("Timeline limit reached");
+  if (f_tl()) tl_extend(D.f+1);
+}
 static void f_rmkey(Layer *l, int i) { if (l->k[i].c) cel_free(l->k[i].c); memmove(l->k + i, l->k + i + 1, sizeof(Key) * (--l->nk - i)); }
 static void tl_remove(void) {
-  if (D.f >= CS.nf || !f_tl()) return;
+  if (CS.nf<=1 || D.f>=CS.nf || !f_tl()) return;
   Key *k = f_key(); int i = k ? (int)(k - LY.k) : -1, end = 1; if (k && k->f == D.f && LY.nk > 1 && (i + 1 < LY.nk ? LY.k[i + 1].f : CS.nf) == D.f + 1) f_rmkey(&LY, i);
-  FR(j, LY.nk) LY.k[j].f -= LY.k[j].f > D.f;
+  FR(j,LY.nk) {
+    Key *k=LY.k+j;
+    if (k->f>D.f) k->f--;
+    if (k->act==ACT_GOTO && k->arg>D.f) k->arg--;
+  }
   FR(l, CS.nl) if (CS.l[l].nk) end = MAX(end, CS.l[l].k[CS.l[l].nk - 1].f + 1);
   tl_resize(MAX(end, CS.nf-1),D.f); if (D.f >= CS.nf) tl_goto(CS.nf - 1);
 }
 static void tl_clear(void) {
   Key *k = f_key(); if (!k || k->f != D.f || !f_tl()) return;
-  k = f_key(); if (k > LY.k) f_rmkey(&LY, (int)(k - LY.k)); else if(f_swapcel(k,cel_new()))k->tween=0,k->m=ID,k->alpha=1;
+  k=f_key();
+  if (k>LY.k) f_rmkey(&LY,(int)(k-LY.k));
+  else if (f_swapcel(k,cel_new())) *k=(Key){.c=k->c,.m=ID,.alpha=1};
+  else r_rollback();
+}
+typedef struct { Key *k; int n,len,kind,start; } TLClip;
+static TLClip tl_clip;
+static void tl_drop(TLClip *p) {
+  FR(i,p->n) cel_free(p->k[i].c);
+  free(p->k),*p=(TLClip){0};
+}
+static int tl_sample(Layer *l,int f,Key *p) {
+  Key *s=key_at(l,f);
+  if (!s || !s->c) *p=(Key){.f=f,.c=cel_new(),.m=ID,.alpha=1};
+  else if (s->f==f) *p=*s,p->c=cel_ref(s->c);
+  else {
+    Cel *c;
+    *p=(Key){.f=f,.tween=s->tween,.ease=s->ease};
+    if (!key_eval(l,f,&c,&p->m,&p->alpha)) return 0;
+    p->c=c==s->c && f_insts(c)<2 ? cel_ref(c):f_copy(c,f-s->f);
+  }
+  return p->c!=0;
+}
+static float tl_ease(const Key *k,int a,int b) {
+  int n=k[1].f-k->f;
+  return k->ease*(b-a)/MAX(.0001f,n+k->ease*(n-a-b+2*k->f));
+}
+static int tl_read(Layer *l,int a,int b,TLClip *p) {
+  int i=tl_left(l,a+1),j=tl_left(l,b+1);
+  *p=(TLClip){malloc(sizeof(Key)*(j-i+2)),0,b-a+1,l->kind,a};
+  if (!p->k || !tl_sample(l,a,p->k)) return 0;
+  p->n=1;
+  for (;i<j;i++) {
+    Key k=l->k[i];
+    if (!(k.c=cel_ref(k.c))) return 0;
+    p->k[p->n++]=k;
+  }
+  Key *last=p->k+p->n-1;
+  if (last->tween && last->f<b && j<l->nk) {
+    if (!tl_sample(l,b,last+1)) return 0;
+    p->n++;
+  }
+  FR(z,p->n) {
+    Key *k=p->k+z;
+    if (z+1<p->n && k->tween) {
+      Key *s=key_at(l,k->f);
+      if (s && s+1<l->k+l->nk) k->ease=tl_ease(s,k->f,k[1].f);
+    } else if (z+1==p->n && a!=b) k->tween=0,k->spin=0;
+    k->f-=a;
+  }
+  return io_ok();
+}
+static int tl_reverse_clip(TLClip *p) {
+  Key *q=malloc(sizeof(Key)*p->n*2u);
+  if (!q) return 0;
+  int n=0;
+  for (int i=p->n-1;i>=0;i--) {
+    Key k=p->k[i];
+    int at=p->len-1-k.f,hold=i+1==p->n || !k.tween;
+    k.f=hold && i+1<p->n?p->len-p->k[i+1].f:hold?0:at;
+    k.tween=k.spin=0;
+    if (k.act==ACT_GOTO && k.arg>=p->start && k.arg<p->start+p->len) k.arg=p->start*2+p->len-1-k.arg;
+    if (k.f!=at && (k.act || (i && p->k[i-1].tween))) {
+      q[n]=k,q[n++].act=0,k.c=cel_ref(k.c),k.f=at;
+    }
+    if (i && p->k[i-1].tween) k.tween=p->k[i-1].tween,k.ease=-p->k[i-1].ease,k.spin=-p->k[i-1].spin;
+    q[n++]=k;
+  }
+  return free(p->k),p->k=q,p->n=n,io_ok();
+}
+static int tl_split(Layer *l,int f) {
+  Key *k=key_at(l,f);
+  if (k && k->f==f) return 1;
+  if (!k || !k->tween || k+1>=l->k+l->nk) return f_insert(l,f,0)!=0;
+  float a=tl_ease(k,k->f,f),b=tl_ease(k,f,k[1].f);
+  k=f_insert(l,f,0);
+  if (!k) return 0;
+  return k[-1].ease=a,k->ease=b,1;
+}
+static int tl_write(Layer *l,int to,int len,const TLClip *p,int insert) {
+  int end=to+len;
+  int tail=insert>0?to:end;
+  if (tail<CS.nf && !tl_split(l,tail)) return 0;
+  if (to && to<CS.nf) {
+    Key *k=key_at(l,to-1);
+    if (k && k->tween) {
+      if (!tl_split(l,to-1)) return 0;
+      key_at(l,to-1)->tween=0;
+    }
+  }
+  int a=tl_left(l,to),b=tl_left(l,tail),n=l->nk+a-b+p->n;
+  if (n>l->nk && !resize_array(&l->k,n,sizeof(Key))) return 0;
+  for (int i=a;i<b;i++) cel_free(l->k[i].c);
+  memmove(l->k+a+p->n,l->k+b,sizeof(Key)*(l->nk-b));
+  l->nk=n;
+  memset(l->k+a,0,sizeof(Key)*p->n);
+  if (insert) FR(i,n) {
+    Key *k=l->k+i;
+    if (i>=a+p->n) k->f+=insert*len;
+    if (k->act==ACT_GOTO && k->arg>=to) k->arg=MIN(CS.nf+insert*len-1,MAX(to,k->arg+insert*len));
+  }
+  FR(i,p->n) {
+    Key *q=l->k+a+i;
+    *q=p->k[i],q->f+=to;
+    if (q->act==ACT_GOTO && q->arg>=p->start && q->arg<p->start+p->len) q->arg+=to-p->start;
+    else if (insert && q->act==ACT_GOTO && q->arg>=to) q->arg+=len;
+    if (!(q->c=cel_ref(q->c))) return 0;
+    if (p->kind==l->kind) continue;
+    if (!cel_own(q)) return 0;
+    if (l->kind==L_VECTOR) {
+      if (!f_symbolise(&(Layer){.kind=L_RASTER},q,"Bitmap %d")) return 0;
+      vec_cache(q->c);
+    } else {
+      vec_cache(q->c);
+      while (q->c->ns) f_del(q->c,q->c->ns-1);
+      if (q->tween==TW_SHAPE) q->tween=0;
+    }
+  }
+  return io_ok();
+}
+static int tl_done(Doc back,int ok) {
+  if (!ok) io_limit();
+  f_gen++,F.node=-1,ui_dirty();
+  return r_finish(back);
 }
 static void tl_copy(int cut) {
-  if(D.lay<CS.nl && LY.pedit)return;
-  f_finish(); Cel *c = f_view(), *n; if (!c) return;
-  Key *k = f_key(); n=c==k->c?cel_ref(c):f_copy(c,0);if(!n)return;cel_free(f_kclip.k.c);
-  f_kclip.k = *k, f_kclip.k.c = n, f_kclip.k.m = F.km, f_kclip.kind = LY.kind;
-  if(cut && f_tl() && !f_swapcel(f_insert(&LY,D.f,0),cel_new()))r_rollback();
+  if (D.lay>=CS.nl || LY.pedit || LY.kind==L_FOLDER || (cut && !tl_ready())) return;
+  f_finish();
+  int a=tl_first(),b=tl_last();
+  TLClip p={0};
+  int ok=io_begin(0) && tl_read(&LY,a,b,&p);
+  if (!io_end() || !ok) return tl_drop(&p),toast("Not enough memory to copy frames");
+  tl_drop(&tl_clip),tl_clip=p;
+  Doc back;
+  if (cut && r_start(&back)) {
+    Key k={.c=cel_new(),.m=ID,.alpha=1};
+    ok=k.c && tl_write(&LY,a,b-a+1,&(TLClip){&k,1,1,LY.kind},0);
+    cel_free(k.c);
+    if (tl_done(back,ok)) tl_mark(a,b);
+  }
 }
-static void tl_paste(void) {
-  if (!f_kclip.k.c || !f_tl()) return;
-  Key *k=f_insert(&LY,D.f,1),q={.c=cel_ref(f_kclip.k.c)};
-  if(!k || !q.c || !cel_own(&q) || (f_kclip.kind==L_RASTER && LY.kind==L_VECTOR &&
-     !f_symbolise(&(Layer){.kind=L_RASTER},&q,"Bitmap %d"))){cel_free(q.c),r_rollback();return;}
-  Cel *c=q.c;
-  tl_resize(MAX(CS.nf,D.f+1),CS.nf);
-  for (int i = c->ns - 1; i >= 0; i--) if (LY.kind == L_RASTER || (c->s[i].kind == S_SYM && (c->s[i].sym >= D.ns || (D.cur && f_uses(c->s[i].sym, D.cur))))) f_del(c, i);
-  k->m = f_kclip.k.m, k->alpha = f_kclip.k.alpha, k->ease = f_kclip.k.ease, k->spin = f_kclip.k.spin, k->tween = f_kclip.k.tween, f_swapcel(k, c); if (LY.kind == L_VECTOR) vec_cache(c);
+static void tl_paste_at(int to) {
+  TLClip *p=&tl_clip;
+  if (!p->n) return toast("Copy frames first");
+  if (to<0 || to>1000000-p->len) return toast("Timeline limit reached");
+  if (!tl_ready()) return;
+  FR(i,p->n) {
+    Cel *c=p->k[i].c;
+    FR(j,c->ns) if (c->s[j].kind==S_SYM) {
+      int sym=c->s[j].sym;
+      if ((unsigned)sym>=(unsigned)D.ns || (D.cur && f_uses(sym,D.cur))) return toast("These frames use an unavailable symbol");
+    }
+  }
+  Doc back;
+  if (!r_start(&back)) return;
+  int ok=tl_write(&LY,to,p->len,p,0);
+  if (ok) tl_resize(MAX(CS.nf,to+p->len),CS.nf);
+  if (tl_done(back,ok)) tl_goto(to),tl_mark(to,to+p->len-1);
 }
+static void tl_paste(void) { tl_paste_at(tl_first()); }
 static void tl_reverse(void) {
-  if (LY.kind == L_FOLDER || !LY.nk || !f_tl()) return;
-  Layer *l=&LY;Key *o=l->k,*r=malloc(sizeof(Key)*(l->nk*2u+1));if(!r)return;int n=0,tw=0;
-  for (int i = l->nk - 1; i >= 0; i--) {
-    Key k = o[i]; int at = CS.nf - 1 - k.f, hold = !k.tween || i == l->nk - 1; tw = i && o[i - 1].tween; k.tween = 0, k.spin = 0, k.act = 0;
-    if (hold) k.f = CS.nf - (i + 1 < l->nk ? o[i + 1].f : CS.nf), r[n++] = k;
-    if (tw) { if (!n || r[n - 1].f != at) { k.f = at, r[n++] = k; } r[n - 1].tween = o[i - 1].tween, r[n - 1].ease = -o[i - 1].ease, r[n - 1].spin = -o[i - 1].spin; }
-    else if (!hold) k.f = at, r[n++] = k;
-  }
-  FR(i,n)if(r[i].c && !(r[i].c=cel_ref(r[i].c))){
-    FR(j,i)cel_free(r[j].c);
-    free(r);return;
-  }
-  FR(i,l->nk)cel_free(o[i].c);
-  free(o),l->k=r,l->nk=n;
+  if (!LY.nk || CS.nf<2 || !tl_ready()) return;
+  int sel=tl_selected(),a=sel?tl_first():0,b=sel?tl_last():CS.nf-1;
+  Doc back;
+  if (!r_start(&back)) return;
+  TLClip p={0};
+  int ok=tl_read(&LY,a,b,&p) && tl_reverse_clip(&p) && tl_write(&LY,a,b-a+1,&p,0);
+  tl_drop(&p);
+  if (tl_done(back,ok) && sel) tl_mark(a,b);
 }
+static int timeline_duplicate(int at,int n);
+static void tl_all(int copy) {
+  if (A.play) tl_play(0); else f_finish();
+  int a=tl_first(),b=tl_last(),n=b-a+1,ok=1;
+  if (copy && CS.nf>1000000-n) return toast("Timeline limit reached");
+  if (!copy && n>=CS.nf) return toast("Keep at least one frame");
+  Doc back;
+  if (!r_start(&back)) return;
+  for (int i=0;i<CS.nl && ok;i++) {
+    Layer *l=CS.l+i;
+    if (l->kind==L_FOLDER || !l->nk) continue;
+    TLClip p={0};
+    ok=copy?tl_read(l,a,b,&p) && tl_write(l,b+1,n,&p,1):tl_write(l,a,n,&p,-1);
+    tl_drop(&p);
+  }
+  if (ok && copy) CS.nf+=n,ok=D.cur || timeline_duplicate(b+1,n);
+  else if (ok) tl_resize(CS.nf-n,a);
+  if (tl_done(back,ok)) {
+    if (copy) tl_goto(b+1),tl_mark(b+1,b+n);
+    else tl_sel.layers=0,tl_goto(MIN(a,CS.nf-1));
+  }
+}
+static void tl_duplicate(void) { tl_all(1); }
+static void tl_trim(void) { tl_all(0); }
 static V f_landmark(const Shape *s, int i) { return app(s->m, s->kind == S_PATH ? (V){s->n[i].x, s->n[i].y} : (V){i == 1 ? 50 : 0, i == 2 ? 50 : 0}); }
 static int f_affine(const Cel *a, const Cel *b, M *m) {
   V p = {0, 0}, q = {0, 0}; float n = 0, s[4] = {0}, c[4] = {0}; if (a->ns != b->ns) return 0;
@@ -2142,15 +2361,33 @@ static void tl_tween(int kind) {
     vec_cache(n->c);
   }
 }
-static void tl_movekey(int lay, int from, int to) {
-  if (lay < 0 || lay >= CS.nl || from == to || to < 0 || CS.l[lay].lock) return;
-  Layer *l = CS.l + lay; Key *k = key_at(l, from); if (!k || k->f != from) return;
-  f_finish(), undo_push(), l = CS.l + lay, k = key_at(l, from); Key q = *k; memmove(k, k + 1, sizeof(Key) * (--l->nk - (k - l->k)));
-  if ((k = key_at(l, to)) && k->f == to) f_rmkey(l, (int)(k - l->k));
-  int at = 0; while (at < l->nk && l->k[at].f < to) at++;
-  memmove(l->k + at + 1, l->k + at, sizeof(Key) * (l->nk++ - at)); q.f = to, l->k[at] = q; if(l->k[0].f>0 && !f_insert(l,0,1)){r_rollback();return;}
-  tl_resize(MAX(CS.nf,to+1),CS.nf), dirty_all(), ui_dirty();
+static void tl_dragkey(int lay,int from,int to,int copy) {
+  if (lay!=D.lay || lay<0 || lay>=CS.nl || from==to || to<0 || to>=1000000 || !tl_ready()) return;
+  Layer *l=&LY;
+  Key *k=key_at(l,from),*q=key_at(l,to);
+  if (!k || k->f!=from) return;
+  if (copy && q && q->f==to) return toast("Copy to a frame without a key");
+  Doc back;
+  if (!r_start(&back)) return;
+  int ok=1;
+  if (q && q->f==to) {
+    Key s=*k;
+    *k=*q,k->f=from,*q=s,q->f=to;
+  } else {
+    Key s=*k;
+    if (copy) ok=GROW(l->k,l->nk) && (s.c=cel_ref(s.c));
+    else memmove(k,k+1,sizeof(Key)*(--l->nk-(k-l->k)));
+    if (ok) {
+      int at=tl_left(l,to);
+      memmove(l->k+at+1,l->k+at,sizeof(Key)*(l->nk-at));
+      l->nk++,s.f=to,l->k[at]=s;
+      if (l->k->f) ok=f_insert(l,0,1)!=0;
+    }
+  }
+  if (ok) tl_resize(MAX(CS.nf,to+1),CS.nf);
+  if (tl_done(back,ok)) tl_goto(to);
 }
+static void tl_movekey(int lay,int from,int to) { tl_dragkey(lay,from,to,0); }
 static void tl_goto(int f) {
   if ((f = MAX(f, 0)) == D.f) return;
   f_finish(); Key *n[2], *k[2]; float t; int o = D.f;

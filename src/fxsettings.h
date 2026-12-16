@@ -6,13 +6,13 @@ static struct {
   float weights[25];
   int pattern;
 } uf;
-static int uf_colours(int k) { return k==F_GRAYALPHA && !ui.fv[2]?0:fx_ink(k); }
+static int uf_colours(int k) { return k==F_GRAYALPHA && !fi.fv[2]?0:fx_ink(k); }
 static int uf_note(int k) {
   return k==F_DISPLACE || k==F_PASTEALPHA || k==F_LAYERALPHA || k==F_MATCHCOLOUR;
 }
 static const char *uf_need(int k) {
   if(fx_stage.on && fx_stage.n && fx_stage.fx[fx_stage.at].kind==k && fx_stage.fx[fx_stage.at].asset)return 0;
-  if(k==F_LAYERALPHA || (k==F_MATCHCOLOUR && ui.fv[2]))
+  if(k==F_LAYERALPHA || (k==F_MATCHCOLOUR && fi.fv[2]))
     return fx_reference()>=0?0:"Choose a layer with artwork below";
   if(uf_note(k) && (!r_cb.c || empty(r_bounds(r_cb.c))))return "Copy pixels in Paint first";
   return 0;

@@ -9,7 +9,7 @@ static int su_count(void) {
   return n;
 }
 static void su_pages(R *c) {
-  int filters=ui.dlg==DLG_FILT && fx_stage.on,next=filters;
+  int filters=fi.dlg==DLG_FILT && fx_stage.on,next=filters;
   R row=u_cut(c,'t',ui.big?(u_fshort()?34:38):24);
   u_cut(c,'t',4);
   FR(i,2) {
@@ -40,8 +40,12 @@ static int su_empty(const LayerStyle *p) {
   LayerStyle def=ls_default();
   return !p || !memcmp(p,&def,sizeof def);
 }
+static int fi_same(void) {
+  return fx_stage.on && D.s==fi.doc && (unsigned)D.cur<D.ns && (unsigned)D.lay<CS.nl && fi.target==&LY && fi.tab==tab_index();
+}
+static int fi_bound(void) { return fi_same() && D.rev==fx_stage.rev; }
 static void su_copy(void) {
-  int stage=fx_stage.on;
+  int stage=fi_bound();
   if(stage && u_missing())return toast(u_missing());
   const LayerStyle *s=stage?&ls_stage.style:LY.style;
   fx_release(su_stack,su_nfx);
@@ -65,32 +69,40 @@ static int su_apply(const LayerStyle *s,const Adjust *fx,int n) {
 }
 static void su_preview(void) {
   ls_stage.empty=su_empty(&ls_stage.style);
-  ls_stage.layer=fx_stage.layer=ui.dv[0]?&LY:0;
+  fi.dirty=fi.dv[0]=1,fx_compare=0;
+  ls_stage.layer=fx_stage.layer=&LY;
   fx_stage.failed=0,r_damage(CANVAS);
+  if(LY.depth)for(int i=D.lay+1;i<CS.nl;i++)if(CS.l[i].kind==L_FOLDER && fx_active(CS.l+i)){r_contentgen++;break;}
 }
 static void su_paste(void) {
   if(!su_copied)return;
-  if(!fx_stage.on){su_apply(&su_clip,su_stack,su_nfx);return;}
+  if(!fi_bound()){su_apply(&su_clip,su_stack,su_nfx);return;}
   ls_stage.style=su_clip;
   fx_release(fx_stage.fx,fx_stage.n),fx_stage.n=su_nfx;
   fx_copy(fx_stage.fx,su_stack,su_nfx),fx_stage.at=MAX(0,su_nfx-1),su_preview();
 }
 static void su_clear(void) { su_apply(0,0,0); }
 static void su_page(int page) {
-  su.page=page,su.tab=su.colour=su.stop=ui.edit=0,u_sc[8].off=0;
+  su.page=page,su.tab=su.colour=su.stop=ui.edit=0,u_sc[SC_FX].off=0;
 }
+static int su_close(int ok);
 static void su_open(int arg) {
+  if(fx_stage.on)su_close(0);
+  fi.target=&LY,fi.doc=D.s,fi.tab=tab_index(),fi.frame=D.f,fi.dirty=fi.done=0;
+  fi.style=LY.style?*LY.style:ls_default();
+  fx_prior=(Layer){.style=LY.style?&fi.style:0,.fx=fi.saved,.nfx=LY.nfx};
+  fx_copy(fi.saved,LY.fx,LY.nfx);
   ls_stage.style=LY.style?*LY.style:ls_default();
   int k=LS_N;
   FR(i,LS_N)if(ls_stage.style.e[i].on)k=i;
   if(arg>0 && arg<=LS_N)k=arg-1,ls_stage.style.e[k].on=1,ls_stage.style.mute=0;
   fx_stage.on=1,fx_stage.at=MAX(0,LY.nfx-1),fx_stage.rev=D.rev;
   fx_stage.n=LY.nfx,fx_copy(fx_stage.fx,LY.fx,LY.nfx);
-  su_page(k),ui.dv[0]=1,ui.dv[3]=ui.dv[7]=0,ui.fk=F_HUE,su_preview();
+  su_page(k),fi.dv[0]=1,fi.dv[3]=fi.dv[7]=0,fi.fk=F_HUE;
+  if(arg>0)su_preview();
 }
-static int su_close(int ok) {
-  if(!fx_stage.on)return 1;
-  if(ok && D.rev==fx_stage.rev) {
+static int su_publish(void) {
+  if(fi_bound()) {
     const char *why=u_missing();
     if(why)return toast(why),0;
     int changed=fx_stage.n && (fx_stage.n!=LY.nfx || memcmp(fx_stage.fx,LY.fx,fx_stage.n*sizeof(Adjust)));
@@ -99,15 +111,23 @@ static int su_close(int ok) {
       Adjust *a=fx_stage.fx+fx_stage.at;
       fx_unref(uf_last.asset),uf_last=*a,uf_last.mask=0,fx_ref(a->asset);
       u_flast=a->kind,fg_remember(a->kind);
-      if(ui.dlg==DLG_FILT || ui.dlg==DLG_STYLE) {
-        u_adjsel(fx_stage.at);
-        u_fhist[ui.fk].set=1,memcpy(u_fhist[ui.fk].v,ui.fv,sizeof ui.fv),uf_save(ui.fk);
+      if(fi.dlg==DLG_FILT && a->kind==fi.fk) {
+        u_fhist[fi.fk].set=1,memcpy(u_fhist[fi.fk].v,fi.fv,sizeof fi.fv),uf_save(fi.fk);
       }
     }
   }
-  ls_stage.layer=fx_stage.layer=0,fx_stage.failed=0;
+  fx_stage.rev=D.rev,fi.dirty=0,ls_stage.layer=fx_stage.layer=0;
+  return 1;
+}
+static int su_close(int ok) {
+  if(!fx_stage.on)return 1;
+  if(ok && !su_publish())return 0;
+  if(uf.browse)fg_free();
+  if(fx_compare || fx_stage.layer)r_damage(CANVAS);
+  fx_release(fi.saved,fx_prior.nfx),fx_prior=(Layer){0};
+  fx_compare=ls_stage.layer=fx_stage.layer=fi.target=0,fi.dirty=fi.done=fx_stage.failed=0;
   fx_release(fx_stage.fx,fx_stage.n),fx_stage.n=fx_stage.on=fx_brush.on=0;
-  return r_damage(CANVAS),1;
+  return 1;
 }
 static void su_byte(R *r,const char *name,u8 *v,int lo,int hi,const char *fmt) {
   int x=*v;
@@ -213,7 +233,7 @@ static void su_pattern(R *r,LayerEffect *e,int bevel) {
       int a=ls_stage.style.tile[16*y+x];
       R z=u_col(t,x,16,0);
       z.y0=t.y0+(t.y1-t.y0)*y/16,z.y1=t.y0+(t.y1-t.y0)*(y+1)/16;
-      u_fill(z,0,RGBA(a,a,a,255),RGBA(a,a,a,255));
+      u_rawfill(z,0,RGBA(a,a,a,255),RGBA(a,a,a,255));
     }
     u_cut(&q,'l',5);
     if(u_tip(u_btn(q,-1,D.sel?"Capture selection":"Capture canvas",0),"Sample the visible image as a shared 16 x 16 texture")&W_CLICK)su_capture();
@@ -231,7 +251,7 @@ static void su_contour(R *r,LayerEffect *e) {
 }
 static void su_tabs(R *r,const char *const *names,int n) {
   int i=u_tabs(u_cut(r,'t',ui.big?36:23),names,n,su.tab);
-  if(i!=su.tab)su.tab=i,su.colour=ui.edit=0,u_sc[8].off=0;
+  if(i!=su.tab)su.tab=i,su.colour=ui.edit=0,u_sc[SC_FX].off=0;
   u_cut(r,'t',5);
 }
 static void su_bevel(R *r,LayerEffect *e) {
@@ -358,11 +378,10 @@ static void su_preset(int n) {
 static void su_panel(R c) {
   static const char *const presets[]={"Presets","Aero glass","Polished gold","Neon ice","Sticker","Letterpress","Halftone"};
   LayerStyle *s=&ls_stage.style,before=*s;
-  int preview=ls_stage.layer!=0;
   R q=u_row(&c);
   float w=ui.big?39:26;
   int n,k;
-  int compact=ui.big && c.y1-c.y0<DP(344);
+  int compact=(ui.big && c.y1-c.y0<DP(344)) || c.x1-c.x0<DP(ui.big?307:282);
   if(compact) {
     static const char *const more[]={"All effects","Aero glass","Polished gold","Neon ice","Sticker","Letterpress","Halftone","Reset section","Clear effects","Copy style","Paste style"};
     static const char *const groups[]={0,"Presets","Presets","Presets","Presets","Presets","Presets",0,0,0,0};
@@ -413,7 +432,7 @@ static void su_panel(R c) {
     if(k<LS_N)s->e[k].on=1,s->mute=0;
   }
   u_cut(&c,'t',4);
-  R old=ui.clip,r=u_scroll(8,c);
+  R old=ui.clip,r=u_scroll(SC_FX,c);
   float row=ui.row;
   int fixed=k==LS_BEVEL?41:k<LS_N && su_hasgradient(k,s->e+k)?50:0;
   int height=(c.y1-c.y0)/ui.k+2-fixed,lines=height/34;
@@ -425,7 +444,7 @@ static void su_panel(R c) {
     if(memcmp(&original,s->e+k,sizeof original))s->e[k].on=1,s->mute=0;
   }
   ui.row=row;
-  if(c.y1-r.y0>=DP(ui.big?56:37) && !u_sc[8].off) {
+  if(c.y1-r.y0>=DP(ui.big?56:37) && !u_sc[SC_FX].off) {
     static const char *const hints[]={
       "Angle sets the light direction. Distance offsets the shadow.",
       "Spread creates a solid edge before the glow fades.",
@@ -448,6 +467,6 @@ static void su_panel(R c) {
     const char *hint=k==LS_N&&su.tab?"Set the visible brightness range.":k==LS_GRADIENT&&ui.big?"Tap to add a stop. Hold it for options.":hints[k];
     u_textx(h,hint,0,HX(DIM),MIN(ui.em*.93f,ui.em*(h.x1-h.x0)/u_tw(hint,ui.em)));
   }
-  u_scrolled(8,c,r,old);
-  if(ui.mode==M_ACT && (ui.dv[0]!=preview || (preview && memcmp(&before,s,sizeof before))))su_preview();
+  u_scrolled(SC_FX,c,r,old);
+  if(ui.mode==M_ACT && memcmp(&before,s,sizeof before))su_preview();
 }

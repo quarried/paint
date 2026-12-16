@@ -8,7 +8,7 @@ static int uf_kernel(R r) {
     if(idx!=1) {
       memset(fx_weights,0,sizeof fx_weights);
       FR(j,9)fx_weights[6+j%3+j/3*5]=m[idx][j];
-      ui.fv[0]=idx==3?16:1,ui.fv[1]=idx>=5?128:0,changed=1;
+      fi.fv[0]=idx==3?16:1,fi.fv[1]=idx>=5?128:0,changed=1;
     }
   }
   FR(i,25) {
@@ -42,7 +42,7 @@ static int uf_kernel(R r) {
 static int uf_mixcontrols(R *s,int k) {
   static const char *const zones[]={"Reds","Yellows","Greens","Cyans","Blues","Magentas","Whites","Neutrals","Blacks"},
     *const rgb[]={"Red","Green","Blue","Constant"},*const ink[]={"Cyan","Magenta","Yellow","Black"};
-  int mix=k==F_MIXER,mono=mix && ui.fv[0],j=-1,change=0;
+  int mix=k==F_MIXER,mono=mix && fi.fv[0],j=-1,change=0;
   R q=u_row(s);
   if(mono)u_text(q,"Greyscale output",0,DIM);
   else j=u_combo(q,mix?"Output":"Colours",mix?rgb:zones,mix?3:LEN(zones),uf.channel);
@@ -62,7 +62,7 @@ static void uf_drop(ToneCurve *c,int i) {
     c->n--;
     for(int j=i;j<c->n;j++)c->x[j]=c->x[j+1],c->y[j]=c->y[j+1];
     c->x[c->n]=c->y[c->n]=0;
-  } else if(i>=0 && i<c->n)c->y[i]=ui.fk==F_SHEAR?128:c->x[i];
+  } else if(i>=0 && i<c->n)c->y[i]=fi.fk==F_SHEAR?128:c->x[i];
 }
 static int uf_curve(R r,int shear) {
   static const char *const channels[]={"RGB","Red","Green","Blue"};
@@ -72,10 +72,10 @@ static int uf_curve(R r,int shear) {
     R q=u_row(&r);
     R reset=u_cut(&q,'r',ui.big?44:28);u_cut(&q,'r',4);
     int j=u_combo(q,"Channel",channels,4,uf.channel);
-    if(j>=0)uf.channel=j,uf.knot=ui.dv[7]=0;
+    if(j>=0)uf.channel=j,uf.knot=fi.dv[7]=0;
     if(u_tip(u_btn(reset,I_RESET,0,0),"Reset this channel")&W_CLICK)
       fx_data.curve[uf.channel]=(ToneCurve){0},uf.knot=0,changed=1;
-    if(!ui.dv[7])u_histogram(),ui.dv[7]=1;
+    if(!fi.dv[7])u_histogram(),fi.dv[7]=1;
   }
   ToneCurve *src=shear?&fx_shear:fx_data.curve+uf.channel;
   ToneCurve base={.n=2,.x={0,255},.y={shear?128:0,shear?128:255}};

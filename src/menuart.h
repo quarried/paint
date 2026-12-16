@@ -54,7 +54,7 @@ static void u_itemart(R r,int i) {
     FR(j,4) {
       R q=u_col(u_slice(a,1,j/2,2),j%2,2,0);
       u32 d=j%2?HX(0x9ddafd):HX(0x275b8a),s=j<2?HX(0xefb962):HX(0x983e7d);
-      r_blend(&d,&s,1,255,i,0),u_box(q,0,d,d,0);
+      r_blend(&d,&s,1,255,i,0),u_rawbox(q,0,d,d,0);
     }
     return;
   } else if(ui.pl==u_syms&&i>=2) {

@@ -151,10 +151,10 @@ static VDelay v_exact(int f) {
   double s=timeline_seconds(f);
   return fabs(s*D.fps-1)<1e-7 ? v_unit(D.fps) : v_rate(s);
 }
-static int v_edit(int idx, const TimelineTag *tag, int f, int ms) {
+static int v_edit(int idx, const TimelineTag *tag, int f, int last, int ms) {
   if (D.cur) return 0;
   VClock *c=v_clock(); int old=c ? c->nt : 0, nt=old;
-  if (f>=0) { if (f>=CS.nf || ms<0 || ms>65535000) return 0; }
+  if (f>=0) { if (last<f || last>=CS.nf || ms<0 || ms>65535000) return 0; }
   else {
     if ((tag && !v_goodtag(tag,CS.nf)) || idx < -1 || idx>=old) return 0;
     if (idx==-1) { if (!tag) return 0; idx=nt++; } else nt-=!tag;
@@ -163,28 +163,46 @@ static int v_edit(int idx, const TimelineTag *tag, int f, int ms) {
   VClock *h=(VClock *)m->data;
   if (c) h->plays=c->plays,memcpy(v_extra(h),v_extra(c),c->extra);
   VDelay step=v_unit(D.fps);
-  FR(i,h->n) v_delays(h)[i]=i==f ? (ms ? (VDelay){ms,1000} : step) : !c ? step : v_exact(i);
+  FR(i,h->n) v_delays(h)[i]=i>=f && i<=last ? (ms ? (VDelay){ms,1000} : step) : !c ? step : v_exact(i);
   FR(i,nt) v_tags(h)[i]=i==idx && tag ? *tag : v_tags(c)[i+(nt<old && i>=idx)];
-  return undo_push(),v_assign(m),ui_dirty(),1;
+  ras_commit();
+  u32 rev=D.rev;
+  undo_push();
+  if (rev==D.rev) return free(m),0;
+  return v_assign(m),ui_dirty(),1;
 }
-static int timeline_set_ms(int f,int ms) { return f>=0 && v_edit(-1,0,f,ms); }
-static int timeline_set_tag(int i, const TimelineTag *tag) { return v_edit(i,tag,-1,0); }
-static void timeline_splice(int at, int delta) {
+static int timeline_set_ms(int f,int ms) { return f>=0 && v_edit(-1,0,f,f,ms); }
+static int timeline_set_span(int a,int b,int ms) { return a==b?timeline_set_ms(a,ms):a>=0 && v_edit(-1,0,a,b,ms); }
+static int timeline_set_tag(int i, const TimelineTag *tag) { return v_edit(i,tag,-1,-1,0); }
+static void v_splice(int at,int delta,int copy) {
   if (!D.timing || D.cur || !delta) return;
   VClock *c=(VClock *)D.timing->data; int n=CS.nf; Buf aux={0};
   if (delta!=n-c->n || at<0 || at>MIN(n,c->n) || n<1 || n>1000000) return;
   if (!v_aux((Rd){v_extra(c),c->extra},c->n,at,delta,&aux)) { free(aux.p); return; }
-  TimelineMeta *m=v_alloc(n,c->nt,aux.n); if (!m) { free(aux.p); return; }
+  int nt=c->nt;
+  if (delta<0) FR(i,c->nt) {
+    TimelineTag *t=v_tags(c)+i;
+    if (t->first>=at && t->last<at-delta) nt--;
+  }
+  TimelineMeta *m=v_alloc(n,nt,aux.n); if (!m) { free(aux.p);io_limit();return; }
   VClock *h=(VClock *)m->data; h->fps=c->fps,h->plays=c->plays;
   if (aux.n) memcpy(v_extra(h),aux.p,aux.n);
   free(aux.p); VDelay step=v_unit(h->fps);
-  FR(i,n) v_delays(h)[i]=i>=at && i<at+delta ? step : v_delays(c)[i<at ? i : i-delta];
+  FR(i,n) v_delays(h)[i]=i>=at && i<at+delta ? (copy ? v_delays(c)[i-delta]:step) : v_delays(c)[i<at ? i : i-delta];
+  nt=0;
   FR(i,c->nt) {
     TimelineTag t=v_tags(c)[i];
-    t.first=v_idx(t.first,at,delta,n),t.last=v_idx(t.last,at,delta,n),v_tags(h)[i]=t;
+    if (delta<0 && t.last>=at && t.last<at-delta) {
+      if (t.first>=at) continue;
+      t.last=at-1;
+    } else if (copy && t.last==at-1) t.last+=delta;
+    else t.last=v_idx(t.last,at,delta,n);
+    t.first=v_idx(t.first,at,delta,n),v_tags(h)[nt++]=t;
   }
   v_assign(m);
 }
+static void timeline_splice(int at,int delta) { v_splice(at,delta,0); }
+static int timeline_duplicate(int at,int n) { v_splice(at,n,1); return !D.timing || v_clock(); }
 typedef struct { Img first; Layer *l; int us, tiles, n, repeat, turn; u32 plays; Buf spans; TimelineMeta *meta; R paint,clear; } VSeq;
 static int v_key(VSeq *v, const Img *m, int us) {
   Layer *l = v->l; int n = l->nk; Cel *old = n ? l->k[n - 1].c : 0;

@@ -1,5 +1,5 @@
 static struct { const Layer *layer; LayerStyle style; int empty; } ls_stage;
-static const LayerStyle *ls_view(const Layer *l) { return ls_stage.layer==l?(ls_stage.empty?0:&ls_stage.style):l->style; }
+static const LayerStyle *ls_view(const Layer *l) { return fx_compare==l?fx_prior.style:ls_stage.layer==l?(ls_stage.empty?0:&ls_stage.style):l->style; }
 static void ls_set(Layer *l,const LayerStyle *s) {
   if(!s)free(l->style),l->style=0;
   else if(l->style || (l->style=malloc(sizeof *s))) *l->style=*s;

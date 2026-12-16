@@ -10,7 +10,8 @@ static const struct { int size, name; const char *mine; Run run[14]; } l_kind[LB
   {sizeof(Style), L_O(Style, name), "My styles", {{L_O(Style, name), 's', 28}, L_P(L_O(Style, fill)), L_P(L_O(Style, line)), {L_O(Style, width), 'f', 5}, {L_O(Style, fxcol), 'w', 1}}},
   {sizeof(Canvas), L_O(Canvas, name), "My canvases", {{L_O(Canvas, name), 's', 40}, {L_O(Canvas, w), 'w', 2}, {L_O(Canvas, fps), 'f', 1}, {L_O(Canvas, bg), 'w', 1}}},
 };
-enum { L_REC = 24, L_FILE = 1 << 15 };
+enum { L_REC = 24, L_FILE = 1 << 15, L_SETS = 8192, L_TOTAL = 1 << 17, L_COLOURS = 3 << 16 };
+static int l_limit(int k) { return k==LB_COLOR?L_COLOURS:L_TOTAL; }
 typedef union { Brush b; Color c; Grad g; Grain r; Style s; Canvas v; } Item;
 static u8 *l_fav[LB_N];
 static int l_rec[LB_N][L_REC], l_nrec[LB_N];
@@ -57,7 +58,7 @@ static int l_resize(int k,int cap) {
 }
 static int set_new(int kind, const char *group, const char *name, int user) {
   int cap=b_next(L.ns);
-  if (L.ns>=4096 || (cap && !resize_array(&L.set,cap,sizeof *L.set))) return io_limit(),-1;
+  if (L.ns>=L_SETS || (cap && !resize_array(&L.set,cap,sizeof *L.set))) return io_limit(),-1;
   l_version++; Set *s = L.set + L.ns; *s = (Set){.kind = (u8)kind, .user = (u8)user, .first = L.n[kind]};
   return snprintf(s->name, sizeof s->name, "%s", name), snprintf(s->group, sizeof s->group, "%s", group), L.ns++;
 }
@@ -66,7 +67,7 @@ static int l_splice(int s, int at, int d) {
   if ((u32)s>=L.ns) return 0;
   int k=L.set[s].kind,n=L.n[k],a=d<0?at-d:at,b=a+d,m=0; size_t z=l_kind[k].size;
   if (d>0) {
-    if (d>65535-L.set[s].n || d>131072-n) return io_limit();
+    if (d>65535-L.set[s].n || d>l_limit(k)-n) return io_limit();
     int cap=l_cap(n+d);
     if ((!n || cap>l_cap(n)) && !l_resize(k,cap)) return 0;
   }
@@ -364,7 +365,7 @@ static void l_validate(int k,Item *e) {
   if (k==LB_CANVAS) e->v.w=CL(e->v.w,1,IMG_MAX),e->v.h=CL(e->v.h,1,MIN(IMG_MAX,PIX_MAX/e->v.w)),e->v.fps=CL(e->v.fps,1,120);
 }
 static int l_restore(Rd r) {
-  if (r.n-r.i>5*LB_N*(131072+L_REC+1)) return io_limit();
+  if (r.n-r.i>5*(LB_N*(L_TOTAL+L_REC+1)+L_COLOURS-L_TOTAL)) return io_limit();
   int last=-1,cap=0,max=0;
   FR(k,LB_N) max=MAX(max,L.n[k]);
   int *idx=malloc((size_t)(l_cap(2*max)+max)*sizeof *idx);
@@ -585,7 +586,7 @@ static void l_art(R r,int i) {
         FR(j,4) {
           int t=s->first+j*(s->n-1)/3;
           u32 d=L.color[t].c;R b=u_col(u_slice(q,1,j/2,2),j%2,2,0);
-          u_box(b,0,d,d,HX(0x879eb7));
+          u_rawbox(b,0,d,d,HX(0x879eb7));
         }
         return;
       }
@@ -786,6 +787,7 @@ static void l_sample(R r,const Brush *b,u32 col,int live) {
 static void lib_tip_preview(R r,const Brush *b,u32 col,float size) {
   if (ui.mode<M_HASH || empty(r)) return;
   int w=r.x1-r.x0,h=r.y1-r.y0;
+  col=u_letters(col);
   float maxsz=MAX(1,MIN(w,h)-2*ui.lw),cut=MAX(1,maxsz*.53f),d=MAX(1,size*ui.k);
   if (d>cut) d=cut+(maxsz-cut)*CL(logf(d/cut)/logf(MAX(2,500*ui.k/cut)),0,1);
   float angle=b->angle+(b->follow==2?pen_angle(A.lean):b->follow==3?pen_angle(A.twist):0);
@@ -997,14 +999,14 @@ static void l_create(int k, int copy, int base) {
   Item x;
   if (copy >= 0) memcpy(&x,l_at(k,copy),l_kind[k].size); else x = l_current(k);
   int s=l_target(k); if (s<0) s=l_mine(k);
-  if (s<0 || L.set[s].n>=65535 || L.n[k]>=131072) { toast("Preset library full"); return; }
+  if (s<0 || L.set[s].n>=65535 || L.n[k]>=l_limit(k)) { toast("Preset library full"); return; }
   int i=L.set[s].first+L.set[s].n;
   if (!l_put(s,i,&x)) return;
   l_show(k,s), l_changed(k), l_recent(k,i), l_rename(k,i,base);
   u_sc[12+k].off = u_sc[18+k].off = 1<<20;
 }
 static void l_newset(int k,int src,int base) {
-  if (L.ns>=4096 || (src>=0 && L.set[src].n+L.n[k]>131072)) { toast("Preset library full"); return; }
+  if (L.ns>=L_SETS || (src>=0 && L.set[src].n+L.n[k]>l_limit(k))) { toast("Preset library full"); return; }
   char title[40]="New set"; if (src>=0) snprintf(title,40,"%.30s copy",L.set[src].name);
   int n=src>=0?L.set[src].n:0,i=L.n[k],s=l_append(k,"Mine",title,n);
   if (s<0) return;
@@ -1103,7 +1105,8 @@ static void lib_outopts(R r,const Fmt *f) {
     if (!l_menu(&b,n)) { b.count=0; return; }
     b.set=k,b.version=l_version,b.count=single;
     if(single)b.menu[0]="Current brush",b.groups[0]=0,b.opt[0]=-1;
-    FR(i,L.ns) {
+    FR(index,L.ns) {
+      int i=c_order(index);
       Set *t=L.set+i;
       if(!t->n || (k!=LB_N && t->kind!=(single?LB_BRUSH:k)))continue;
       const char *path=l_path(t);
@@ -1129,7 +1132,9 @@ static void l_options(int k, Browser *v) {
     v->version=l_version;
     static const char *const top[] = {"All presets","Favourites","Recent"}; v->count = 3;
     FR(i, 3) v->menu[i]=top[i],v->groups[i]=0,v->opt[i]=-1-i;
-    FR(s, L.ns) if (L.set[s].kind == k) {
+    FR(index,L.ns) {
+      int s=c_order(index);
+      if(L.set[s].kind!=k)continue;
       Set *t=L.set+s; int i=v->count++;
       char *leaf=v->titles[i],*path=leaf+40;
       snprintf(path,72,"%s",l_path(t)),snprintf(leaf,40,"%s",k==LB_GRAIN && !t->user?"Papers & patterns":t->name);
@@ -1145,10 +1150,10 @@ static void l_options(int k, Browser *v) {
     int i = filter == L_USED ? l_rec[k][j] : filter < 0 ? j : L.set[filter].first+j;
     if (filter == L_FAV && !l_fav[k][i]) continue;
     int score=*search?l_score(k,i,search):0;
-    if (score>=0) v->id[v->n++]=i+(score<<17);
+    if (score>=0) v->id[v->n++]=i+(score<<18);
   }
   if (*search && v->n>1) qsort(v->id,v->n,sizeof *v->id,l_byrank);
-  if (*search) FR(i,v->n) v->id[i]&=131071;
+  if (*search) FR(i,v->n) v->id[i]&=(1<<18)-1;
 }
 static void l_thumb(int k, int i, R r) {
   if (empty(r) || ui.mode < M_HASH) return;
@@ -1678,7 +1683,7 @@ static void l_sort(Color *c,int n,int mode) {
   free(old),free(key);
 }
 static int l_palette(const char *title,const Color *c,int n) {
-  if (n<=0 || n>65535 || L.n[LB_COLOR]>131072-n || L.ns>=4096) return toast("Palette library full"),0;
+  if (n<=0 || n>65535 || L.n[LB_COLOR]>L_COLOURS-n || L.ns>=L_SETS) return toast("Palette library full"),0;
   char label[40]; c_copy(label,sizeof label,title,strlen(title));
   int s=l_append(LB_COLOR,"Mine",label,n);
   if (s<0) return 0;
@@ -1827,7 +1832,7 @@ static void lib_pixel(R r) {
     int at=L.set[color_set].first+(cmd==14?n:item);
     if (act==1) L.color[at]=(Color){A.col[0]};
     else if (act==3) l_splice(color_set,at,-1);
-    else if (n<65535 && L.n[k]<131072) l_put(color_set,at,&(Color){A.col[0]});
+    else if (n<65535 && L.n[k]<L_COLOURS) l_put(color_set,at,&(Color){A.col[0]});
     else toast("Palette full");
     l_changed(k);
   }
