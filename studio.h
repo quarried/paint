@@ -438,10 +438,10 @@ static int st_ctext(StClip *c,Cel *o,Cel *src,Rd str,Rd a,const StLayer *l) {
   while (str.i<str.n) {
     int start=str.i;
     while (str.i<str.n && str.p[str.i]!='\n' && str.p[str.i]!='\r' && str.p[str.i]) str.i++;
-    int n=str.i-start; if (n>=128 || rows>=256) return 0;
+    int n=str.i-start; if (n>T_MAX || rows>=256) return 0;
     if (n) {
-      Shape s=base; c_copy(s.text,sizeof s.text,(const char *)str.p+start,n);
-      t_layout(&s,ID,128,&wide,0),s.m.f=rows,f_put(o,o->ns,s);
+      Shape s=base; s.text=t_copy((const char *)str.p+start,n);
+      t_layout(&s,ID,T_MAX,&wide,0),s.m.f=rows,f_put(o,o->ns,s);
     }
     rows++;
     if (str.i>=str.n || !str.p[str.i]) break;
@@ -477,7 +477,7 @@ static int st_objects(StClip *c,Layer *l,StLayer *p) {
     while (ok && ss.i<ss.n && aa.i<aa.n) ok=st_ctext(c,&o,l->k->c,st_part(&ss),st_part(&aa),p);
     if (ss.err || aa.err || ss.i<ss.n || aa.i<aa.n) ok=0;
   }
-  if (!ok) { FR(i,o.ns) free(o.s[i].n); free(o.s); return 0; }
+  if (!ok) { FR(i,o.ns) shape_free(o.s+i); free(o.s); return 0; }
   Cel *g=l->k->c; g->s=o.s,g->ns=o.ns,l->kind=L_VECTOR,c->objects+=o.ns,vec_cache(g);
   return 1;
 }

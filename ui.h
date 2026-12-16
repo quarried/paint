@@ -991,7 +991,19 @@ static V u_scr(V v) { return app(u_vm(), v); }
 static V ov_px(void) { return (V){1 / ui.z, ui.k}; }
 static void ov_line(V a, V b, int style) {
   a = u_scr(a), b = u_scr(b); float w = ui.lw; if (!ui.rot) FR(i, 2) { V *p = i ? &b : &a; p->x = floorf(p->x) + w / 2, p->y = floorf(p->y) + w / 2; }
+  if (style==3) { u_line(a,b,w*3,0xbcffffff,0,0,0),u_line(a,b,w,HX(0x102538),0,0,0);return; }
   if (style == 1) u_line(a, b, w, HX(0x101820), HX(0xffffff), DP(4), (int)fmod(floor(ui.ms / 120), 8) * DP(1)); else u_line(a, b, w, style ? HX(ACC) : HX(0x2b3e54), 0, 0, 0);
+}
+static void ov_mark(M m,V a,V b) {
+  m=mul(u_vm(),m);
+  V v[]={app(m,a),app(m,(V){b.x,a.y}),app(m,b),app(m,(V){a.x,b.y})};
+  Box box=f_nil;
+  FR(i,4) box=f_ext(box,v[i]);
+  R r=f_rect(box);
+  if(!u_show(r,u_hash(v,sizeof v)))return;
+  cov_begin(isect(r,ui.s.clip));
+  FR(i,4) cov_line(v[i],v[(i+1)&3]);
+  cov_end(&ui.s,&(Paint){P_SOLID,{HX(0x298cef)},ID},ID,.35f,0);
 }
 static void ov_handle(V p, int kind) {
   p = u_scr(p); float r = (ui.big ? 6 : 3.5f) * ui.k; R b = {(int)(p.x - r), (int)(p.y - r), (int)(p.x - r) + (int)(2 * r), (int)(p.y - r) + (int)(2 * r)};
@@ -1332,6 +1344,9 @@ static int u_state(int c) { switch (c) { U_CMDS(X) } return 0; }
 static void u_do(int c) {
   if (!u_state(c)) return;
   int m = u_cmds[c].menu;
+  if (F.live==T_TEXT && f_live() && c>=UC_CUT && c<=UC_ALL && c!=UC_MERGED) {
+    vec_key(u_cmds[c].key,u_cmds[c].mods);return;
+  }
   if ((m <= MN_MODIFY || m == MN_PIXEL || (m == MN_TIME && (c < UC_PLAY || (c>=UC_FIRST && c<=UC_LAST) || c==UC_SKIN))) && (c!=UC_CLEARSTYLE || !F.live)) u_before();
   if (m == MN_TIME && c <= UC_FREV && !u_istime()) u_timeline();
   if ((c == UC_KEY || c == UC_BLANK || c == UC_FRAME) && ui.cue >= CS.nf) {
@@ -1512,7 +1527,10 @@ static void u_cxrun(int i) {
     u_tool(t), ui.o.hide&=~(HIDE_ALL|HIDE_MID), ui.o.side=ui.o.tab[1]=0, u_sc[4].off=0;
     if (ui.big) ui.sheet=SH_BRUSH;
   } else if (i==CX_SOURCE) u_tool(t), A.source_set=0,ui.sheet=0;
-  else if (i>=CX_TEXTCOPY && i<=CX_TEXTALL) app_key("cxva"[i-CX_TEXTCOPY],MOD_CTRL,1);
+  else if (i>=CX_TEXTCOPY && i<=CX_TEXTALL) {
+    int k="cxva"[i-CX_TEXTCOPY];
+    if (ui.edit)app_key(k,MOD_CTRL,1);else vec_key(k,MOD_CTRL);
+  }
   else if (i==CX_CLEAR) *ui.buf=0,ui.anchor=ui.caret=0;
 }
 static void u_pxpen(int t) {
@@ -1617,7 +1635,7 @@ static Paint *u_paint(void) { return ui.sp ? &A.fill : &A.line; }
 static u32 *u_stop(Paint *p, int i) { return i == 0 ? p->c : i > p->n ? p->c + 1 : p->cx + i - 1; }
 static void u_restyle(void) {
   if (F.live && f_live() && !F.down) {
-    Key *k = f_key(); cel_own(k); Shape *s = f_live(); R a = f_area(s, ID, 0);
+    Key *k=F.live==T_TEXT?f_writekey():f_key();if(!k)return;cel_own(k);Shape *s=f_live();R a=f_area(s,ID,0);
     if (F.live == T_TEXT) {
       int kind = s->fill.kind; M g = s->fill.g;
       s->size = A.tsize, s->font = A.font, s->align = A.align, s->track = A.track, s->leading = A.leading, s->fill = f_ink(), t_bake(s);
@@ -2093,7 +2111,7 @@ static void u_typepreview(R q, u32 id, int small) {
   if (!u_show(q, UH(id, small, small ? 0 : A.align, small ? 0 : (int)roundf(A.track * 100)))) return;
   Shape s = f_shape(S_TEXT); s.fill = f_solid(HX(0x223e60)), s.size = (small ? ui.big ? 19 : 15 : 23) * ui.k, s.font = id;
   if (small) s.align = 0, s.track = 0;
-  strcpy(s.text, small ? "Abc" : "Abc 123"), s.m.e = s.align == 2 ? q.x1 - DP(4) : s.align ? (q.x0 + q.x1) * .5f : q.x0 + DP(4), s.m.f = (q.y0 + q.y1) / 2 + s.size * .35f;
+  s.text=small?"Abc":"Abc 123", s.m.e = s.align == 2 ? q.x1 - DP(4) : s.align ? (q.x0 + q.x1) * .5f : q.x0 + DP(4), s.m.f = (q.y0 + q.y1) / 2 + s.size * .35f;
   Surf o = ui.s; o.clip = isect(q, ui.s.clip);
   shapes_draw(&s, 1, ID, 1, 0, &o), free(s.n);
 }
@@ -2353,7 +2371,7 @@ static void u_clearfx(Shape *s) { s->alpha=1,s->blur=s->glow=s->shadow=0,s->fxco
 static void u_resetstyle(void) {
   lib_unstyle(),A.style_alpha=1,A.style_glow=A.style_shadow=A.style_blur=0,A.style_fxcol=HX(0);
   if (F.live && f_live() && !F.down) {
-    Key *k=f_key(); cel_own(k); Shape *s=f_live(); R a=f_area(s,ID,0);
+    Key *k=F.live==T_TEXT?f_writekey():f_key();if(!k)return;cel_own(k);Shape *s=f_live();R a=f_area(s,ID,0);
     u_clearfx(s),f_show(k,join(a,f_area(s,ID,0)));
   } else {
     Key *k=VEC?f_selkey():0;
@@ -2371,12 +2389,31 @@ static void u_library(int kind,R r) {
   if (kind==LB_STYLE) u_stylebtn(&r),u_cut(&r,'t',4);
   lib_panel(kind,r);
 }
+static void u_textedit(Shape *s) {
+  if (f_locked() || !f_cel())return;
+  int i=(int)(s-f_cel()->s);
+  u_tool(T_TEXT);
+  Cel *c=f_cel();
+  if(!c || i<0 || i>=c->ns || c->s[i].kind!=S_TEXT)return;
+  f_desel(),s=c->s+i,s->sel=1,F.i=i,F.caret=(int)strlen(t_str(s)),F.anchor=0;
+  F.cur=D.cur,F.lay=D.lay,F.f=D.f,F.written=0,F.live=T_TEXT,ui.sheet=0,ui_dirty();
+}
 static void u_props(R *r) {
   static const struct { const char *name; int off, kinds; float lo, hi, mul; const char *fmt; } o[] = {{"Alpha", offsetof(Shape, alpha), 7, 0, 100, 100, "%.0f%%"}, {"Width", offsetof(Shape, width), 1, 0, 200, 1, "%.1f px"},
     {"Blur", offsetof(Shape, blur), 7, 0, 100, 1, "%.0f px"}, {"Glow", offsetof(Shape, glow), 7, 0, 100, 1, "%.0f px"}, {"Shadow", offsetof(Shape, shadow), 7, 0, 100, 1, "%.0f px"}};
   static const char *const tw[] = {"None", "Motion", "Shape"}, *const act[] = {"None", "Stop", "Go to frame"}; Shape *s = u_selected(); Key *k = key_at(&LY, D.f); int f, n; float t; R q;
   if (s && u_head(r, s->kind == S_SYM ? "Symbol instance" : s->kind == S_TEXT ? "Text" : "Shape", 16)) {
-    if (s->kind == S_TEXT) { if (s->font >= 7 && !font_index(s->font)) u_text(u_row(r),s->text,0,DIM); else { char b[128]; snprintf(b, 128, "%s", s->text); if (u_field(u_row(r), b, 128, "Text")) { if ((s = u_shape(ui.first ? W_DOWN : 0))) strcpy(s->text, b), ui.first = 0, t_bake(s), u_shaped(); } } u_typepick(r); }
+    if (s->kind==S_TEXT) {
+      const char *t=t_str(s);
+      if (s->font>=T_FACES && !font_index(s->font)) u_text(u_row(r),t,0,DIM);
+      else if (strlen(t)>=sizeof ui.buf || strchr(t,'\n')) {
+        if (u_btn(u_row(r),T_TEXT,"Edit on canvas",0)&W_CLICK) u_textedit(s);
+      } else {
+        char b[128]; strcpy(b,t);
+        if (u_field(u_row(r),b,128,"Text") && (s=u_shape(ui.first?W_DOWN:0))) t_assign(s,b),ui.first=0,t_bake(s),u_shaped();
+      }
+      u_typepick(r);
+    }
     if (s->kind==S_PATH) {
       R q=u_row(r);u_text(u_cut(&q,'l',ui.big?96:70),"Line",0,DIM),u_linebutton(q,T_ARROW);
     }
@@ -4158,6 +4195,19 @@ static int u_live(R r) {
   if (!xf && !F.live) return 0;
   u_cut(&r, 'l', 5);
   if (u_btn(u_cut(&r, 'l', ui.big ? 90 : 76), I_CHECK, xf ? "Apply" : "Done", ON) & W_CLICK) { if (xf) ras_commit(); else f_finish(); }
+  if (!xf && F.live==T_TEXT) {
+    static const int icons[]={T_RECTSEL,I_CUT,I_DUP,I_PASTE};
+    static const char *const label[]={"Select all","Cut","Copy","Paste"};
+    float w=MIN(ui.big?46:28,((r.x1-r.x0)/ui.k-8)*.25f);
+    if (w>=(ui.big?35:21)) {
+      u_cut(&r,'l',8);
+      FR(i,4) {
+        int k="axcv"[i];
+        int f=u_btn(u_cut(&r,'l',w),icons[i],0,FLAT|((i==1||i==2)&&F.caret==F.anchor?OFF:0));
+        if(u_tip(f,u_f("%s   %s",label[i],u_keyname(k,MOD_CTRL)))&W_CLICK) vec_key(k,MOD_CTRL);
+      }
+    }
+  }
   if (xf) { u_cut(&r, 'l', 4); if (u_btn(u_cut(&r, 'l', ui.big ? 88 : 76), I_CLOSE, "Cancel", 0) & W_CLICK) ras_cancel(); }
   return 1;
 }
@@ -4625,6 +4675,12 @@ static void u_begin(int btn) {
   if (t >= T_HAND && t <= T_ROTATE) { u_spin = (Turn){0}, ui.grab = t == T_HAND ? IN_PAN : t == T_ZOOM ? IN_ZOOM : IN_ROT, ui.old = 0; return; }
   if ((A.sym_n > 1 || A.mirror) && hypotf(ui.x - s.x, ui.y - s.y) < DP(ui.big ? 18 : 9)) { ui.grab = IN_SYM; return; }
   if ((m & MOD_CTRL) && (m & MOD_ALT) && (u_stroketool(u_choice(t)) || t == T_STAMP)) { ui.grab=IN_SIZE,ui.old=*u_size(); return; }
+  if (t==T_TEXT && btn==2 && u_typing()) { U_MENU(0,CX_TEXTCOPY,CX_TEXTCUT,CX_TEXTPASTE,CX_TEXTALL);return; }
+  if ((t==T_ARROW || t==T_SUBSEL) && ui.dbl && VEC && !btn && !m) {
+    Cel *c=f_view();
+    int i=c?f_hit(c,app(inv(F.km),v),f_tol()*.6f):-1;
+    if (i>=0 && c->s[i].kind==S_TEXT)t=T_TEXT,u_tool(t);
+  }
   if (btn == 5) t = T_ERASER;
   if (btn == 2 || (m & MOD_ALT && t <= T_GRAD && t != T_SELPEN && t != T_SELERASE)) t = T_PICK;
   t = u_choice(t);
@@ -4636,6 +4692,7 @@ static void u_begin(int btn) {
   if (t != A.tool) ui.saved = A.tool, A.tool = t;
   if (ui.constrain && (t == T_GRAD || t == T_MOVE || (t >= T_LINE && t <= T_STAR))) A.mods |= MOD_SHIFT;
   if (t == T_STAMP || (t >= T_ARROW && t <= T_INK) || (vec && btn != 2 && (t == T_BUCKET || t == T_ERASER || t == T_PICK))) ui.grab = IN_VEC, vec_down(v.x, v.y, ui.p); else ui.grab = IN_RAS, ras_down(v.x, v.y, ui.p);
+  if (t==T_TEXT && ui.dbl && u_typing()) f_word();
 }
 static void u_drag(float x, float y) {
   V v = u_snap(u_doc(x, y), A.tool); float dx = x - ui.x, dy = y - ui.y, cx = (ui.cv.x0 + ui.cv.x1) / 2.f, cy = (ui.cv.y0 + ui.cv.y1) / 2.f;
@@ -4789,6 +4846,21 @@ API(app_text) void app_text(int c) {
   char bytes[4]; int n = (int)strlen(ui.buf), m = utf_write(bytes,c);
   int lo=MIN(ui.caret,ui.anchor), hi=MAX(ui.caret,ui.anchor);
   if (n-hi+lo+m<ui.cap) memmove(ui.buf+lo+m,ui.buf+hi,n-hi+1),memcpy(ui.buf+lo,bytes,m),ui.caret=ui.anchor=lo+m,u_event(E_NONE);
+}
+API(app_string) void app_string(const char *p) {
+  if(!p || ui.pop)return;
+  if (!ui.edit && !ui.dlg && u_typing()) {
+    char t[T_MAX+4];int n=0;
+    while(*p && n<=T_MAX) {
+      u32 c=utf_read(&p);
+      if(c=='\r') { if(*p=='\n')p++;c='\n'; }
+      if(c=='\n'||c=='\t'||(c>=32 && c!=127))n+=utf_write(t+n,c);
+    }
+    if(n)f_puttext(t,n);
+    return;
+  }
+  const char *a=p;
+  while(*p && p-a<(int)sizeof ui.buf)app_text((int)utf_read(&p));
 }
 typedef struct { __typeof__(ui.o) o; float press, plo, phi; int snap, stab, quality, taper, finger; Pressure force; u16 keys[LEN(u_keys)]; u8 depth,side,alpha,zoom; } Pref;
 static Pref u_pref(void) { Pref p; memset(&p, 0, sizeof p), p.o = ui.o, p.press = A.press, p.plo = A.plo, p.phi = A.phi, p.snap = A.snap, p.stab = A.stab, p.quality = A.quality, p.taper=A.taper, p.finger=A.finger,p.force=A.force, p.depth=u_anim.depth,p.side=A.onion_side,p.alpha=A.onion_alpha,p.zoom=(u8)roundf(u_anim.zoom*100),memcpy(p.keys,u_keys,sizeof u_keys); return p; }

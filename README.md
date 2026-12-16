@@ -21,6 +21,7 @@ Pushing a release tag builds and attaches only `index.html`. For a portable copy
 
 - Use **View → Input settings** to test a pen or Force Touch. Choose **Calibrate**, vary your pressure up to a comfortable level, then lift. Force Touch starts at full output halfway through the range. Lower **Full at** for a lighter touch. **More** exposes both device profiles. Force and tilt depend on the hardware and browser.
 - Open documents in tabs, place them as editable groups, or import flattened layers. Use a vector layer for adjustable paths, text and stamps. On a raster layer these tools paint pixels.
+- Double-click text to edit it on a vector layer. Drag to select, double-click a word, or use Shift and the arrow keys. Press Ctrl or Command with Enter to finish.
 - Save a `.ptm` project for layers, masks, paths, symbols, selection and animation. Local recovery is best effort. Save a separate copy before clearing browser data.
 - **File → Export** writes an exchange format. Choose **Keep Paint project** or **ZIP with project** for an editable copy including hidden content. For public sharing, export a flattened PNG or JPEG with this option off.
 

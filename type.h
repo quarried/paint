@@ -406,47 +406,100 @@ static float t_adv(u32 ch) {
   if (!widths[i]) { V o[256]; u8 b[256]; glyph(ch,o,b,LEN(o),widths+i); }
   return widths[i];
 }
-static V t_layout(const Shape *s, M m, int upto, float *wide, Shape *out) {
-  float z = s->size, y = 0, offset = s->align*.5f, sc = t_scale(s);
-  const char *p = s->text; u32 font = font_index(s->font);
-  TFont *f = font >= T_FACES ? t_fonts+font : 0;
+typedef struct { int pos,id;float x; } TChar;
+static TChar *t_ch;
+static float t_lead(const Shape *s) { return s->size*(s->leading>0?s->leading:1.25f); }
+static int t_line(const Shape *s,int start,float *width) {
+  static int cap;
+  const char *t=t_str(s),*p=t+start;
+  int n=0,g=0,id=font_index(s->font);
+  float x=0,sc=t_scale(s);
+  TFont *f=id>=T_FACES?t_fonts+id:0;
   for (;;) {
-    struct { int id, pos; float x; } line[128]; int n = 0, last = 0;
-    float w = 0;
-    while (*p && *p != '\n') {
-      int at = p-s->text; u32 ch = utf_read(&p);
-      int g = f ? t_find(f,ch) : (int)ch;
-      if (n) w += s->track;
-      if (f) w += t_kern(f,last,g)/(float)f->em;
-      line[n].id = last = g, line[n].pos = at, line[n++].x = w;
-      w += f ? t_short(f->hmtx,MIN(g,f->nh-1)*4)/(float)f->em : s->font == 6 ? .69f : t_adv(ch)*sc + (s->font == 1 ? .055f : 0);
+    if (n>=cap) {
+      int k=cap*2+64;TChar *a=realloc(t_ch,k*sizeof *a);
+      if (!a) { if(n)n--; else return -1; break; }
+      t_ch=a,cap=k;
     }
-    if (wide) *wide = MAX(*wide,w*z);
+    if (!*p || *p=='\n') break;
+    int pos=(int)(p-t),last=g;u32 c=utf_read(&p);
+    g=f?t_find(f,c):(int)c;
+    if(n)x+=s->track;
+    if(f)x+=t_kern(f,last,g)/(float)f->em;
+    t_ch[n++]=(TChar){pos,g,x};
+    x+=f?t_short(f->hmtx,MIN(g,f->nh-1)*4)/(float)f->em:s->font==6?.69f:t_adv(c)*sc+(s->font==1?.055f:0);
+  }
+  t_ch[n]=(TChar){(int)(p-t),0,x};
+  FR(i,n+1)t_ch[i].x-=x*s->align*.5f;
+  if(width)*width=MAX(*width,x*s->size);
+  return n;
+}
+static void t_letter(const Shape *s,M m,TChar a,float y) {
+  V o[256];u8 b[256];float adv,x=a.x;
+  float sc=t_scale(s),sl=s->font==2?-.24f:s->font==3?-.37f:0;
+  int count=glyph(a.id,o,b,LEN(o),&adv);
+  if(s->font==6)x+=(.69f-adv)*.5f;
+  FR(k,count) f_pt(app(m,(V){(x+o[k].x*sc+sl*o[k].y)*s->size,(y+o[k].y)*s->size}),1,!k||b[k]);
+}
+static V t_layout(const Shape *s,M m,int upto,float *wide,Shape *out) {
+  int id=font_index(s->font);
+  TFont *f=id>=T_FACES?t_fonts+id:0;
+  const char *t=t_str(s);
+  float y=0;
+  for(int j=0;;) {
+    int n=t_line(s,j,wide);
+    if (n<0) return (V){0};
     FR(i,n) {
-      float x = line[i].x-offset*w; int g = line[i].id;
-      if (line[i].pos >= upto) return (V){x*z,y*z};
-      if (wide) continue;
-      if (f) { if (out) t_outline(out,f,g,x,y); continue; }
-      V o[256]; u8 b[256]; float adv;
-      int count = glyph(g,o,b,LEN(o),&adv);
-      if (s->font == 6) x += (.69f-adv)*.5f;
-      FR(k,count) {
-        float sl = s->font == 2 ? -.24f : s->font == 3 ? -.37f : 0;
-        float a = o[k].x*sc+sl*o[k].y;
-        f_pt(app(m,(V){(x+a)*z,(y+o[k].y)*z}),1,!k || b[k]);
-      }
+      TChar a=t_ch[i];
+      if(a.pos>=upto) return (V){a.x*s->size,y*s->size};
+      if(wide)continue;
+      if(!f)t_letter(s,m,a,y);
+      else if(out)t_outline(out,f,a.id,a.x,y);
     }
-    if (!*p || p-s->text >= upto) return (V){(1-offset)*w*z,y*z};
-    y += s->leading > 0 ? s->leading : 1.25f, p++;
+    j=t_ch[n].pos;
+    if(!t[j] || j>=upto) return (V){t_ch[n].x*s->size,y*s->size};
+    y+=s->leading>0?s->leading:1.25f,j++;
+  }
+}
+static int t_pick(const Shape *s,V p) {
+  const char *t=t_str(s);
+  float lead=MAX(.01f,t_lead(s));
+  int j=0;
+  for(float y=lead*.5f-s->size*.3f;p.y>=y;y+=lead) {
+    const char *q=strchr(t+j,'\n');
+    if(!q)break;
+    j=(int)(q-t)+1;
+  }
+  int n=t_line(s,j,0),k=0;
+  if(n<0)return j;
+  for(int i=1;i<=n;i++) if(fabsf(t_ch[i].x*s->size-p.x)<fabsf(t_ch[k].x*s->size-p.x))k=i;
+  return t_ch[k].pos;
+}
+static void t_mark(const Shape *s,M m,int lo,int hi) {
+  const char *t=t_str(s);
+  float y=0,z=s->size;
+  for(int j=0;j<hi;) {
+    int n=t_line(s,j,0);
+    if(n<0)return;
+    if(t_ch[n].pos>=lo) {
+      int a=0,b=n;
+      while(a<n && t_ch[a].pos<lo)a++;
+      while(b>0 && t_ch[b].pos>hi)b--;
+      float x=t_ch[a].x*z,w=(t_ch[b].x+(hi>t_ch[n].pos?.32f:0))*z;
+      ov_mark(m,(V){x,y-.86f*z},(V){w,y+.25f*z});
+    }
+    j=t_ch[n].pos;
+    if(!t[j])return;
+    j++,y+=t_lead(s);
   }
 }
 static void t_bake(Shape *s) {
   if (s->kind != S_TEXT || (s->font >= T_FACES && !font_index(s->font))) return;
   free(s->n), s->n = 0, s->nn = 0;
-  if (s->font >= T_FACES) t_layout(s,ID,128,0,s);
+  if (s->font >= T_FACES) t_layout(s,ID,T_MAX,0,s);
 }
 static Shape t_path(const Shape *s) {
-  Shape p = *s; p.m = (M){s->size,0,0,s->size,0,0}, p.kind = S_PATH, p.closed = 1;
+  Shape p = *s; p.m = (M){s->size,0,0,s->size,0,0}, p.kind = S_PATH, p.closed = 1, p.text=0;
   return p;
 }
 static int t_filled(const Shape *s) { return s->nn || font_index(s->font) >= T_FACES; }
@@ -470,6 +523,6 @@ static Box t_box(const Shape *s) {
     }
     return b;
   }
-  float w = z*.3f; V e = f_text(s,ID,128,&w); float x = -w*(s->align*.5f), pad = z*(s->font == 2 || s->font == 3 ? .4f : .09f);
+  float w = z*.3f; V e = f_text(s,ID,T_MAX,&w); float x = -w*(s->align*.5f), pad = z*(s->font == 2 || s->font == 3 ? .4f : .09f);
   return (Box){{x-pad,-1.18f*z},{x+w+pad,e.y+z*.36f}};
 }

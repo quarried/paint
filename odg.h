@@ -40,16 +40,18 @@ static void od_text(ODW *o,const Shape *s,M m) {
   Buf *b=&o->doc; int id=++o->id;
   double z=s->size*m.d;
   const char *name=font_index(s->font)>=T_FACES ? font_names[font_index(s->font)] : s->font==6 ? "Liberation Mono":"Liberation Sans";
-  putfmt(&o->style,"<style:style style:family=\"paragraph\" style:name=\"p%d\"><style:paragraph-properties fo:margin=\"0mm\" fo:text-align=\"start\"/><style:text-properties fo:color=\"#%06x\" fo:font-size=\"%.4fpt\" fo:font-weight=\"%s\" fo:font-style=\"%s\" fo:font-family=\"",id,od_rgb(s->fill.c[0]),z*.75,s->font==1?"bold":"normal",s->font==2||s->font==3?"italic":"normal");
+  putfmt(&o->style,"<style:style style:family=\"paragraph\" style:name=\"p%d\"><style:paragraph-properties fo:margin=\"0mm\" fo:text-align=\"%s\" fo:line-height=\"%.6f%%\"/>",id,s->align==1?"center":s->align==2?"end":"start",100*(s->leading>0?s->leading:1.25f));
+  putfmt(&o->style,"<style:text-properties fo:color=\"#%06x\" fo:font-size=\"%.7fpt\" fo:letter-spacing=\"%.7fpt\" fo:font-weight=\"%s\" fo:font-style=\"%s\" fo:font-family=\"",od_rgb(s->fill.c[0]),z*.75,s->track*z*.75,s->font==1?"bold":"normal",s->font==2||s->font==3?"italic":"normal");
   j_escape(&o->style,name),putfmt(&o->style,"\"/></style:style>");
-  float w=0; t_layout(s,ID,128,&w,0);
-  putfmt(b,"<draw:frame draw:style-name=\"text\"");
-  od_box(b,m.e-w*m.a*s->align*.5f,m.f-z,MAX(z,w*m.a*1.45f+z),1.3f*z);
+  float w=0,rows=t_layout(s,ID,T_MAX,&w,0).y;
+  double width=MAX(z,w*m.a*1.45f+z);
+  putfmt(b,"<draw:frame draw:style-name=\"text\" svg:x=\"%.8fpt\" svg:y=\"%.8fpt\" svg:width=\"%.8fpt\" svg:height=\"%.8fpt\"",
+         (m.e-width*s->align*.5)*.75,(m.f-z)*.75,width*.75,(1.45*z+rows*m.d)*.75);
   putfmt(b,"><draw:text-box><text:p text:style-name=\"p%d\">",id);
-  const char *a=s->text;
+  const char *a=t_str(s);
   while (*a) {
     int n=strcspn(a,"\n\t ");
-    if (n) { char t[128]; memcpy(t,a,n),t[n]=0,j_escape(b,t),a+=n; }
+    if (n) { char t[T_MAX+1]; memcpy(t,a,n),t[n]=0,j_escape(b,t),a+=n; }
     if (*a) { int c=*a++; putfmt(b,c=='\n'?"<text:line-break/>":c=='\t'?"<text:tab/>":"<text:s/>"); }
   }
   putfmt(b,"</text:p></draw:text-box></draw:frame>");
@@ -58,11 +60,11 @@ static void od_shape(ODW *o,const Shape *shape,M m,float alpha) {
   Buf *b=&o->doc;
   Shape p=*shape; int text=p.kind==S_TEXT;
   alpha=CL(alpha*p.alpha,0.f,1.f),m=mul(m,p.m);
-  if (text && !p.nn && m.a>0 && m.d>0 && !m.b && !m.c && p.fill.kind==P_SOLID && alpha==1 && (p.fill.c[0]>>24)==255) { od_text(o,&p,m); return; }
+  if (text && (!p.nn || font_index(p.font)>=T_FACES) && m.a>0 && m.a==m.d && !m.b && !m.c && p.fill.kind==P_SOLID && !p.line.kind && alpha==1 && (p.fill.c[0]>>24)==255) { od_text(o,&p,m); return; }
   if (text && p.nn) {
     p=t_path(&p),m=mul(m,p.m),p.line=(Paint){0};
   } else if (text) {
-    f_fl.n=0,f_text(&p,ID,128,0);
+    f_fl.n=0,f_text(&p,ID,T_MAX,0);
     p=(Shape){.kind=S_PATH,.width=t_width(shape)*shape->size,.line=shape->fill};
     FR(i,f_fl.n) vg_node(&p,(V){f_fl.p[i].x,f_fl.p[i].y},f_fl.p[i].brk);
   }
@@ -184,7 +186,7 @@ typedef struct {
   VG tags; PDraw draw; PDF limit; const u8 *z; int n,flat,doc; u64 bytes;
 } ODR;
 typedef struct {
-  u32 fg,line,color,font; float alpha,la,w,size; int fill,stroke,grad,align,center,dash; LineStyle pen;
+  u32 fg,line,color,font; float alpha,la,w,size,leading,spacing; int fill,stroke,grad,align,center,dash; LineStyle pen;
 } ODStyle;
 static int od_tags(ODR *o,const char *s) {
   int stack[64],depth=0; VG *g=&o->tags;
@@ -273,6 +275,7 @@ static void od_style(ODR *o,ODStyle *v,const char *s,const char *key,int depth) 
     } else if (j_tag(a,"<style:text-properties")) {
       v->color=od_color(a,"fo:color",v->color);
       float size=vg_at(a,"fo:font-size",v->size,v->size); v->size=CL(size,.1f,1e4f);
+      v->spacing=vg_at(a,"fo:letter-spacing",v->spacing,v->size);
       if (j_eq(a,"fo:font-weight","bold")) v->font=1;
       else if (j_eq(a,"fo:font-style","italic")) v->font=2;
       if (xml_attr(a,"fo:font-family",name,sizeof name) || xml_attr(a,"style:font-name",name,sizeof name)) {
@@ -280,6 +283,7 @@ static void od_style(ODR *o,ODStyle *v,const char *s,const char *key,int depth) 
         for (int k=T_FACES;k<font_count;k++) if (!strcmp(name,font_names[k])) v->font=font_id(k);
       }
     } else if (j_tag(a,"<style:paragraph-properties")) {
+      if (xml_attr(a,"fo:line-height",name,sizeof name) && strchr(name,'%')) v->leading=CL(j_num(a,"fo:line-height",125)/100,.1f,5);
       if (xml_attr(a,"fo:text-align",name,sizeof name)) v->align=!strcmp(name,"center")?1:(!strcmp(name,"end") || !strcmp(name,"right"))?2:0;
     }
   }
@@ -396,13 +400,13 @@ static int od_text_in(ODR *o,int idx,M m,float x,float y,float w,float h,ODStyle
     ODStyle z=v; od_style(o,&z,t[i].tag,"text:style-name",0);
     for (int j=i+1;j<t[i].end;j++) if (j_tag(t[j].tag,"<text:span")) { od_style(o,&z,t[j].tag,"text:style-name",0); break; }
     const char *p=strchr(t[i].tag,'>'); if (p[-1]=='/') { at+=z.size*1.2f; continue; }
-    char raw[800]="<s a=\""; int n=6;
-    for (p++;*p && n<780;p++) {
+    char raw[T_MAX*6+9]="<s a=\""; int n=6;
+    for (p++;*p && n<T_MAX*6;p++) {
       if (*p=='<') {
         if (j_tag(p,"</text:p") || j_tag(p,"</text:h")) break;
         if (j_tag(p,"<text:s")) {
-          int count=j_num(p,"text:c",1); count=CL(count,1,128);
-          while (count-- && n<780) raw[n++]=' ';
+          int count=j_num(p,"text:c",1); count=CL(count,1,T_MAX);
+          while (count-- && n<T_MAX*6) raw[n++]=' ';
         } else if (j_tag(p,"<text:line-break")) raw[n++]='\n';
         else if (j_tag(p,"<text:tab")) raw[n++]=' ';
         p=strchr(p,'>'); if (!p) return 0;
@@ -410,11 +414,13 @@ static int od_text_in(ODR *o,int idx,M m,float x,float y,float w,float h,ODStyle
       else raw[n++]=*p;
     }
     strcpy(raw+n,"\">");
-    Shape q={.kind=S_TEXT,.size=z.size,.font=z.font,.align=z.align,.alpha=1,.fill=f_solid(z.color)};
-    if (xml_attr(raw,"a",q.text,sizeof q.text) && *q.text) {
+    Shape q={.kind=S_TEXT,.size=z.size,.font=z.font,.align=z.align,.alpha=1,.fill=f_solid(z.color),.track=CL(z.spacing/z.size,-1,1),.leading=z.leading};
+    char text[T_MAX+1];
+    if (xml_attr(raw,"a",text,sizeof text) && *text) {
+      t_assign(&q,text);
       float lead=z.size*(z.center?.38f:1);
       q.m=mul(m,(M){1,0,0,1,x+w*z.align*.5f,at+(z.center?h*.5f:0)+lead});
-      if (q.font>=T_FACES) t_layout(&q,ID,128,0,&q);
+      if (q.font>=T_FACES) t_layout(&q,ID,T_MAX,0,&q);
       if (!pd_add(&o->draw,&(PDState){0},&q)) return 0;
     }
     at+=z.size*1.2f;

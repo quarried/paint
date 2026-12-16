@@ -40,14 +40,18 @@ static Cel *cel_new(void) { Cel *c = calloc(1, sizeof *c); c->rc = 1, c->t = r_g
 static void cel_free(Cel *c) {
   if (!c || --c->rc) return;
   u32 g = GRID(c); FR(i, (int)((g & 65535) * (g >> 16))) r_drop(c->t[i]);
-  FR(i, c->ns) free(c->s[i].n);
+  FR(i, c->ns) shape_free(c->s+i);
   free(c->t - 1), free(c->s), free(c);
 }
 static Cel *r_clone(const Cel *o) {
   Cel *c = cel_new(); int w = GRID(o) & 65535, h = GRID(o) >> 16;
   FR(y, MIN(h, TH)) FR(x, MIN(w, TW)) c->t[y * TW + x] = r_ref(o->t[y * w + x]);
   c->s = r_dup(o->s, sizeof(Shape) * o->ns), c->ns = o->ns;
-  FR(i, c->ns) c->s[i].n = r_dup(c->s[i].n, sizeof(Node) * c->s[i].nn);
+  FR(i,c->ns) {
+    Shape *s=c->s+i;
+    s->n=r_dup(s->n,sizeof(Node)*s->nn);
+    if(s->text)s->text=t_copy(s->text,(int)strlen(s->text));
+  }
   return c;
 }
 static Cel *cel_ref(Cel *c) { if (c && GRID(c) != (u32)(TW | TH << 16)) return r_clone(c); if (c) c->rc++; return c; }

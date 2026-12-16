@@ -150,7 +150,7 @@ static void l_apply(int k,int i) {
   ui.si=u_paint()->n+1;
   if (!s) return;
   if (live) {
-    Key *e=f_key(); cel_own(e),s=f_live();
+    Key *e=F.live==T_TEXT?f_writekey():f_key(); if(!e)return; cel_own(e),s=f_live();
     if (s) { R a=f_area(s,ID,0); l_stylepaint(s,t),f_show(e,join(a,f_area(s,ID,0))); }
   } else if (!f_locked()) {
     F.co=0; Key *e=f_again(2); if (!e) return;

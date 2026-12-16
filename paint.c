@@ -275,7 +275,12 @@ c.addEventListener('wheel',e=>{
   E.app_wheel(e.clientX*scale,e.clientY*scale,e.deltaX*k,e.deltaY*k,mods(e)|(precise?8:0))
 },{passive:false})
 const keys={Backspace:8,Tab:9,Enter:13,Escape:27,Delete:127,ArrowLeft:256,ArrowRight:257,ArrowUp:258,ArrowDown:259,Home:260,End:261,PageUp:262,PageDown:263}
-const type=s=>{for(const ch of (s||'').slice(0,4096).replace(/\r\n?/g,'\n'))E.app_text(ch.codePointAt(0))}
+const type=s=>{
+  if(!s)return
+  if(s.length==1)return E.app_text(s.charCodeAt(0))
+  const p=put(enc.encode(s.slice(0,8193)))
+  try{E.app_string(p)}finally{E.free(p)}
+}
 const key=d=>e=>{
   if(e.isComposing||e.key=='Unidentified')return
   const m=mods(e), alt=e.getModifierState('AltGraph'), text=E.app_typing()&&!(m&2)
@@ -289,12 +294,18 @@ const key=d=>e=>{
 }
 onkeydown=key(1);onkeyup=key(0)
 onblur=()=>{E.app_key(0,0,0);id=gest=pad=lastPoint=null;forceClick=force=0;pts.clear()}
+kb.onbeforeinput=e=>{
+  if(e.isComposing||!e.cancelable)return
+  const k=({deleteContentBackward:8,deleteContentForward:127,insertLineBreak:13,insertParagraph:13})[e.inputType]
+  if(k)e.preventDefault(),E.app_key(k,0,1)
+}
 kb.oninput=e=>{
   if(e.isComposing)return
   if(e.inputType=='deleteContentBackward')E.app_key(8,0,1)
   else type(kb.value||e.data)
   kb.value=''
 }
+kb.oncompositionend=()=>queueMicrotask(()=>{if(kb.value)type(kb.value),kb.value=''})
 document.onpaste=e=>{
   e.preventDefault()
   if(E.app_typing()){type(e.clipboardData.getData('text/plain'));return}
@@ -731,11 +742,7 @@ static void host_paste(void) {
 static void host_set_text(const char *s) { if (!SDL_SetClipboardText(s)) app_notice(3); }
 static void host_get_text(void) {
   char *s = SDL_GetClipboardText(); if (!s) return app_notice(3);
-  for (const char *p = s; *p && p-s < 4096;) {
-    int a = SDL_StepUTF8(&p,0);
-    if (a == 13 && *p == 10) continue;
-    app_text(a == 13 ? 10 : a);
-  }
+  app_string(s);
   SDL_free(s);
 }
 static int mods(void) { SDL_Keymod m = SDL_GetModState(); return (!!(m & SDL_KMOD_SHIFT)) | !!(m & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) << 1 | !!(m & SDL_KMOD_ALT) << 2; }
@@ -880,7 +887,7 @@ int main(int argc, char **argv) {
           host_get_text();
         } else if (a) app_key(a, m, e.key.down);
       } break;
-      case SDL_EVENT_TEXT_INPUT: for (const char *s = e.text.text; *s && !(m & MOD_CTRL);) app_text((int)SDL_StepUTF8(&s, 0)); break;
+      case SDL_EVENT_TEXT_INPUT: if(!(m&MOD_CTRL)) app_string(e.text.text); break;
       case SDL_EVENT_WINDOW_FOCUS_LOST: h.n = h.pen = mouse = force = 0, pressure = 1, SDL_CaptureMouse(false), app_key(0, 0, 0); break;
       case SDL_EVENT_WILL_ENTER_BACKGROUND: app_flush(); break;
       case SDL_EVENT_DROP_FILE: if (e.drop.data) load(e.drop.data, e.drop.data, 0); break;

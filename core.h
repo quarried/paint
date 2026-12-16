@@ -30,12 +30,25 @@ typedef struct { u8 cap,join,n; float limit,offset,dash[8]; } LineStyle;
 typedef struct {
   u8 kind, closed, sel, nonzero; Node *n; int nn;
   Paint fill, line; float width;
-  char text[128]; float size, track, leading; u32 font; u8 align;
+  char *text; float size, track, leading; u32 font; u8 align;
   int sym, sf; u8 loop;
   M m; float alpha; u32 tint;
   float blur, glow, shadow; u32 fxcol;
   LineStyle stroke;
 } Shape;
+enum { T_MAX=8192 };
+static const char *t_str(const Shape *s) { return s->text?s->text:""; }
+static char *t_copy(const char *p,int n) {
+  if (n<=0 || n>T_MAX) return 0;
+  char *r=malloc(n+1);
+  if (r) memcpy(r,p,n),r[n]=0;
+  return r;
+}
+static void t_assign(Shape *s,const char *p) {
+  char *r=t_copy(p,(int)strlen(p));
+  if (r || !*p) free(s->text),s->text=r;
+}
+static void shape_free(Shape *s) { free(s->n),free(s->text); }
 typedef struct { int rc; Tile **t; Shape *s; int ns; } Cel;
 enum { TW_NONE, TW_MOTION, TW_SHAPE };
 enum { ACT_NONE, ACT_STOP, ACT_GOTO };
@@ -72,7 +85,7 @@ typedef struct { int w, h; u8 *a; u32 *c; } Tip;
 typedef struct { float press,plo,phi; } Pressure;
 typedef struct {
   int tool; u32 col[2]; Brush b[T_ERASER + 3]; int stab;
-  Paint fill, line; float width; int sides; float inner, radius; char text[128]; float tsize, track, leading; u32 font; u8 align;
+  Paint fill, line; float width; int sides; float inner, radius; float tsize, track, leading; u32 font; u8 align;
   int tol, gap, contig, alllay; float feather;
   int onion, play, loop, onion_side, onion_alpha; double t; int mods, sym;
   Brush fix[4]; int source_set; V source;
@@ -224,6 +237,7 @@ static void cel_blit(Cel *, const Img *, int x, int y);
 static int img_place(const char *name, Img *);
 
 static void ov_line(V a, V b, int style);
+static void ov_mark(M,V,V);
 static void ov_handle(V p, int kind);
 static V ov_px(void);
 static int utf_write(char *s, u32 c) {

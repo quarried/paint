@@ -102,12 +102,12 @@ static void pd_shape(PDW *o,const Shape *s,M m,M base,float alpha,int mode) {
   pd_ink(o,fill,mul(base,m),0),pd_ink(o,line,mul(base,m),1);
   if (line->kind) pd_num(b,text?s->size*t_width(s):s->width),put(b,"w\n",2),pd_pen(b,s->stroke);
   if (text) {
-    putfmt(b,"/Span << /ActualText "),pd_hexout(b,s->text,1),putfmt(b," /PaintText "),pd_hexout(b,s->text,0);
+    putfmt(b,"/Span << /ActualText "),pd_hexout(b,t_str(s),1),putfmt(b," /PaintText "),pd_hexout(b,t_str(s),0);
     putfmt(b," /PaintType [%u %.6f %d %.6f %.6f] >> BDC\n",s->font,s->size,s->align,s->track,s->leading);
-    if (!o->eps) putfmt(b,"BT /F0 %.6f Tf 3 Tr 1 0 0 -1 0 0 Tm ",s->size),pd_hexout(b,s->text,0),putfmt(b," Tj ET\n");
+    if (!o->eps) putfmt(b,"BT /F0 %.6f Tf 3 Tr 1 0 0 -1 0 0 Tm ",s->size),pd_hexout(b,t_str(s),0),putfmt(b," Tj ET\n");
   }
   if (ink) {
-    f_fl.n=0,f_text(s,ID,128,0);
+    f_fl.n=0,f_text(s,ID,T_MAX,0);
     FR(i,f_fl.n) pd_num(b,f_fl.p[i].x),pd_num(b,f_fl.p[i].y),put(b,f_fl.p[i].brk?"m\n":"l\n",2);
   } else FR(i,s->nn) {
     Node *a=s->n+i; Shape q=*s; if (text) q.closed=1; int j=f_next(&q,i);
@@ -742,13 +742,13 @@ static Cel *pd_layer(PDraw *d,PDState *g,int kind) {
 }
 static int pd_add(PDraw *d,PDState *g,Shape *s) {
   if (!vg_valid(s->m) || !vg_valid(s->fill.g) || !vg_valid(s->line.g) || s->nn>1<<20 ||
-      (++d->f->shapes)>131072 || (u64)(d->f->nodes+=s->nn)*sizeof(Node)+(u64)d->f->shapes*sizeof(Shape)>(MEM_MAX/8-(1<<22))) return free(s->n),0;
+      (++d->f->shapes)>131072 || (u64)(d->f->nodes+=s->nn)*sizeof(Node)+(u64)d->f->shapes*sizeof(Shape)>(MEM_MAX/8-(1<<22))) return shape_free(s),0;
   PDState k=*g;
   if (k.clip) {
     Box b=f_box(s,ID,0,0);
     while (k.clip && pd_contains(k.clip->box,b)) k.clip=k.clip->parent;
   }
-  Cel *c=pd_layer(d,&k,L_VECTOR); if (!c) return free(s->n),0;
+  Cel *c=pd_layer(d,&k,L_VECTOR); if (!c) return shape_free(s),0;
   R_PUSH(c->s,c->ns,*s); return 1;
 }
 static int pd_path(PDraw *d,PDState *g,Shape *s,int fill,int stroke,int nonzero) {
@@ -758,7 +758,7 @@ static int pd_path(PDraw *d,PDState *g,Shape *s,int fill,int stroke,int nonzero)
   if (stroke) q.stroke=g->stroke,q.line=pd_apply(g->p[1],g->a[1],q.m);
   if (d->text.kind) {
     q.kind=S_TEXT,q.size=d->text.size,q.font=d->text.font,q.align=d->text.align,q.track=d->text.track,q.leading=d->text.leading;
-    memcpy(q.text,d->text.text,sizeof q.text);
+    q.text=d->text.text;
     if (!fill) q.fill=q.line;
     q.line=(Paint){0},d->text=(Shape){0};
     if (q.font<T_FACES) free(q.n),q.n=0,q.nn=0;
@@ -895,9 +895,10 @@ static float pd_adv(PDFont *font,int id,u32 u) {
 }
 static int pd_runtext(PDraw *d,PDState *g,Shape *q,float x,int stroke) {
   float scale=g->scale;
+  char *t=realloc(q->text,strlen(t_str(q))+1); if(t) q->text=t;
   if (q->nn) q->font=g->font->face.id;
   else {
-    float w=0; t_layout(q,ID,128,&w,0); if (w>0 && x>0) scale*=CL(x*g->size/w,.05f,20.f);
+    float w=0; t_layout(q,ID,T_MAX,&w,0); if (w>0 && x>0) scale*=CL(x*g->size/w,.05f,20.f);
   }
   q->m=mul(g->m,mul(g->tm,(M){scale,0,0,-1,0,g->rise})),q->fill=pd_apply(g->p[stroke],g->a[stroke],q->m);
   return pd_add(d,g,q);
@@ -908,12 +909,13 @@ static int pd_words(PDraw *d,PDState *g,PD text) {
   Rd r=pd_arr(text); PD t; float x=0; Shape q={.kind=S_TEXT,.size=g->size,.alpha=1,.font=font?font->style:0}; int n=0;
   while ((t=pd_tok(&r,0)).n) {
     if (*t.p!='<' && *t.p!='(') { x-=pd_f(t,0)*.001f; continue; }
-    if (t.n>1<<20) return free(q.n),0;
-    u8 *a=malloc(t.n); if (!a) return free(q.n),0;
+    if (t.n>1<<20) return shape_free(&q),0;
+    u8 *a=malloc(t.n); if (!a) return shape_free(&q),0;
     int len=pd_string(t,a,t.n);
     for (int i=0;i+wide<len;) {
       int id=wide?a[i]*256+a[i+1]:a[i]; i+=wide+1;
       u32 u=pd_char(font,id);
+      if (!n && !(q.text=malloc(1024))) return free(a),shape_free(&q),0;
       n+=utf_write(q.text+n,u),q.text[n]=0;
       if (font && font->face.ng) {
         int gly=font->face.cff.chars.n ? font->width[font->n+id] : wide ? id : 0;
@@ -923,7 +925,7 @@ static int pd_words(PDraw *d,PDState *g,PD text) {
         if (gly>0 && gly<font->face.ng) t_outline(&q,&font->face,gly,x,0);
       }
       x+=pd_adv(font,id,u)+(g->track+(u==32?g->word:0))/g->size;
-      if (n>122) {
+      if (n>1019) {
         if (!pd_runtext(d,g,&q,x,stroke)) return free(a),0;
         g->tm=mul(g->tm,(M){1,0,0,1,x*g->size*g->scale,0}),x=0,n=0;
         q=(Shape){.kind=S_TEXT,.size=g->size,.alpha=1,.font=font?font->style:0};
@@ -1007,8 +1009,9 @@ static int pd_mark(PDraw *d,PD label,PD attr) {
   }
   PD text=pd_get(attr,"/PaintText");
   if (text.n) {
-    Shape *s=&d->text; *s=(Shape){.kind=S_TEXT};
-    pd_string(text,(u8 *)s->text,127);
+    Shape *s=&d->text; free(s->text),*s=(Shape){.kind=S_TEXT};
+    char atext[T_MAX+1]; int n=pd_string(text,(u8 *)atext,T_MAX);
+    s->text=t_copy(atext,n);
     Rd a=pd_arr(pd_get(attr,"/PaintType")); PD id=pd_tok(&a,0);
     FR(k,id.n) if (pd_digit(id.p[k])) s->font=s->font*10+id.p[k]-48;
     s->size=pd_f(pd_tok(&a,0),12),s->size=CL(s->size,.01f,1e4f);
@@ -1089,7 +1092,7 @@ static int pd_exec(PDraw *d,PDState g,PD res,Rd r,int depth) {
     } else if (PD_OP("EMC") && nm) {
       int mark=marks[--nm];
       if (mark==1) *d->layername=0,d->force=1;
-      if (mark==2) d->text=(Shape){0};
+      if (mark==2) free(d->text.text),d->text=(Shape){0};
     }
 #undef PD_OP
     n=0;
@@ -1116,9 +1119,10 @@ static int pd_page_end(PDraw *d) {
   return 1;
 }
 static int pd_execute(PDraw *d,PPage p,Rd code) {
-  d->layer=-1,d->base=p.m,d->force=0,*d->layername=0,d->text=(Shape){0};
+  d->layer=-1,d->base=p.m,d->force=0,*d->layername=0,free(d->text.text),d->text=(Shape){0};
   PDState g={.m=p.m,.tm=ID,.tl=ID,.p={f_solid(0xff000000),f_solid(0xff000000)},.a={1,1},.width=1,.size=12,.scale=1,.stroke={.cap=1,.join=1,.limit=10}};
   int ok=pd_exec(d,g,p.res,code,0);
+  free(d->text.text),d->text=(Shape){0};
   while (d->clips) { PDClip *c=d->clips; d->clips=c->next,r_unmask(c->mask),free(c->s.n),free(c); }
   if (!ok) return 0;
   return pd_page_end(d);

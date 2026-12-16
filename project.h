@@ -34,7 +34,7 @@ typedef struct { u16 tag, off; u8 size, type; float max; } JF;
 typedef struct { int cel, at; u32 tile; } JRef;
 typedef struct { const Tile *t; u32 id; int at, n, mask; } JTile;
 typedef struct { Doc d; Buf b, meta, tail, e; struct JMap { struct { uintptr_t k; int v; } *s; int n, cap; } m; int i, row; } JGen;
-enum { J_DOC, J_SYM, J_LAYER, J_KEY, J_CEL, J_SHAPE, J_NODE, J_REF, J_APP, J_N, J_VER = 1, J_COST = 32, J_STRIP = 131072 };
+enum { J_DOC, J_SYM, J_LAYER, J_KEY, J_CEL, J_SHAPE, J_NODE, J_REF, J_APP, J_N, J_VER = 1, J_COST = 32, J_STRIP = 131072, J_TEXT=0x74786554 };
 #define JF(T, tag, m, max) {tag, offsetof(T, m), sizeof ((T *)0)->m, _Generic(((T *)0)->m, float: 1, float *: 1, M: 1, char *: 2, default: 0), max}
 #define JP(t, m) JF(Shape, t, m.kind, P_RADIAL), JF(Shape, t + 1, m.c, 0), JF(Shape, t + 2, m.g, 1e6), JF(Shape, t + 3, m.n, PX), JF(Shape, t + 4, m.at, 0), JF(Shape, t + 5, m.cx, 0)
 static const struct { int size; const void *def; const JF *f; } j_tab[J_N] = {
@@ -44,7 +44,7 @@ static const struct { int size; const void *def; const JF *f; } j_tab[J_N] = {
     JF(Layer, 7, alock, 1), JF(Layer, 8, clip, 1), JF(Layer, 9, src, 1), JF(Layer, 10, depth, 99), JF(Layer, 11, open, 1), JF(Layer, 12, nk, 1e6), JF(Layer, 13, mhide, 1), JF(Layer, 14, medit, 1), {0}}},
   {sizeof(Key), &(const Key){.m = ID, .alpha = 1}, (const JF[]){JF(Key, 1, f, 1e6), {2, offsetof(Key, c), 4, 0, 0}, JF(Key, 3, m, 1e6), JF(Key, 4, alpha, 1), JF(Key, 5, ease, 1), JF(Key, 6, spin, 0), JF(Key, 7, tween, TW_SHAPE), JF(Key, 8, act, ACT_GOTO), JF(Key, 9, arg, 1e6), {0}}},
   {sizeof(Cel), &(const Cel){0}, (const JF[]){JF(Cel, 1, ns, 1e6), {0}}},
-  {sizeof(Shape), &(const Shape){.m = ID, .alpha = 1}, (const JF[]){JF(Shape, 1, kind, S_SYM), JF(Shape, 2, closed, 1), JF(Shape, 3, sel, 1), JF(Shape, 4, nn, 1 << 24), JP(5, fill), JP(11, line), JF(Shape, 17, width, 1e5), JF(Shape, 18, text, 0), JF(Shape, 19, size, 1e5),
+  {sizeof(Shape), &(const Shape){.m = ID, .alpha = 1}, (const JF[]){JF(Shape, 1, kind, S_SYM), JF(Shape, 2, closed, 1), JF(Shape, 3, sel, 1), JF(Shape, 4, nn, 1 << 24), JP(5, fill), JP(11, line), JF(Shape, 17, width, 1e5), {18,offsetof(Shape,text),128,3}, JF(Shape, 19, size, 1e5),
     JF(Shape, 20, sym, 1e6), JF(Shape, 21, sf, 1e6), JF(Shape, 22, loop, 0), JF(Shape, 23, m, 1e6), JF(Shape, 24, alpha, 1), JF(Shape, 25, tint, 0), JF(Shape, 26, blur, 1e4), JF(Shape, 27, glow, 1e4), JF(Shape, 28, shadow, 1e4), JF(Shape, 29, fxcol, 0), JF(Shape,30,font,0), JF(Shape,31,align,2), JF(Shape,32,track,2), JF(Shape,33,leading,8), JF(Shape,34,nonzero,1), JF(Shape,35,stroke.cap,2), JF(Shape,36,stroke.join,2), JF(Shape,37,stroke.n,8), JF(Shape,38,stroke.limit,1e4), JF(Shape,39,stroke.offset,1e6), JF(Shape,40,stroke.dash,1e6), {0}}},
   {sizeof(Node), &(const Node){.w = 1}, (const JF[]){JF(Node, 1, x, 1e6), JF(Node, 2, y, 1e6), JF(Node, 3, ix, 1e6), JF(Node, 4, iy, 1e6), JF(Node, 5, ox, 1e6), JF(Node, 6, oy, 1e6), JF(Node, 7, w, 1), JF(Node, 8, brk, 1), {0}}},
   {sizeof(JRef), &(const JRef){0}, (const JF[]){JF(JRef, 1, cel, 0), JF(JRef, 2, at, 0), JF(JRef, 3, tile, 0), {0}}},
@@ -62,22 +62,49 @@ static int j_open(Buf *b, const char *type) { return put32b(b, 0), put(b, type, 
 static void j_close(Buf *b, int at) { if (b->cap < 0 || at < 8 || at > b->n) return; int n = b->n - at; FR(i, 4) b->p[at - 8 + i] = n >> (24 - 8 * i); put32b(b, crc(b->p + at - 4, n + 4)); }
 static void j_chunk(Buf *b, const char *type, const Buf *c) { int at = j_open(b, type); put(b, c->p, c->n), j_close(b, at); }
 static void j_row(Buf *b, int id, const void *rows, int n) {
-  const JF *f = j_tab[id].f; int size = 0; for (; f->size; f++) size += 4 + n * f->size;
+  const JF *f=j_tab[id].f;int size=0,col=1;
+  if(id==J_SHAPE) FR(i,n) {
+    int k=(int)strlen(t_str((const Shape *)rows+i));
+    if (k>=127) { col=128;break; }
+    col=MAX(col,k+1);
+  }
+  for(;f->size;f++)size+=4+n*(f->type==3?col:f->size);
   put32(b, id), put32(b, n), put32(b, size);
   for (f = j_tab[id].f; f->size; f++) {
-    put16(b, f->tag), put16(b, f->size);
+    int width=f->type==3?col:f->size;
+    put16(b,f->tag),put16(b,width);
     FR(i, n) {
       const u8 *p = (const u8 *)rows + (size_t)i * j_tab[id].size + f->off;
-      int len = f->type == 2 ? (int)strlen((const char *)p) : f->size;
-      put(b, p, len), put(b, 0, f->size - len);
+      if (f->type==3) p=(const u8 *)t_str((const Shape *)rows+i);
+      int len=f->type>=2?(int)strlen((const char *)p):f->size;
+      if (len>=width && f->type>=2) { len=width-1; while(len&&(p[len]&192)==128)len--; }
+      put(b,p,len),put(b,0,width-len);
     }
   }
+  if(col==128) FR(i,n) {
+    const char *s=t_str((const Shape *)rows+i);
+    int k=(int)strlen(s);
+    if(k>=128)put32(b,J_TEXT),put32(b,i),put32(b,k),put(b,s,k);
+  }
+}
+static void j_clear(Buf *t) {
+  Shape *s=(Shape *)t[J_SHAPE].p;
+  FR(i,t[J_SHAPE].n) free(s[i].text);
+  FR(i,J_N) free(t[i].p),t[i]=(Buf){0};
 }
 static int j_rows(Rd *r, Buf *t) {
   size_t budget = MEM_MAX / 4;
   while (!r->err && r->i < r->n) {
     u32 id = rd32(r), n = rd32(r), size = rd32(r); Rd q = {rdn(r, (int)size), (int)size};
     if (!q.p) return 0;
+    if(id==J_TEXT) {
+      if(n>=(u32)t[J_SHAPE].n || size>T_MAX || size<128 || memchr(q.p,0,size)) return 0;
+      Shape *a=(Shape *)t[J_SHAPE].p+n;
+      if(a->kind!=S_TEXT || strlen(t_str(a))>=128) return 0;
+      free(a->text);
+      if(!(a->text=t_copy((const char *)q.p,size)))return 0;
+      continue;
+    }
     if (id >= J_N) continue;
     int w = j_tab[id].size;
     if (t[id].p || n > size || n > budget / w) return 0;
@@ -88,6 +115,13 @@ static int j_rows(Rd *r, Buf *t) {
       if (!d || q.err) return 0;
       const JF *f = j_tab[id].f; while (f->size && f->tag != tag) f++;
       if (f->size) FR(i, (int)n) {
+        if(f->type==3) {
+          Shape *a=(Shape *)p+i;const char *t=(const char *)d+(size_t)i*s;
+          if(a->text || s>128)return 0;
+          int k=0;while(k<s && t[k]) k++;
+          if(k && !(a->text=t_copy(t,k)))return 0;
+          continue;
+        }
         u8 *v = p + i * w + f->off; memcpy(v, d + (size_t)i * s, MIN(s, f->size));
         if (f->type == 2) v[f->size - 1] = 0;
         else if (f->type == 1) { FR(j, f->size / 4) { float x; memcpy(&x, v + 4 * j, 4); if (!(fabsf(x) <= f->max)) return 0; } }
@@ -213,7 +247,7 @@ static int j_take(const u8 *d, int n, int restore) {
     else if (p[-1] == 'S') sel = p, nsel = size;
     else if (p[-1] == 'M' && size > 8 && size < J_STRIP * 2 && masks.n < 1 << 21) put(&masks, &(JC){p, (int)size}, sizeof(JC));
     else if (p[-1] == 'D' && !meta) {
-      FR(j, J_N) free(t[j].p), t[j] = (Buf){0};
+      j_clear(t);
       u8 *m = z_inflate(p, size, 0, &k, MEM_MAX / 8); Rd q = {m, k};
       meta = m && rd32(&q) == J_VER && j_rows(&q, t); free(m);
     }
@@ -240,6 +274,7 @@ static int j_take(const u8 *d, int n, int restore) {
   }
   if (ok) FR(i, t[J_SHAPE].n) {
     Shape *a = sh + i;
+    if (a->text && a->kind!=S_TEXT) free(a->text),a->text=0;
     if ((a->kind == S_SYM && (!a->sym || a->sym >= ns)) || (a->kind == S_PATH && !a->nn)) { ok = 0; break; }
     a->alpha = MAX(0, a->alpha), a->width = MAX(0, a->width), a->size = MAX(0, a->size), a->blur = MAX(0, a->blur), a->glow = MAX(0, a->glow), a->shadow = MAX(0, a->shadow);
   }
@@ -247,7 +282,7 @@ static int j_take(const u8 *d, int n, int restore) {
     doc_begin(doc->w, doc->h), free(D.s), D.s = s, D.ns = ns, t[J_SYM].p = 0, D.fps = CL(doc->fps, .01f, 1000), D.bg = doc->bg;
     cel = malloc(sizeof *cel * (nc + 1)); Node *nodes = (Node *)t[J_NODE].p;
     FR(i, nc) {
-      Cel *q = cel[i] = cel_new(); q->ns = c[i].ns, q->s = r_dup(sh, sizeof *sh * q->ns); if (q->ns) sh += q->ns;
+      Cel *q = cel[i] = cel_new(); q->ns = c[i].ns, q->s = r_dup(sh, sizeof *sh * q->ns); FR(j,q->ns) sh[j].text=0; if (q->ns) sh += q->ns;
       FR(j, q->ns) if (q->s[j].nn) q->s[j].n = r_dup(nodes, sizeof *nodes * q->s[j].nn), nodes += q->s[j].nn;
     }
     FR(i, ns) {
@@ -303,7 +338,7 @@ static int j_take(const u8 *d, int n, int restore) {
     if (ok && restore && t[J_APP].n) memcpy(A.file, ((App *)t[J_APP].p)->file, sizeof A.file);
     if (ok && (j_lost = lost)) toast("Damaged project. Some tiles are missing");
   }
-  FR(i, J_N) free(t[i].p);
+  j_clear(t);
   return free(masks.p), free(list.p), free(ids.s), free(cel), ok;
 }
 static int j_ptm_load(const char *name, const u8 *d, int n) { return (void)name, j_take(d, n, 0); }

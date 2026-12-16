@@ -53,10 +53,10 @@ static void vg_path(Buf *b, const Shape *s, M k, float alpha, int *count) {
   if (alpha*s->alpha != 1) putfmt(b," opacity=\"%.9g\"",alpha*s->alpha);
   if (!s->nonzero && !text) putfmt(b," fill-rule=\"evenodd\"");
   if (text) putfmt(b," data-align=\"%d\" data-font=\"%x\" data-track=\"%.9g\" data-leading=\"%.9g\"",s->align,s->font,s->track,s->leading);
-  if (text) putfmt(b, " data-size=\"%.9g\" data-text=\"",s->size), j_escape(b,s->text), put8(b,'"');
+  if (text) putfmt(b, " data-size=\"%.9g\" data-text=\"",s->size), j_escape(b,t_str(s)), put8(b,'"');
   putfmt(b, " d=\"");
   if (ink) {
-    f_fl.n = 0, f_text(s,ID,128,0);
+    f_fl.n = 0, f_text(s,ID,T_MAX,0);
     FR(i,f_fl.n) putfmt(b,"%c%.9g %.9g", f_fl.p[i].brk ? 'M':'L', f_fl.p[i].x,f_fl.p[i].y);
   } else FR(i,s->nn) {
     Node *a = s->n + i; Shape q = *s; if (text) q.closed=1; int j = f_next(&q,i);
@@ -660,7 +660,7 @@ static int vg_bitmap(VGState v,const char *s) {
 }
 static int vg_textbody(const char *s, char *out, int cap) {
   const char *p = strchr(s,'>'); if (!p) return 0;
-  int n = 0; char t[768] = "<t a=\""; int j = 6;
+  int n = 0; char t[T_MAX*6+9] = "<t a=\""; int j = 6;
   for (++p; *p && j < (int)sizeof t-9; p++) {
     if (*p == '<') {
       if (j_tag(p,"</text")) break;
@@ -782,9 +782,11 @@ static int vg_visit(VG *g,int i,VGState v,int depth) {
   if (!v.part && j_tag(s,"<rect") && j_eq(s,"data-paper","1")) return g->bg=vg_rgb(v.fill,v.fa*v.alpha),1;
   if (!v.vis || v.alpha<=0) return 1;
   Shape q = {.kind=S_PATH,.alpha=v.alpha,.m=ID,.width=CL(v.w,0,1e4f),.nonzero=v.nz,.stroke=v.stroke};
-  int text = j_tag(s,"<text"), own = xml_attr(s,"data-text",q.text,sizeof q.text);
+  static char label[T_MAX+1];
+  int text=j_tag(s,"<text"), own=xml_attr(s,"data-text",label,sizeof label);
   if (text || own) {
-    if (text && !vg_textbody(s,q.text,sizeof q.text)) return 1;
+    if (text && !vg_textbody(s,label,sizeof label)) return 1;
+    t_assign(&q,label);
     q.kind=S_TEXT, q.align=CL((int)j_num(s,"data-align",v.align),0,2), q.size=CL(vg_number(&t,"data-size",v.size),.1f,10000);
     q.track=CL(j_num(s,"data-track",0),-1,1), q.leading=CL(j_num(s,"data-leading",0),0,5);
     if (xml_attr(s,"data-font",a,sizeof a)) q.font = (u32)strtoul(a,0,16);
@@ -794,22 +796,22 @@ static int vg_visit(VG *g,int i,VGState v,int depth) {
       if (!q.font) q.font = j_eq(s,"font-weight","bold") ? 1 : j_eq(s,"font-style","italic") ? 2 : 0;
       t_bake(&q);
     } else if (q.font>=T_FACES) {
-      if (!vg_form(s,&q)) return free(q.n),0;
+      if (!vg_form(s,&q)) return shape_free(&q),0;
       FR(k,q.nn) { Node *z=q.n+k; z->x/=q.size,z->y/=q.size,z->ix/=q.size,z->iy/=q.size,z->ox/=q.size,z->oy/=q.size; }
     } else strcpy(v.fill,v.ink), v.fa=v.ia;
-  } else if (!vg_shape(s,&q,v.vw,v.vh)) return free(q.n),1;
-  if ((g->points+=q.nn)>1<<20 || ++g->used>65535 || !vg_valid(v.m)) return free(q.n),0;
+  } else if (!vg_shape(s,&q,v.vw,v.vh)) return shape_free(&q),1;
+  if ((g->points+=q.nn)>1<<20 || ++g->used>65535 || !vg_valid(v.m)) return shape_free(&q),0;
   Box b = f_box(&q,ID,0,0); q.m=v.m;
   q.fill = vg_paint(g,v.fill,v.fa,b,&v);
   if (q.kind==S_PATH && q.width>0) q.line = vg_paint(g,v.ink,v.ia,b,&v);
-  if (!q.fill.kind && !q.line.kind) return free(q.n),1;
+  if (!q.fill.kind && !q.line.kind) return shape_free(&q),1;
   int l = v.layer;
   if(separate)l=vg_layer(v,s,L_VECTOR),q.alpha=1;
   else if (l < 0 || CS.l[l].kind!=L_VECTOR || l!=CS.nl-1) {
     l = CS.nl-1;
     if (l<g->floor || CS.l[l].mask || CS.l[l].blend || CS.l[l].op!=255 || CS.l[l].depth!=v.d || CS.l[l].kind!=L_VECTOR || strcmp(CS.l[l].name,"Paths") || !CS.l[l].vis) l=vg_layer((VGState){.d=v.d,.vis=1,.alpha=1},0,L_VECTOR);
   }
-  if (l<0) return free(q.n),0;
+  if (l<0) return shape_free(&q),0;
   Cel *c=CS.l[l].k->c; R_PUSH(c->s,c->ns,q); return vg_masks(g,v,base,clip,mask,depth);
 }
 static int vg_setup(VG *g,const char *s,VGState *initial,int *width,int *height) {
