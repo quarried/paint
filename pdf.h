@@ -89,6 +89,14 @@ static void pd_pen(Buf *b,LineStyle pen) {
 }
 static void pd_shape(PDW *o,const Shape *s,M m,M base,float alpha,int mode) {
   Buf *b=&o->cmd; int text=s->kind==S_TEXT,ink=text && !s->nn;
+  if(text && s->line.kind && s->width>0) {
+    Shape q=f_typepath(s,1);
+    pd_shape(o,&q,m,base,alpha,mode),free(q.n);
+  }
+  if(ink && o->eps && s->fill.kind>=P_LINEAR) {
+    Shape q=f_typepath(s,0);
+    pd_shape(o,&q,m,base,alpha,mode),free(q.n);return;
+  }
   if(f_varies(s) || (o->eps && s->kind==S_PATH && s->line.kind>=P_LINEAR)) {
     Shape line,basefill=*s;
     if(!f_expand(s,&line)){b->cap=-1;return;}
@@ -108,10 +116,10 @@ static void pd_shape(PDW *o,const Shape *s,M m,M base,float alpha,int mode) {
   put(b,"q ",2),pd_mat(b,m),put(b,"cm\n",3);
   pd_alpha(o,alpha*(fill->kind?(fill->c[0]>>24)/255.f:1),alpha*(line->kind?(line->c[0]>>24)/255.f:1),mode);
   pd_ink(o,fill,mul(base,m),0),pd_ink(o,line,mul(base,m),1);
-  if (line->kind) pd_num(b,text?s->size*t_width(s):s->width),put(b,"w\n",2),pd_pen(b,s->stroke);
+  if (line->kind) pd_num(b,text?s->size*t_width(s):s->width),put(b,"w\n",2),pd_pen(b,ink?(LineStyle){0}:s->stroke);
   if (text) {
     putfmt(b,"/Span << /ActualText "),pd_hexout(b,t_str(s),1),putfmt(b," /PaintText "),pd_hexout(b,t_str(s),0);
-    putfmt(b," /PaintType [%u %.6f %d %.6f %.6f] >> BDC\n",s->font,s->size,s->align,s->track,s->leading);
+    putfmt(b," /PaintType [%u %.6f %d %.6f %.6f %.6f] >> BDC\n",s->font,s->size,s->align,s->track,s->leading,s->line.kind?s->width:0);
     if (!o->eps) putfmt(b,"BT /F0 %.6f Tf 3 Tr 1 0 0 -1 0 0 Tm ",s->size),pd_hexout(b,t_str(s),0),putfmt(b," Tj ET\n");
   }
   if (ink) {
@@ -756,6 +764,7 @@ static int pd_add(PDraw *d,PDState *g,Shape *s) {
     while (k.clip && pd_contains(k.clip->box,b)) k.clip=k.clip->parent;
   }
   Cel *c=pd_layer(d,&k,L_VECTOR); if (!c) return shape_free(s),0;
+  if(s->kind==S_TEXT && !s->line.kind)f_typeedge(c,s,s->width);
   R_PUSH(c->s,c->ns,*s); return 1;
 }
 static int pd_path(PDraw *d,PDState *g,Shape *s,int fill,int stroke,int nonzero) {
@@ -765,7 +774,7 @@ static int pd_path(PDraw *d,PDState *g,Shape *s,int fill,int stroke,int nonzero)
   if (stroke) q.stroke=g->stroke,q.line=pd_apply(g->p[1],g->a[1],q.m);
   if (d->text.kind) {
     q.kind=S_TEXT,q.size=d->text.size,q.font=d->text.font,q.align=d->text.align,q.track=d->text.track,q.leading=d->text.leading;
-    q.text=d->text.text;
+    q.text=d->text.text,q.width=d->text.width;
     if (!fill) q.fill=q.line;
     q.line=(Paint){0},d->text=(Shape){0};
     if (q.font<T_FACES) free(q.n),q.n=0,q.nn=0;
@@ -1024,6 +1033,7 @@ static int pd_mark(PDraw *d,PD label,PD attr) {
     s->size=pd_f(pd_tok(&a,0),12),s->size=CL(s->size,.01f,1e4f);
     int align=pd_f(pd_tok(&a,0),0); s->align=CL(align,0,2);
     s->track=pd_f(pd_tok(&a,0),0),s->leading=pd_f(pd_tok(&a,0),0);
+    s->width=pd_f(pd_tok(&a,0),0);
     s->track=CL(s->track,-1.f,1.f),s->leading=CL(s->leading,0.f,5.f);
     return 2;
   }

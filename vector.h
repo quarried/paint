@@ -62,6 +62,10 @@ static void vg_path(Buf *b,const Shape *src,M k,float alpha,int *count) {
     s=&outline;
   }
   int text=s->kind==S_TEXT,ink=text && !s->nn;
+  if(ink && s->line.kind && s->width>0) {
+    Shape q=f_typepath(s,1);
+    vg_path(b,&q,k,alpha,count),free(q.n);
+  }
   Paint nil={0};
   const Paint *fill=ink?&nil:&s->fill,*stroke=ink?&s->fill:&s->line;
   int f = vg_gradient(b,fill,count), l = vg_gradient(b,stroke,count);
@@ -83,6 +87,7 @@ static void vg_path(Buf *b,const Shape *src,M k,float alpha,int *count) {
   if (alpha*s->alpha != 1) putfmt(b," opacity=\"%.9g\"",alpha*s->alpha);
   if (!s->nonzero && !text) putfmt(b," fill-rule=\"evenodd\"");
   if (text) putfmt(b," data-align=\"%d\" data-font=\"%x\" data-track=\"%.9g\" data-leading=\"%.9g\"",s->align,s->font,s->track,s->leading);
+  if (ink && s->line.kind)putfmt(b," data-edge=\"%.9g\"",s->width);
   if (text) putfmt(b, " data-size=\"%.9g\" data-text=\"",s->size), j_escape(b,t_str(s)), put8(b,'"');
   putfmt(b, " d=\"");
   int pos=b->n;
@@ -101,15 +106,53 @@ static void vg_path(Buf *b,const Shape *src,M k,float alpha,int *count) {
 static void vg_image(Buf *b, Img m, int x, int y) {
   putfmt(b, "<image x=\"%d\" y=\"%d\" width=\"%d\" height=\"%d\" xlink:href=\"",x,y,m.w,m.h), vg_data(b,m), putfmt(b, "\"/>\n");
 }
-static void vg_layers(Buf *b, int lo, int hi, int f, int *count, int depth) {
+static float vg_sigma(float width) {
+  float r=f_radius(width);
+  return sqrtf(r*(r+1));
+}
+static void vg_rgba(Buf *b,const char *name,u32 c) {
+  putfmt(b," data-%s=\"#%02x%02x%02x%02x\"",name,CH(c,0),CH(c,1),CH(c,2),CH(c,3));
+}
+static void vg_filter(Buf *b,const Shape *s,M m,float el,float opacity,int id) {
+  R a=f_area(s,m,el);
+  float k=f_scale(m),blur=k*s->blur,glow=k*s->glow,shadow=k*s->shadow;
+  putfmt(b,"<defs><filter id=\"e%d\" filterUnits=\"userSpaceOnUse\" color-interpolation-filters=\"sRGB\" x=\"%d\" y=\"%d\" width=\"%d\" height=\"%d\" data-blur=\"%.9g\" data-glow=\"%.9g\" data-shadow=\"%.9g\"",id,a.x0,a.y0,MAX(1,a.x1-a.x0),MAX(1,a.y1-a.y0),blur,glow,shadow);
+  vg_rgba(b,"tint",s->tint),vg_rgba(b,"fx",s->fxcol),put8(b,'>');
+  const char *in="SourceGraphic";
+  if(s->tint>>24) {
+    float f=(s->tint>>24)/255.f,h=1-f;
+    putfmt(b,"<feColorMatrix type=\"matrix\" values=\"%.7g 0 0 0 %.7g 0 %.7g 0 0 %.7g 0 0 %.7g 0 %.7g 0 0 0 1 0\" result=\"t\"/>",h,f*CH(s->tint,0)/255,h,f*CH(s->tint,1)/255,h,f*CH(s->tint,2)/255);
+    in="t";
+  }
+  if(blur>0) {
+    putfmt(b,"<feGaussianBlur in=\"%s\" stdDeviation=\"%.9g\" result=\"b\"/>",in,vg_sigma(blur));
+    in="b";
+  }
+  if(shadow>0 || glow>0) {
+    u32 c=s->fxcol>>24?s->fxcol:0xff000000;
+    putfmt(b,"<feFlood flood-color=\"#%02x%02x%02x\" flood-opacity=\"%.7g\" result=\"col\"/>",CH(c,0),CH(c,1),CH(c,2),(c>>24)/255.);
+    FR(j,2) {
+      float radius=j?glow:shadow;
+      if(radius<=0)continue;
+      putfmt(b,"<feGaussianBlur in=\"%s\" stdDeviation=\"%.9g\"/>",in,vg_sigma(radius));
+      if(j)putfmt(b,"<feComponentTransfer><feFuncA type=\"table\" tableValues=\"0 1 1\"/></feComponentTransfer>");
+      int t=j?0:(int)(MIN(300,radius)*.7f+.5f);
+      putfmt(b,"<feOffset dx=\"%d\" dy=\"%d\" result=\"a%d\"/><feComposite in=\"col\" in2=\"a%d\" operator=\"in\" result=\"l%d\"/>",t,t,j,j,j);
+    }
+    putfmt(b,"<feMerge>");
+    if(shadow>0)putfmt(b,"<feMergeNode in=\"l0\"/>");
+    if(glow>0)putfmt(b,"<feMergeNode in=\"l1\"/>");
+    putfmt(b,"<feMergeNode in=\"%s\"/></feMerge>",in);
+  }
+  putfmt(b,"</filter></defs>\n<g filter=\"url(#e%d)\" opacity=\"%.9g\">",id,opacity);
+}
+typedef struct { int id,frame; } VGInstance;
+static void vg_layers(Buf *b, int lo, int hi, int f, int *count, int depth,VGInstance *symbols) {
   if (depth > 48) { b->cap = -1; return; }
   int d = hi > lo ? CS.l[hi-1].depth : 0;
   for (int i = lo, j; i < hi && b->cap >= 0; i = j+1) {
     j = r_next(CS.l,i,hi,d); Layer *l = CS.l+j; int dir = l->kind == L_FOLDER;
     Cel *c = 0; M k = ID; float a = 1; int path = l->kind == L_VECTOR && key_eval(l,f,&c,&k,&a);
-    if (path) FR(q,c->ns) {
-      Shape *s = c->s + q; if ((s->tint >> 24) || s->glow || s->blur || s->shadow) path = 0;
-    }
     int mask=0;
     if(l->mask) {
       mask=++*count;
@@ -128,16 +171,32 @@ static void vg_layers(Buf *b, int lo, int hi, int f, int *count, int depth) {
     if (l->op != 255) putfmt(b," opacity=\"%.9g\"",l->op/255.);
     if (l->blend && l->blend != B_PASS) putfmt(b," style=\"mix-blend-mode:%s\"",j_svg[l->blend]);
     putfmt(b,">\n");
-    if (dir) vg_layers(b,i,j,f,count,depth+1);
+    if (dir) vg_layers(b,i,j,f,count,depth+1,symbols);
     else if (path) {
       int el = f - key_at(l,f)->f;
       FR(q,c->ns) {
-        Shape *s = c->s + q;
+        Shape *s=c->s+q,tmp;
+        int effect=s->tint>>24 || s->glow>0 || s->blur>0 || s->shadow>0;
+        int group=effect || (a*s->alpha<1 && s->line.kind && s->fill.kind && (s->kind==S_TEXT || f_varies(s)));
+        if(effect)vg_filter(b,s,k,el,a*s->alpha,++*count);
+        else if(group)putfmt(b,"<g data-shape=\"1\" opacity=\"%.9g\">",a*s->alpha);
+        if(group)tmp=*s,tmp.alpha=1,s=&tmp;
+        float alpha=group?1:a;
         if (s->kind == S_SYM) {
-          int before = D.cur; D.cur = s->sym;
-          putfmt(b, "<g opacity=\"%.9g\"",a*s->alpha), vg_xform(b,mul(k,s->m)), putfmt(b,">");
-          vg_layers(b,0,CS.nl,f_frame(s,el),count,depth+1), D.cur = before, putfmt(b, "</g>\n");
-        } else vg_path(b,s,k,a,count);
+          if(s->sym<=0 || s->sym>=D.ns) {b->cap=-1;return;}
+          VGInstance *r=symbols+s->sym;
+          int frame=f_frame(s,el);
+          if(!r->id || r->frame!=frame) {
+            int before=D.cur;D.cur=s->sym;
+            r->id=++*count,r->frame=frame;
+            putfmt(b,"<defs><g id=\"s%d\" data-symbol=\"",r->id),j_escape(b,CS.name),putfmt(b,"\">\n");
+            vg_layers(b,0,CS.nl,frame,count,depth+1,symbols),D.cur=before,putfmt(b,"</g></defs>\n");
+          }
+          putfmt(b,"<use xlink:href=\"#s%d\"",r->id),vg_xform(b,mul(k,s->m));
+          if(alpha*s->alpha!=1)putfmt(b," opacity=\"%.9g\"",alpha*s->alpha);
+          putfmt(b,"/>\n");
+        } else vg_path(b,s,k,alpha,count);
+        if(group)putfmt(b,"</g>\n");
       }
     } else {
       int x, y; Img m = j_paint(j,f,&x,&y,1);
@@ -150,7 +209,9 @@ static int vg_save(Buf *b) {
   int g = 0;
   putfmt(b, "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\" width=\"%d\" height=\"%d\" viewBox=\"0 0 %d %d\">\n", D.w,D.h,D.w,D.h);
   if (D.bg>>24) putfmt(b,"<rect data-paper=\"1\" width=\"%d\" height=\"%d\"",D.w,D.h), vg_color(b,"fill",D.bg), putfmt(b,"/>\n");
-  vg_layers(b,0,CS.nl,D.f,&g,0), putfmt(b,"</svg>\n");
+  VGInstance *symbols=calloc(D.ns,sizeof *symbols);
+  if(!symbols)return 0;
+  vg_layers(b,0,CS.nl,D.f,&g,0,symbols),free(symbols),putfmt(b,"</svg>\n");
   return b->cap >= 0;
 }
 static int vg_zip(Buf *b) {
@@ -309,10 +370,10 @@ static int vg_shape(const char *p,Shape *s,float vw,float vh) {
   return 1;
 }
 static int vg_form(const char *p,Shape *s) { return vg_shape(p,s,D.w,D.h); }
-typedef struct { const char *tag; int end, next; char id[64]; int parent; char *css,*cls; } VGTag;
+typedef struct { const char *tag; int end, next; char id[64]; int parent; char *css,*cls;int symbol; } VGTag;
 typedef struct { VGTag *t; int n, used, points, budget, head[2048],floor,nm; u32 bg; } VG;
 typedef struct {
-  M m; char fill[96], ink[96], color[64]; float fa, ia, alpha, w, size; int vis, align, nz, d, layer, blend, part, ref; float vw,vh,uw,uh; LineStyle stroke;
+  M m; char fill[96], ink[96], color[64]; float fa, ia, alpha, w, size; int vis, align, nz, d, layer, blend, part, ref, fx; float vw,vh,uw,uh; LineStyle stroke;
 } VGState;
 static unsigned vg_hash(const char *s) { u32 h = 0; while (*s) h = 33*h + (u8)*s++; return h&2047; }
 static int vg_find(VG *g, const char *s) {
@@ -704,6 +765,29 @@ static int vg_ref(VG *g,const VGTag *t,const char *key) {
   char a[128];
   return vg_prop(t,key,a,sizeof a)&&!strncmp(a,"url(",4)?vg_find(g,a+4+strspn(a+4,"'\" \t")):-1;
 }
+static void vg_fxread(const VG *g,int i,Shape *s) {
+  if(i<1 || !j_tag(g->t[i].tag,"<filter"))return;
+  VGTag *t=g->t+i;
+  char a[96];
+  if(xml_attr(t->tag,"data-fx",a,sizeof a)) {
+    s->fxcol=vg_rgb(a,1);
+    if(xml_attr(t->tag,"data-tint",a,sizeof a))s->tint=vg_rgb(a,1);
+    s->blur=CL(vg_number(t,"data-blur",0),0,1e4f);
+    s->glow=CL(vg_number(t,"data-glow",0),0,1e4f);
+    s->shadow=CL(vg_number(t,"data-shadow",0),0,1e4f);
+    return;
+  }
+  for(int j=i+1;j<t->end && j<i+32;j=g->t[j].end) {
+    VGTag *q=g->t+j;
+    float r=CL(vg_number(q,"stdDeviation",0)*f_scale(s->m),0,5000);
+    if(j_tag(q->tag,"<feGaussianBlur"))s->blur=2*r;
+    if(j_tag(q->tag,"<feDropShadow")) {
+      float a=vg_number(q,"flood-opacity",1);
+      char c[96];
+      s->shadow=2*r,s->fxcol=vg_rgb(vg_prop(q,"flood-color",c,sizeof c)?c:"black",a);
+    }
+  }
+}
 static int vg_visit(VG *,int,VGState,int);
 static int vg_mask(VG *g,VGState v,int at,int ref,int clip,int depth) {
   if(ref<0 || at>=CS.nl)return 1;
@@ -784,6 +868,36 @@ static int vg_joinfill(Shape *a,Shape *s) {
   FR(i,a->nn)a->n[i].w=s->n[i].w;
   return free(s->n),1;
 }
+static int vg_append(VG *g,VGState v,const char *s,int separate,Shape q,int own,int pair) {
+  int l = v.layer;
+  if(separate)l=vg_layer(v,s,L_VECTOR),q.alpha=1;
+  else if (l < 0 || CS.l[l].kind!=L_VECTOR || l!=CS.nl-1) {
+    l = CS.nl-1;
+    if (l<g->floor || CS.l[l].mask || CS.l[l].blend || CS.l[l].op!=255 || CS.l[l].depth!=v.d || CS.l[l].kind!=L_VECTOR || strcmp(CS.l[l].name,"Paths") || !CS.l[l].vis) l=vg_layer((VGState){.d=v.d,.vis=1,.alpha=1},0,L_VECTOR);
+  }
+  if (l<0) return shape_free(&q),0;
+  Cel *c=CS.l[l].k->c;
+  if(v.fx)vg_fxread(g,v.fx,&q);
+  if(own)f_typeedge(c,&q,j_num(s,"data-edge",0));
+  if(!pair || !c->ns || !vg_joinfill(c->s+c->ns-1,&q)) R_PUSH(c->s,c->ns,q);
+  return 1;
+}
+static int vg_instance(VG *g,int ref,const char *name,VGState parent,int depth) {
+  VGTag *tag=g->t+ref;
+  if(tag->symbol)return tag->symbol;
+  if(D.ns>=65535 || depth>32 || (u64)(D.ns+1)*TW*TH*sizeof(Tile*)>MEM_MAX/8)return -1;
+  int before=D.cur,floor=g->floor,lay=D.lay,id=D.ns;
+  tag->symbol=-1,g->floor=0,D.cur=id,D.lay=0;
+  GROW(D.s,D.ns);D.ns++;
+  CS=(Sym){.nf=1};
+  snprintf(CS.name,sizeof CS.name,"%s",*name?name:"Symbol");
+  VGState v={.m=ID,.fill="black",.ink="none",.color="black",.fa=1,.ia=1,.alpha=1,.w=1,.size=16,.vis=1,.layer=-1,.nz=1,.vw=parent.vw,.vh=parent.vh,.stroke={1,1}};
+  int ok=1;
+  for(int j=ref+1;ok && j<tag->end;j=g->t[j].end)ok=vg_visit(g,j,v,depth+1);
+  if(ok && !CS.nl)ok=vg_layer(v,0,L_VECTOR)>=0;
+  D.cur=before,D.lay=lay,g->floor=floor;
+  return tag->symbol=ok?id:-1;
+}
 static int vg_visit(VG *g,int i,VGState v,int depth) {
   if (i < 0 || i>=g->n || depth>42 || --g->budget<0) return 0;
   VGTag t = g->t[i]; const char *s=t.tag; char a[96];
@@ -798,6 +912,8 @@ static int vg_visit(VG *g,int i,VGState v,int depth) {
   if (vg_prop(&t,"fill-rule",a,sizeof a)) v.nz = strcmp(a,"evenodd")!=0;
   int clip=vg_ref(g,&t,"clip-path"),mask=vg_ref(g,&t,"mask"),base=CS.nl;
   if(mask<0)mask=vg_ref(g,&t,"data-mask-hidden");
+  int effect=vg_ref(g,&t,"filter");
+  if(effect>0)v.fx=effect;
   int separate=clip>=0||mask>=0||v.blend;
   if(v.part==1) {
     if(vg_prop(&t,"clip-rule",a,sizeof a))v.nz=strcmp(a,"evenodd")!=0;
@@ -808,6 +924,13 @@ static int vg_visit(VG *g,int i,VGState v,int depth) {
     int ref=vg_find(g,a);if(ref<0)return 1;
     v.m=mul(v.m,(M){1,0,0,1,vg_at(s,"x",0,v.vw),vg_at(s,"y",0,v.vh)});
     v.ref=ref,v.uw=vg_at(s,"width",0,v.vw),v.uh=vg_at(s,"height",0,v.vh);
+    char name[96];
+    if(!v.part && j_tag(g->t[ref].tag,"<g") && xml_attr(g->t[ref].tag,"data-symbol",name,sizeof name)) {
+      int id=vg_instance(g,ref,name,v,depth);
+      if(id<1 || ++g->used>65535 || !vg_valid(v.m))return 0;
+      Shape q={.kind=S_SYM,.sym=id,.m=v.m,.alpha=v.alpha,.loop=1};
+      return vg_append(g,v,s,separate,q,0,0) && vg_masks(g,v,base,clip,mask,depth);
+    }
     if(!separate)return vg_visit(g,ref,v,depth+1);
     VGState group=v;
     v.d++,v.layer=-1,v.vis=1,v.alpha=1;
@@ -824,7 +947,7 @@ static int vg_visit(VG *g,int i,VGState v,int depth) {
       if(!vg_valid(v.m))return 0;
     }
     int kind = i ? j_num(s,"data-kind",-1) : -1;
-    if (kind < 0 && (separate || v.alpha!=1 || !v.vis || (i && (j_eq(s,"inkscape:groupmode","layer")||(*t.id && !v.part))))) kind=L_FOLDER;
+    if (kind < 0 && (separate || (v.alpha!=1 && effect<1 && !j_eq(s,"data-shape","1")) || !v.vis || (i && (j_eq(s,"inkscape:groupmode","layer")||(*t.id && !v.part))))) kind=L_FOLDER;
     VGState group = v;
     if (kind == L_FOLDER) v.d++,v.layer=-1;
     else if (kind==L_VECTOR || kind==L_RASTER) { v.layer=vg_layer(v,s,kind); if (v.layer<0) return 0; }
@@ -861,16 +984,7 @@ static int vg_visit(VG *g,int i,VGState v,int depth) {
   if ((q.kind==S_PATH || text || q.nn) && q.width>0) q.line=vg_paint(g,v.ink,v.ia,b,&v);
   int pair=!v.part && vg_center(&q,s);
   if (!q.fill.kind && !q.line.kind) return shape_free(&q),1;
-  int l = v.layer;
-  if(separate)l=vg_layer(v,s,L_VECTOR),q.alpha=1;
-  else if (l < 0 || CS.l[l].kind!=L_VECTOR || l!=CS.nl-1) {
-    l = CS.nl-1;
-    if (l<g->floor || CS.l[l].mask || CS.l[l].blend || CS.l[l].op!=255 || CS.l[l].depth!=v.d || CS.l[l].kind!=L_VECTOR || strcmp(CS.l[l].name,"Paths") || !CS.l[l].vis) l=vg_layer((VGState){.d=v.d,.vis=1,.alpha=1},0,L_VECTOR);
-  }
-  if (l<0) return shape_free(&q),0;
-  Cel *c=CS.l[l].k->c;
-  if(!pair || !c->ns || !vg_joinfill(c->s+c->ns-1,&q)) R_PUSH(c->s,c->ns,q);
-  return vg_masks(g,v,base,clip,mask,depth);
+  return vg_append(g,v,s,separate,q,own,pair) && vg_masks(g,v,base,clip,mask,depth);
 }
 static int vg_setup(VG *g,const char *s,VGState *initial,int *width,int *height) {
   if (!vg_tags(g,s) || !vg_styles(g)) return 0;
@@ -890,7 +1004,15 @@ static int vg_document(VG *g,const char *s) {
   doc_begin(W,H);
   int ok=vg_visit(g,0,v,0);
   if (ok && !CS.nl && g->bg) vg_layer(v,0,L_VECTOR);
-  for (int i=0;ok && i<CS.nl;i++) if (CS.l[i].kind==L_VECTOR) vec_cache(CS.l[i].k->c),ok=!j_full();
+  if(ok && D.ns>1) {
+    int *cost=calloc(D.ns,sizeof(int));
+    ok=cost && j_graph(0,0,cost);
+    free(cost);
+  }
+  for(int j=D.ns-1;ok && j>=0;j--) {
+    Sym *d=D.s+j;
+    for(int i=0;ok && i<d->nl;i++) if(d->l[i].kind==L_VECTOR)vec_cache(d->l[i].k->c),ok=!j_full();
+  }
   return j_end(ok,g->bg);
 }
 static int vg_load(const char *name,const u8 *d,int n) {

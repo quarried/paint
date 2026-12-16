@@ -67,6 +67,17 @@ static void od_shape(ODW *o,const Shape *shape,M m,float alpha) {
     pb_even(&line),od_shape(o,&line,m,alpha);
     free(line.n);return;
   }
+  if(text && (p.line.kind || p.fill.kind>=P_LINEAR)) {
+    if(p.line.kind) {
+      Shape edge=f_typepath(shape,1);
+      od_shape(o,&edge,m,alpha),free(edge.n);
+    }
+    if(p.fill.kind) {
+      Shape ink=f_typepath(shape,0);
+      od_shape(o,&ink,m,alpha),free(ink.n);
+    }
+    return;
+  }
   alpha=CL(alpha*p.alpha,0.f,1.f),m=mul(m,p.m);
   if (text && (!p.nn || font_index(p.font)>=T_FACES) && m.a>0 && m.a==m.d && !m.b && !m.c && p.fill.kind==P_SOLID && !p.line.kind && alpha==1 && (p.fill.c[0]>>24)==255) { od_text(o,&p,m); return; }
   if (text && p.nn) {

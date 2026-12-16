@@ -294,7 +294,7 @@ static Buf t_woff(Rd d) {
   return b;
   fail: free(b.p); return (Buf){0};
 }
-static void u_restyle(void);
+static void u_restyle(int);
 static int t_load(const char *name, const u8 *p, int n) {
   static int total;
   if (n < 12 || n > 1<<26 || (memcmp(p,"\0\1\0\0",4) && memcmp(p,"true",4) && memcmp(p,"OTTO",4) && memcmp(p,"ttcf",4) && memcmp(p,"wOFF",4))) return 0;
@@ -312,7 +312,7 @@ static int t_load(const char *name, const u8 *p, int n) {
     if (!id) id = u;
   }
   if (add) total += b.n; else free(b.p);
-  if (id) { A.font = id; if (A.tool == T_TEXT) u_restyle(); }
+  if (id) { A.font = id; if (A.tool == T_TEXT) u_restyle(FS_FONT); }
   return !!id;
 }
 static const Fmt type_fmts[] = {{"ttf ttc otf otc woff","TrueType & OpenType",FM_FONT|FM_OPEN,t_load,0},{0}};
@@ -401,7 +401,9 @@ static void t_outline(Shape *s, TFont *f, int g, float x, float y) {
 }
 static float t_width(const Shape *s) { return s->font == 1 ? .147f : s->font == 3 ? .073f : TEXT_W; }
 static float t_scale(const Shape *s) { return s->font == 4 ? .72f : s->font == 5 ? 1.36f : 1; }
+static int u_letter(int);
 static float t_adv(u32 ch) {
+  if(ch>255)ch=u_letter(ch);
   static float widths[257]; int i = ch<256 ? ch : 256;
   if (!widths[i]) { V o[256]; u8 b[256]; glyph(ch,o,b,LEN(o),widths+i); }
   return widths[i];
@@ -424,6 +426,7 @@ static int t_line(const Shape *s,int start,float *width) {
     if (!*p || *p=='\n') break;
     int pos=(int)(p-t),last=g;u32 c=utf_read(&p);
     g=f?t_find(f,c):(int)c;
+    if(f && !g && c>255 && u_letter(c)!='?')g=t_find(f,u_letter(c));
     if(n)x+=s->track;
     if(f)x+=t_kern(f,last,g)/(float)f->em;
     t_ch[n++]=(TChar){pos,g,x};

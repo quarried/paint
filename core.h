@@ -97,6 +97,7 @@ typedef struct {
   Pressure force; int sensor,lastpen;float raw;
   float press, plo, phi;
   LineStyle stroke;
+  float edge; int outline;
 } App;
 enum { DEV_PEN=1,DEV_TOUCH=2,DEV_PRESSURE=4,DEV_TILT=8,DEV_TWIST=16,DEV_FORCE=32,DEV_ERASER=64 };
 enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_PRECISE = 8 };
@@ -167,9 +168,9 @@ static void vec_down(float x, float y, float p), vec_move(float x, float y, floa
 static void vec_tick(double dt);
 static int vec_text(int codepoint), vec_key(int k, int mods);
 static void vec_overlay(void);
-static void vec_style(void);
+enum {FS_INK=1,FS_FILL=2,FS_WIDTH=4,FS_STROKE=8,FS_FONT=16,FS_SIZE=32,FS_ALIGN=64,FS_SPACE=128,FS_LEAD=256,FS_EDGE=512};
 static Shape *vec_sel(void);
-static void vec_order(int d), vec_group(void), vec_break(void), vec_copy(int cut), vec_paste(void), vec_selall(int on), vec_smooth(void), vec_straighten(void), vec_align(int how), vec_bool(int op);
+static void vec_order(int d), vec_group(void), vec_break(void), vec_copy(int cut), vec_paste(void), vec_selall(int on), vec_smooth(void), vec_straighten(void), vec_align(int how);
 static void tl_insert(void), tl_remove(void), tl_key(void), tl_blank(void), tl_clear(void), tl_copy(int cut), tl_paste(void), tl_reverse(void), tl_tween(int kind), tl_movekey(int lay, int from, int to);
 static void tl_goto(int f), tl_play(int on), tl_tick(double dt);
 static void sym_convert(void), sym_edit(int s), sym_place(int s, float x, float y), sym_del(int s);

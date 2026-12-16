@@ -92,6 +92,12 @@ static void paths(void) {
   doc_new(96,64),lay_add(L_VECTOR);
   Cel *c=key_cur()->c;
   f_put(c,0,square(8)),f_put(c,1,square(32)),vec_cache(c);
+  c->s[1].fill=f_solid(HX(0x68cf3a));
+  A.line=u_variant(&c->s->fill,P_RADIAL,1);
+  assert(A.line.c[0]!=A.line.c[1]);
+  vec_style(FS_INK);
+  assert(f_cel()->s[1].fill.c[0]==HX(0x68cf3a));
+  undo();
   int inside[]={7,1,2,5};
   FR(i,4) {
     vec_path(i);
@@ -119,6 +125,30 @@ static void paths(void) {
     shape_free(&s),shape_free(&q);
   }
   puts("Path geometry and history passed");
+}
+static void artwork(void) {
+  doc_new(216,128),lay_add(L_VECTOR);
+  A.tool=T_STAMP,sg=sg_start,sg.page=SG_PETS,sg.size=80;
+  vec_down(52,68,1),vec_up();
+  Cel *c=f_cel();
+  assert(c && c->ns==1 && c->s->kind==S_SYM);
+  Shape s=*c->s;
+  s.m.e+=100,s.blur=3,s.glow=8,s.shadow=5,s.alpha=.75f,s.tint=0x506750de,s.fxcol=0x90080a3b;
+  f_put(c,1,s);
+  Shape t={.kind=S_TEXT,.size=14,.alpha=1,.m=ID,.width=2,.fill=f_solid(~0u),.line=f_solid(HX(0x123456))};
+  t.m.f=18,t_assign(&t,"Caption"),f_put(c,2,t),vec_cache(c);
+  Img a=i2_flat();
+  Buf b={0};
+  assert(vg_save(&b));
+  app_mode(1);
+  assert(app_file("Symbols.svg",b.p,b.n));
+  c=f_cel();
+  assert(D.ns==2 && c && c->ns==3 && c->s->sym==c->s[1].sym && c->s[1].shadow==5);
+  assert(c->s[2].kind==S_TEXT && c->s[2].line.kind && !strcmp(t_str(c->s+2),"Caption"));
+  Img q=i2_flat();
+  assert(a.w==q.w && a.h==q.h && !memcmp(a.p,q.p,q.w*q.h*4));
+  free(a.p),free(q.p),free(b.p);
+  puts("SVG symbols, type and effects matched");
 }
 static void exchange(void) {
   doc_begin(96,64);
@@ -156,6 +186,6 @@ static void exchange(void) {
 int main(void) {
   app_boot(1280,800,1,0);
   FR(i,3)app_frame(16*i);
-  input(),pixels(),stamps(),paths(),exchange();
+  input(),pixels(),stamps(),paths(),artwork(),exchange();
   return 0;
 }

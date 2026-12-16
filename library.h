@@ -110,20 +110,25 @@ static int l_strokeline(int t) { return t==T_LINE || t==T_INK || t==T_VPENCIL ||
 static struct { int mode; Paint p[4],fill; } l_ink;
 static int l_same(Paint a,Paint b) { a.g=b.g; return !memcmp(&a,&b,sizeof a); }
 static void lib_unstyle(void) { l_ink.mode=0; }
+static void l_textink(void) {
+  A.outline=l_ink.fill.kind && l_ink.p[1].kind && A.width>0;
+  if(A.outline)A.edge=A.width,A.fill=l_ink.p[1];
+}
 static void lib_ink(int t) {
   int m=l_ink.mode,n=t==T_TEXT?2:l_strokeline(t)?3:1;
   if (!m || n==m) return;
   if (!l_same(A.line,l_ink.p[m])) { l_ink.mode=0; return; }
-  if (m==3 && !A.fill.kind) A.fill=l_ink.fill;
+  if ((m==3 && !A.fill.kind) || (m==2 && l_same(A.fill,l_ink.p[1]))) A.fill=l_ink.fill;
   else if (!l_same(A.fill,l_ink.fill)) { l_ink.mode=0; return; }
+  if(n==2)l_textink();
   A.line=l_ink.p[n],l_ink.mode=n,ui.sp=n==1 && !!A.fill.kind,ui.si=u_paint()->n+1;
 }
 static void l_stylepaint(Shape *s,const Style *t) {
   int text=s->kind==S_TEXT,stroke=l_openline(s);
-  FR(i,2) if (t || (text?!i:stroke?i:i!=ui.sp)) {
+  FR(i,2) if (t || (text?i==ui.sp:stroke?i:i!=ui.sp)) {
     Paint *p=i?&s->line:&s->fill; int kind=p->kind; M g=p->g;
     if (!t) *p=*u_paint();
-    else if (text) *p=i?(Paint){0}:t->fill.kind?t->fill:t->line;
+    else if (text) *p=i?t->fill.kind && t->width>0?t->line:(Paint){0}:t->fill.kind?t->fill:t->line;
     else if (stroke) *p=!i?(Paint){0}:t->line.kind?t->line:t->fill;
     else *p=i?t->line:t->fill;
     if (p->kind==kind) p->g=g; else f_fitpaint(s,p);
@@ -139,13 +144,18 @@ static void l_apply(int k,int i) {
     l_transfer(&A.fill,t->fill),l_transfer(&A.line,t->line),A.width=t->width;
     l_ink.fill=A.fill,l_ink.p[1]=A.line,l_ink.p[2]=t->fill.kind?t->fill:A.line,l_ink.p[3]=t->line.kind?t->line:A.fill;
     l_ink.mode=text?2:stroke?3:1,A.line=l_ink.p[l_ink.mode];
+    if(text)l_textink();
     A.style_alpha=t->alpha,A.style_blur=t->blur,A.style_glow=t->glow,A.style_shadow=t->shadow,A.style_fxcol=t->fxcol;
     ui.sp=!text && !stroke && !!t->fill.kind;
   } else {
     l_ink.mode=0;
-    if (s) l_transfer(&A.line,text?s->fill:s->line),l_transfer(&A.fill,s->fill),A.width=s->width;
+    if(s) {
+      l_transfer(&A.line,text?s->fill:s->line);
+      if(text){if(s->line.kind)A.fill=s->line;}
+      else l_transfer(&A.fill,s->fill),A.width=s->width;
+    }
     else if (A.tool<=T_MOVE || A.tool>=T_HAND) u_tool(T_GRAD);
-    ui.sp=!text && !stroke && !(A.mods&MOD_ALT),*u_paint()=L.grad[i].p;
+    ui.sp=text?A.outline && (ui.sp || (A.mods&MOD_ALT)):!stroke && !(A.mods&MOD_ALT),*u_paint()=L.grad[i].p;
   }
   ui.si=u_paint()->n+1;
   if (!s) return;

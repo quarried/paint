@@ -92,6 +92,8 @@ static void u_stroke(const V *p, int n, float w) {
 typedef struct { int key, w, h, x, y, adv; u8 *a; } Glyph;
 static int u_letter(int c) {
   if (c < 128) return c == '\n' ? ' ' : c;
+  if(c>=0xff01 && c<=0xff5e)return c-0xfee0;
+  if(c==0x3000 || c==0x2007 || c==0x202f)return 32;
   if (c == 176) return 128;
   if (c >= 192 && c < 256) return c;
   return c == 160 ? ' ' : c == 0x2026 ? 127 : c == 0x2018 || c == 0x2019 ? 39 : c == 0x201c || c == 0x201d ? 34 : c == 0x2013 || c == 0x2014 ? '-' : '?';
@@ -116,7 +118,7 @@ static int u_load(int ch, V *p, u8 *f, int max, float *l, float *r) {
 }
 static int glyph(int ch, V *out, u8 *brk, int max, float *adv) {
   float l, r, x = 0; if (ch <= 32) return *adv = .28f, 0;
-  ch = u_letter(ch); int n = u_load(ch, out, brk, max, &l, &r);
+  ch = u_letter(ch); if(ch==32)return *adv=.28f,0; int n = u_load(ch, out, brk, max, &l, &r);
   FR(i, n) x = MAX(x, out[i].x);
   u_fit(out, brk, n, 0, 1, 1.7f, 0, 0), u_fit(out, brk, n, 1, 1, 1.7f, ch >= 'a', 0);
   FR(i, n) out[i] = (V){(out[i].x + l) / 20, -out[i].y / 20}, brk[i] &= U_LIFT;
@@ -1601,7 +1603,7 @@ static int u_iconchoice(void) {
   return !VEC && t==T_VPENCIL ? T_PENCIL : !VEC && t==T_VBRUSH ? T_BRUSH : t;
 }
 static int u_istext(int tool);
-static void u_restyle(void);
+static void u_restyle(int);
 static float *u_size(void) {
   int t=u_choice(A.tool);
   return t==T_STAMP ? stamp_size() : u_stroketool(t) ? &tool_brush(t)->size : u_istext(t) ? &A.tsize : &A.width;
@@ -1618,7 +1620,7 @@ static void u_resize(int d) {
   while (i<LEN(u_sizes) && u_sizes[i]<old+(d>0)*.001f) i++;
   float n=d>0 ? i<LEN(u_sizes) ? u_sizes[i] : old : i ? u_sizes[i-1] : .5f;
   n=u_limitedsize(v,n),*v=d<0?MIN(n,old):MAX(n,old),ui.sizems=ui.ms+600;
-  if (*v!=old && (v==&A.width || v==&A.tsize)) u_restyle();
+  if (*v!=old && (v==&A.width || v==&A.tsize)) u_restyle(v==&A.tsize?FS_SIZE:FS_WIDTH);
 }
 static int u_bsize(R r,Brush *b,int compact) {
   int f=u_slide(r,compact?0:"Size",&b->size,b->pixel?1:.5f,1000,
@@ -1641,26 +1643,25 @@ static Shape *u_selected(void) {
 static Shape *u_shape(int f) { if (f & W_DOWN) F.co = 0; return u_selected() && f_again(3) ? u_selected() : 0; }
 static void u_shaped(void) { Key *k = key_cur(); if (k && k->c) vec_cache(k->c); dirty_all(); }
 enum { TG_FG, TG_BG, TG_STOP, TG_TINT, TG_FX, TG_PAPER };
+static Paint *f_gpaint(Shape *s) {
+  if(s->line.kind>=P_LINEAR && (s->fill.kind<P_LINEAR || ui.sp==(s->kind==S_TEXT)))return &s->line;
+  return s->fill.kind>=P_LINEAR?&s->fill:0;
+}
 static Paint *u_paint(void) { return ui.sp ? &A.fill : &A.line; }
 static u32 *u_stop(Paint *p, int i) { return i == 0 ? p->c : i > p->n ? p->c + 1 : p->cx + i - 1; }
-static void u_restyle(void) {
+static void u_restyle(int how) {
   if (F.live && f_live() && !F.down) {
-    Key *k=F.live==T_TEXT?f_writekey():f_key();if(!k)return;cel_own(k);Shape *s=f_live();R a=f_area(s,ID,0);
-    if (F.live == T_TEXT) {
-      int kind = s->fill.kind; M g = s->fill.g;
-      s->size = A.tsize, s->font = A.font, s->align = A.align, s->track = A.track, s->leading = A.leading, s->fill = f_ink(), t_bake(s);
-      if (s->fill.kind == kind) s->fill.g = g; else f_fitpaint(s, &s->fill);
-    }
-    else s->width=A.width,s->stroke=A.stroke,s->line=A.line,s->fill=A.fill, f_fitpaint(s, &s->line), f_fitpaint(s, &s->fill);
-    f_show(k, join(a, f_area(s, ID, 0)));
-  } else if (u_selected()) vec_style();
+    Key *k=F.live==T_TEXT?f_writekey():f_key();if(!k)return;
+    cel_own(k);Shape *s=f_live();R a=f_area(s,ID,0);
+    f_style(s,how),f_show(k,join(a,f_area(s,ID,0)));
+  } else if (u_selected()) vec_style(how);
 }
 static u32 u_getcol(int t) { Shape *s = t == TG_TINT || t == TG_FX ? u_selected() : 0; return t < 2 ? A.col[t] : t == TG_STOP ? *u_stop(u_paint(), ui.si) : t == TG_PAPER ? D.bg : !s ? A.col[0] : t == TG_TINT ? s->tint : s->fxcol; }
 static void u_setcol(int t, u32 c, int f) {
   Shape *s; if (f & W_DOWN) F.co = 0; if (t == TG_STOP && !ui.si) t = ui.sp;
   if (t == TG_PAPER) { if (f & W_DOWN) undo_push(); D.bg = c, dirty_all(); }
   else if (t == TG_TINT || t == TG_FX) { if ((s = u_shape(f))) *(t == TG_TINT ? &s->tint : &s->fxcol) = c, u_shaped(); }
-  else { if (t == TG_STOP) *u_stop(u_paint(), ui.si) = c; else ui.seen[t] = ui.seen[t + 2] = A.col[t] = (t ? &A.fill : &A.line)->c[0] = c; u_restyle(); }
+  else { if (t == TG_STOP) *u_stop(u_paint(), ui.si) = c; else ui.seen[t] = ui.seen[t + 2] = A.col[t] = (t ? &A.fill : &A.line)->c[0] = c; u_restyle((t==TG_STOP?ui.sp:t)?FS_FILL:FS_INK); }
 }
 static void u_sync(void) {
   static int vec;
@@ -1674,9 +1675,9 @@ static void u_sync(void) {
   if (!ui.grab) vec=VEC;
   static Shape *last; Shape *s = VEC && ui.grab != IN_VEC ? u_selected() : 0;
   if (s && s != last && s->kind != S_SYM) {
-    if (s->kind == S_TEXT) A.tsize = s->size, A.font = s->font, A.track = s->track, A.leading = s->leading, A.align = s->align; else A.width=s->width,A.stroke=s->stroke;
-    FR(i, s->kind == S_TEXT ? 1 : 2) {
-      Paint *p = i || s->kind == S_TEXT ? &s->fill : &s->line;
+    if (s->kind == S_TEXT) A.tsize = s->size, A.font = s->font, A.track = s->track, A.leading = s->leading, A.align = s->align,A.outline=!!s->line.kind,A.edge=A.outline?s->width:MAX(.1f,A.edge); else A.width=s->width,A.stroke=s->stroke;
+    FR(i, s->kind == S_TEXT && !A.outline ? 1 : 2) {
+      Paint *p = i!=(s->kind==S_TEXT) ? &s->fill : &s->line;
       if (p->kind) *(i ? &A.fill : &A.line) = *p, A.col[i] = ui.seen[i] = ui.seen[i + 2] = p->c[0]; else (i ? &A.fill : &A.line)->kind = P_NONE;
     }
   }
@@ -1902,8 +1903,29 @@ static void u_linebutton(R q,int t) {
   u_iconx(u_cut(&q,'r',ui.big?23:16),I_DOWN,HX(DIM),0);
   u_lineart(u_in(q,DP(2)),t,A.stroke);
 }
+static Paint u_variant(const Paint *p,int k,int other) {
+  Paint g=*p;
+  if(k>=P_LINEAR && p->kind<P_LINEAR && !p->n && p->c[0]==p->c[1]) {
+    u32 c=p->c[0],b=A.col[other];
+    if(c==b)b=CH(c,0)*3+CH(c,1)*6+CH(c,2)>1275?HX(0x112d4f):~0u;
+    g.c[1]=b;
+  }
+  g.kind=k;
+  return g;
+}
+static void u_miniink(R r,const Paint *p) {
+  if(!u_show(r,u_hash(p,sizeof *p)))return;
+  R k=isect(r,ui.s.clip);
+  int a=MAX(1,DP(3));
+  for(int y=k.y0;y<k.y1;y++)for(int x=k.x0;x<k.x1;x++) {
+    float u=(x+.5f-r.x0)/(r.x1-r.x0),v=(y+.5f-r.y0)/(r.y1-r.y0);
+    if(p->kind==P_RADIAL)u=2*u-1,v=2*v-1;
+    u32 c=paint_at(p,ID,u,v);
+    ui.s.p[y*ui.w+x]=c>>24==255?c:over(((x-r.x0)/a+(y-r.y0)/a)&1?~0u:HX(0xcfd6de),premul(c));
+  }
+}
 static void u_paints(R *r) {
-  int t=u_choice(A.tool),text=u_istext(t),only=text || u_lineonly(t);
+  int t=u_choice(A.tool),text=u_istext(t),only=(text && !A.outline) || u_lineonly(t);
   static const char *const tips[] = {"None", "Solid", "Linear gradient", "Radial gradient"}; float h = ui.big ? 36 : 22;
   FR(i, 2) {
     if ((!i && t==T_GRAD) || (i && only)) continue;
@@ -1913,11 +1935,18 @@ static void u_paints(R *r) {
       if (u_tip(u_btn(lab,-1,0,FLAT),"Line settings   Width, caps, joins and dashes")&(W_CLICK|W_RIGHT)) u_dialog(DLG_LINE,0);
       u_text(u_cut(&lab,'l',ui.big?42:31),"Line",0,0x1e5992);
       u_iconx(lab,I_DOWN,HX(0x1e5992),0);
-    } else u_text(lab,i?"Fill":text?"Ink":"Line",0,TXT);
+    } else u_text(lab,i?(text?"Outline":"Fill"):text?"Ink":"Line",0,TXT);
     FR(k, 4) {
-      R s = u_col(q, k, 4, 0); int f = u_tip(u_btn(s, -1, 0, !k && (text || u_needsline()) ? OFF : p->kind==k ? ON:0), tips[k]); if (f & W_CLICK) { p->kind = k, ui.sp = i; if (k > P_SOLID) ui.tgt = TG_STOP, ui.si = p->n + 1; else if (ui.tgt == TG_STOP) ui.tgt = i; u_restyle(); }
-      s = u_mid(s, 12, 12), u_box(s, 0, ~0u, ~0u, HX(0x5d7288)), s = u_in(s, ui.lw); u32 c0 = p->c[0], c1 = p->c[1];
-      if (!k) u_line((V){s.x0, s.y1}, (V){s.x1, s.y0}, ui.lw * 1.5f, HX(0xd9332b), 0, 0, 0); else if (k < 3) u_ramp(s, (u32[]){c0, k == 1 ? c0 : c1}, 2); else u_box(s, 0, c1, c1, 0), u_ring((V){(s.x0 + s.x1) / 2.f, (s.y0 + s.y1) / 2.f}, 3 * ui.k, 1, c0, c0);
+      Paint g=u_variant(p,k,!i);
+      R s=u_col(q,k,4,0);
+      int f=u_tip(u_btn(s,-1,0,!k && (text || u_needsline())?OFF:p->kind==k?ON:0),tips[k]);
+      if(f&W_CLICK) {
+        ui.sp=i,ui.tgt=k>P_SOLID?TG_STOP:i,ui.si=p->n+1;
+        if(p->kind!=k)*p=g,F.co=0,u_restyle(i?FS_FILL:FS_INK);
+      }
+      s=u_mid(s,ui.big?24:16,ui.big?20:12),u_box(s,0,~0u,~0u,HX(0x5d7288)),s=u_in(s,ui.lw);
+      if(k)u_miniink(s,&g);
+      else u_line((V){s.x0,s.y1},(V){s.x1,s.y0},ui.lw*1.5f,HX(0xd9332b),0,0,0);
     }
   }
   Paint *p = t==T_GRAD ? &A.fill : only ? &A.line:u_paint(); if (p->kind<=P_SOLID && t!=T_GRAD && !only) p = ui.sp ? &A.line : &A.fill;
@@ -1931,13 +1960,13 @@ static void u_paints(R *r) {
       for (hit = n++; hit && p->at[hit - 1] > at; hit--) p->at[hit] = p->at[hit - 1], p->cx[hit] = p->cx[hit - 1];
       p->at[hit] = at, p->cx[hit++] = c, p->n = n; }
     if (hit >= 0) ui.own = 1, ui.tgt = TG_STOP, ui.si = hit;
-    u_restyle();
+    u_restyle(ui.sp?FS_FILL:FS_INK);
   } else if (f & W_DRAG && ui.own && ui.si > 0 && ui.si <= n) {
     if (fabsf(ui.y - (g.y0 + g.y1) / 2.f) > DP(40)) { for (int i = ui.si - 1; i < n - 1; i++) p->at[i] = p->at[i + 1], p->cx[i] = p->cx[i + 1]; p->n = --n, ui.si = n + 1; }
     else p->at[ui.si - 1] = CL(at, ui.si > 1 ? p->at[ui.si - 2] : 1, ui.si < n ? p->at[ui.si] : 254);
-    u_restyle();
+    u_restyle(ui.sp?FS_FILL:FS_INK);
   }
-  for (int i = 0, x = s.x0; i <= n; i++) { int e = STOPX(i + 1); u_ramp((R){x, s.y0, e, s.y1}, (u32[]){*u_stop(p, i), *u_stop(p, i + 1)}, 2), x = e; }
+  Paint bar=*p;bar.kind=P_LINEAR,u_miniink(s,&bar);
   FR(i, n + 2) { int x = STOPX(i), d = DP(ui.big ? 8 : 4); u_chip((R){x - d, s.y1 - DP(2), x + d, g.y1}, *u_stop(p, i), ui.tgt == TG_STOP && ui.si == i); }
 }
 
@@ -2054,12 +2083,12 @@ static void u_gradient(R *r) {
   R q = u_row(r);
   int reset = u_btn(u_col(q, 0, 2, 4), -1, "Fit to shape", 0) & W_CLICK;
   if (u_btn(u_col(q, 1, 2, 4), -1, "Reverse", 0) & W_CLICK) {
-    int line = g == &s->line || s->kind == S_TEXT;
+    int line = (g==&s->line)!=(s->kind==S_TEXT);
     Paint *d = line ? &A.line : &A.fill; *d = *g;
     d->c[0] = g->c[1], d->c[1] = g->c[0];
     FR(i, g->n) d->at[i] = 255 - g->at[g->n - 1 - i], d->cx[i] = g->cx[g->n - 1 - i];
     if (ui.tgt == TG_STOP && ui.sp != line) ui.si = CL(d->n + 1 - ui.si, 0, d->n + 1);
-    A.col[!line] = ui.seen[!line] = ui.seen[(!line) + 2] = d->c[0], F.co = 0, u_restyle();
+    A.col[!line] = ui.seen[!line] = ui.seen[(!line) + 2] = d->c[0], F.co = 0, u_restyle(line?FS_INK:FS_FILL);
   }
   if (!(f || reset) || !(s = u_shape(W_DOWN)) || !(g = f_gpaint(s))) return;
   if (reset) f_fitpaint(s, g);
@@ -2121,31 +2150,53 @@ static void u_arrange(R *r) {
     if (u_tip(u_btn(u_col(row, k, n, 2), -1, list[i], 0), u_label(c)) & W_CLICK) ui.cmd = c + 1;
   }
 }
-static void u_typepreview(R q, u32 id, int small) {
-  if (!u_show(q, UH(id, small, small ? 0 : A.align, small ? 0 : (int)roundf(A.track * 100)))) return;
-  Shape s = f_shape(S_TEXT); s.fill = f_solid(HX(0x223e60)), s.size = (small ? ui.big ? 19 : 15 : 23) * ui.k, s.font = id;
-  if (small) s.align = 0, s.track = 0;
-  s.text=small?"Abc":"Abc 123", s.m.e = s.align == 2 ? q.x1 - DP(4) : s.align ? (q.x0 + q.x1) * .5f : q.x0 + DP(4), s.m.f = (q.y0 + q.y1) / 2 + s.size * .35f;
-  Surf o = ui.s; o.clip = isect(q, ui.s.clip);
-  shapes_draw(&s, 1, ID, 1, 0, &o), free(s.n);
+static void u_typepreview(R q,u32 id,int small) {
+  if(ui.mode<M_HASH)return;
+  Shape s=small?(Shape){.kind=S_TEXT,.fill=f_solid(HX(0x223e60)),.size=ui.big?19:15,.alpha=1,.m=ID}:f_shape(S_TEXT);
+  if(!small) {
+    Shape *t=u_selected();
+    if(t && t->kind==S_TEXT)s.alpha=t->alpha,s.glow=t->glow,s.shadow=t->shadow,s.blur=t->blur,s.tint=t->tint,s.fxcol=t->fxcol;
+    u_sunk(q,1),q=u_in(q,ui.lw);
+  }
+  s.font=id;
+  if(!u_show(q,u_hash(&s,sizeof s)))return;
+  s.text=small?"Abc":"Abc 123";
+  Surf o=ui.s;o.clip=isect(q,o.clip);
+  if(!small) {
+    int g=DP(6);
+    for(int y=o.clip.y0;y<o.clip.y1;y++)for(int x=o.clip.x0;x<o.clip.x1;x++)
+      o.p[y*o.w+x]=((x-q.x0)/g+(y-q.y0)/g)&1?HX(0xd1ddea):~0u;
+    f_fitpaint(&s,&s.fill),f_fitpaint(&s,&s.line);
+  }
+  Box a=f_box(&s,ID,0,0);
+  float w=q.x1-q.x0-DP(6),h=q.y1-q.y0;
+  float z=MIN(ui.k,MIN(w/MAX(1,a.b.x-a.a.x),h/MAX(1,a.b.y-a.a.y)));
+  float x=q.x0+DP(3)+(w-z*(a.b.x-a.a.x))*s.align*.5f-a.a.x*z,y=(q.y0+q.y1-z*(a.a.y+a.b.y))*.5f;
+  if(z>0)shapes_draw(&s,1,(M){z,0,0,z,x,y},1,0,&o);
 }
 static void u_typepick(R *r) {
   static const char *const align[] = {"Left", "Centre", "Right"};
-  R q = u_row(r), add = u_cut(&q, 'r', ui.row + 3); int f = 0;
+  R q = u_row(r), add = u_cut(&q, 'r', ui.row + 3); int f = 0,how=0;
   if (u_tip(u_btn(add, I_PLUS, 0, 0), "Import a TrueType, OpenType or WOFF font") & W_CLICK) file_pick(6);
   u_cut(&q, 'r', 2); int n = u_combo(q, "Font", font_names, font_count, font_index(A.font));
-  if (n >= 0) A.font = font_id(n), f = W_DOWN;
-  f |= u_slide(u_row(r), "Text size", &A.tsize, 2, 640, "%.1f px", 2);
+  if (n >= 0) A.font = font_id(n), f = W_DOWN,how=FS_FONT;
+  if((n=u_slide(u_row(r),"Text size",&A.tsize,2,640,"%.1f px",2)))f|=n,how|=FS_SIZE;
   q = u_row(r);
   FR(i, 3) {
-    R a = u_col(q, i, 3, 2); if (u_tip(u_btn(a, -1, 0, A.align == i ? ON : 0), align[i]) & W_CLICK) A.align = i, f = W_DOWN;
+    R a = u_col(q, i, 3, 2); if (u_tip(u_btn(a, -1, 0, A.align == i ? ON : 0), align[i]) & W_CLICK) A.align = i, f = W_DOWN,how|=FS_ALIGN;
     a = u_mid(a, 14, 10);
     FR(j, 4) { int x = a.x0 + (j % 2) * i * DP(2), y = a.y0 + DP(j * 3); u_box((R){x, y, x + DP(14 - 4 * (j % 2)), y + ui.lw}, 0, HX(TXT), HX(TXT), 0); }
   }
   float t = A.track * 100, h = A.leading ? A.leading * 100 : 125;
-  f |= u_slide(u_row(r), "Spacing", &t, -20, 100, "%.0f%%", 1);
-  f |= u_slide(u_row(r), "Line height", &h, 50, 300, "%.0f%%", 1);
-  if (f) { if (f & W_DOWN) F.co = 0; A.track = t * .01f, A.leading = h * .01f, u_restyle(); }
+  if((n=u_slide(u_row(r),"Spacing",&t,-20,100,"%.0f%%",1)))f|=n,how|=FS_SPACE,A.track=t*.01f;
+  if((n=u_slide(u_row(r),"Line height",&h,50,300,"%.0f%%",1)))f|=n,how|=FS_LEAD,A.leading=h*.01f;
+  if(u_check(u_row(r),"Outline text",A.outline)) {
+    f=W_DOWN,how|=FS_FILL|FS_EDGE,A.outline^=1;
+    if(A.outline && !A.fill.kind)A.fill.kind=P_SOLID;
+    if(!A.outline && ui.sp)ui.sp=ui.tgt=0;
+  }
+  if(A.outline && (n=u_slide(u_row(r),"Outline",&A.edge,.1f,128,"%.1f px",2)))f|=n,how|=FS_EDGE;
+  if(f) {if(f&W_DOWN)F.co=0;u_restyle(how);}
   if (A.font >= 7 && !font_index(A.font)) u_text(u_row(r), "Missing font. Use + to import", 0, 0x9b4920);
   else u_typepreview(u_cut(r, 't', ui.big ? 54 : 43), A.font, 0);
 }
@@ -2232,7 +2283,7 @@ static void u_settings(R *r) {
         if (u_tip(u_btn(z, I_CLOSE, 0, FLAT | (b->grain ? 0 : OFF)), "Remove texture") & W_CLICK) b->grain = 0;
       }
     }
-    ui.id = id + 4; if (f && (o == AO(width) || o == AO(tsize))) u_restyle();
+    ui.id = id + 4; if (f && (o == AO(width) || o == AO(tsize))) u_restyle(o==AO(tsize)?FS_SIZE:FS_WIDTH);
   }
   if (tool == T_GXF && VEC) u_gradient(r);
   if (tool == T_SUBSEL && VEC) u_nodes(r);
@@ -2381,7 +2432,7 @@ static void u_rate(R r) {
   float t = D.fps; int f = u_slide(r, "Frame rate", &t, 1, 120, "%.0f fps", 1);
   if (f) { if (f & W_DOWN) undo_push(); D.fps = t, ui.wake = 1; }
 }
-static void u_clearfx(Shape *s) { s->alpha=1,s->blur=s->glow=s->shadow=0,s->fxcol=HX(0); }
+static void u_clearfx(Shape *s) { s->alpha=1,s->tint=0,s->blur=s->glow=s->shadow=0,s->fxcol=HX(0); }
 static void u_resetstyle(void) {
   lib_unstyle(),A.style_alpha=1,A.style_glow=A.style_shadow=A.style_blur=0,A.style_fxcol=HX(0);
   if (F.live && f_live() && !F.down) {
@@ -3480,7 +3531,8 @@ static void u_linedlg(R r) {
   }
   if (ui.mode==M_ACT && (memcmp(&a,&A.stroke,sizeof a) || width!=A.width || enabled!=!!A.line.kind)) {
     if (ui.ev!=E_MOVE) F.co=0;
-    A.stroke=a,A.width=width,A.line.kind=enabled?ui.dv[1]:P_NONE,u_restyle();
+    int how=(width!=A.width?FS_WIDTH:0)|(memcmp(&a,&A.stroke,sizeof a)?FS_STROKE:0)|(enabled!=!!A.line.kind?FS_INK:0);
+    A.stroke=a,A.width=width,A.line.kind=enabled?ui.dv[1]:P_NONE,u_restyle(how);
   }
   u_scrolled(8,r,s,old);
 }
@@ -4480,7 +4532,7 @@ static void u_touchquick(R r) {
     if (u_btn(u_col(r,1,3,3), -1, sub ? "Split" : "Copy", ui.vmod & MOD_ALT ? ON : 0) & W_CLICK) ui.vmod ^= MOD_ALT;
     if (u_btn(u_col(r,2,3,3), -1, sub ? "Move" : "Nodes", 0) & W_CLICK) u_tool(sub ? T_ARROW : T_SUBSEL);
   }
-  else if (t >= T_PEN && t <= T_INK) { if (u_slide(r, 0, u_size(), t == T_TEXT ? 2 : 0, t == T_TEXT ? 640 : 256, t == T_TEXT ? "Text size %.1f" : "Width %.1f", 3)) u_restyle(); }
+  else if (t >= T_PEN && t <= T_INK) { if (u_slide(r, 0, u_size(), t == T_TEXT ? 2 : 0, t == T_TEXT ? 640 : 256, t == T_TEXT ? "Text size %.1f" : "Width %.1f", 3)) u_restyle(t==T_TEXT?FS_SIZE:FS_WIDTH); }
   else if (t >= T_HAND) { u_cbtn(u_cut(&r, 'l', 44), UC_ZOUT, FLAT), u_cbtn(u_cut(&r, 'r', 44), UC_ZIN, FLAT), u_text(r, u_f("%.0f%%", ui.z * 100), 1, TXT); }
   else if (D.sel) { u_cbtn(u_cut(&r, 'r', 42), UC_NONE, FLAT), u_text(r, "Clear selection", 2, DIM); }
   else u_textx(r, u_hint(t), 0, HX(DIM), 12 * ui.k);
@@ -4942,7 +4994,7 @@ static void u_layout(void) {
 API(app_resize) void app_resize(int w, int h, float scale) { u_focus=ui.edit,u_dropwindow(); ui.pop = 0, ui.w = w = MAX(w, 1), ui.h = h = MAX(h, 1), ui.ds = CL(scale, 1, 4), ui.s = (Surf){realloc(ui.s.p, (size_t)w * h * 4), w, h, {0, 0, w, h}}, u_layout(); }
 API(app_init) void app_init(int w, int h, float scale) {
   ui.z = ui.fit = 1, ui.saved = ui.drag = ui.gi = -1, ui.ratio = ui.dopt = ui.aspect = 1, ui.o.ver = U_PREF;
-  A = (App){.force={1,0,.5f},.phi=1, .style_alpha = 1, .style_fxcol = 0xff000000, .tool = T_PENCIL, .col = {0xff000000, ~0u}, .fill = {P_SOLID, {~0u, 0xffe8b04a}, ID}, .line = {P_SOLID, {0xff000000, 0xffe8b04a}, ID}, .width = 4, .sides = 5, .inner = .45f, .tsize = 48, .tol = 32, .contig = 1, .loop = 1, .quality = 90, .press = 1};
+  A = (App){.edge=2,.force={1,0,.5f},.phi=1, .style_alpha = 1, .style_fxcol = 0xff000000, .tool = T_PENCIL, .col = {0xff000000, ~0u}, .fill = {P_SOLID, {~0u, 0xffe8b04a}, ID}, .line = {P_SOLID, {0xff000000, 0xffe8b04a}, ID}, .width = 4, .sides = 5, .inner = .45f, .tsize = 48, .tol = 32, .contig = 1, .loop = 1, .quality = 90, .press = 1};
   u_hue.c = 1, u_hue.h = .586f, u_hue.s = .8f, u_hue.mix[0] = HX(0x2a7fc9), u_hue.mix[1] = HX(0xffd34d), app_resize(w, h, scale), u_reset(), u_layout(), u_defaults(), doc_new(ui.big ? 900 : 1280, ui.big && h > w ? 1200 : 960), lib_init(); FR(i, 2) ui.seen[i] = ui.seen[i + 2] = A.col[i];
 }
 static void u_damage(void) {

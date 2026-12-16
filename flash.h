@@ -45,6 +45,12 @@ static void f_flat(const Shape *s, M m, float r) {
 static int f_frame(const Shape *s, float el) { int n = MAX(1, D.s[s->sym].nf), f = s->sf + (int)el; return s->loop ? (f % n + n) % n : CL(f, 0, n - 1); }
 static Box f_symbox(int sym, int f, int tight);
 static float f_limit(const LineStyle *p) { return p->limit>=1?MIN(p->limit,1000):4; }
+static int f_radius(float size) { return (int)(CL(size,0,300)*.5f+.5f); }
+static int f_padding(const Shape *s,float k) {
+  if(!s->blur && !s->shadow && !s->glow)return 0;
+  float r=MIN(s->shadow*k,300);
+  return 3*f_radius(s->blur*k)+MAX(3*f_radius(s->glow*k),3*f_radius(r)+(int)(r*.7f+.5f))+3;
+}
 static Box f_box(const Shape *s, M m, float el, int tight) {
   Box b = f_nil; float k = f_scale(m), p = 0;
   if (s->kind == S_PATH && tight) { f_flat(s, m, 0); FR(i, f_fl.n) b = f_ext(b, (V){f_fl.p[i].x, f_fl.p[i].y}); }
@@ -55,7 +61,7 @@ static Box f_box(const Shape *s, M m, float el, int tight) {
   }
   else if (s->sym > 0 && s->sym < D.ns) b = f_xbox(f_symbox(s->sym, f_frame(s, el), tight), mul(m, s->m));
   if (tight || b.a.x > b.b.x) return b;
-  p += (MAX(MAX(s->blur, s->glow), s->shadow * 2) * 1.5f) * k + (s->blur + s->glow + s->shadow > 0 ? 3 : 0);
+  p+=f_padding(s,k);
   return (Box){{b.a.x - p, b.a.y - p}, {b.b.x + p, b.b.y + p}};
 }
 static R f_area(const Shape *s, M m, float el) { return f_rect(f_box(s, m, el, 0)); }
@@ -238,42 +244,116 @@ static void f_blit(Surf *d, const Surf *s, int dx, int dy, float alpha) {
   R r = isect(d->clip, (R){dx, dy, dx + s->w, dy + s->h}); int k = (int)(alpha * 255 + .5f);
   for (int y = r.y0; y < r.y1; y++) for (int x = r.x0; x < r.x1; x++) { u32 c = s->p[(y - dy) * s->w + x - dx], *p = d->p + y * d->w + x; if (c) *p = over(*p, k > 254 ? c : scale8(c, k)); }
 }
-static void f_blur(Surf *s, float rad) {
-  int r = (int)(MIN(rad, 300) / 2 + .5f), W = s->w, H = s->h; if (r < 1 || W < 1) return;
-  u32 *a = s->p, *b = malloc((size_t)W * H * 4), k = 65536 / (2 * r + 1);
-  FR(pass, 6) {
-    FR(y, H) {
-      u32 *p = a + (size_t)y * W, t[4] = {0};
-      for (int x = -r; x < W; x++) {
-        if (x + r < W) FR(i, 4) t[i] += CH(p[x + r], i);
-        if (x > r) FR(i, 4) t[i] -= CH(p[x - r - 1], i);
-        if (x >= 0) b[(size_t)x * H + y] = RGBA((t[0] * k + 32768) >> 16, (t[1] * k + 32768) >> 16, (t[2] * k + 32768) >> 16, (t[3] * k + 32768) >> 16);
+static inline I4 f_channels(const u8 *p) {
+  B4 b;memcpy(&b,p,4);
+  return __builtin_convertvector(b,I4);
+}
+static inline void f_boxes(u8 *restrict p,u8 *restrict b,int w,int h,int r,int n,u32 *restrict t) {
+  if(!r)return;
+  int stride=n*w,k=((1<<23)+r)/(2*r+1);
+  FR(pass,3) {
+    FR(y,h) {
+      u8 *a=p+(size_t)y*stride,*d=b+(size_t)y*stride;
+      if(n==4) {
+        I4 v={0};
+        FR(j,MIN(w,r))v+=f_channels(a+4*j);
+        FR(x,w) {
+          if(x+r<w)v+=f_channels(a+4*(x+r));
+          if(x>r)v-=f_channels(a+4*(x-r-1));
+          B4 u=__builtin_convertvector((v*k+(1<<22))>>23,B4);
+          memcpy(d+4*x,&u,4);
+        }
+      } else {
+        int v=0;
+        FR(j,MIN(w,r))v+=a[j];
+        FR(x,w) {
+          if(x+r<w)v+=a[x+r];
+          if(x>r)v-=a[x-r-1];
+          d[x]=(v*k+(1<<22))>>23;
+        }
       }
     }
-    u32 *c = a; a = b, b = c; int w = W; W = H, H = w;
+    memset(t,0,stride*sizeof *t);
+    FR(j,MIN(r,h))FR(i,stride)t[i]+=b[(size_t)j*stride+i];
+    FR(y,h) {
+      u8 *d=p+(size_t)y*stride;
+      if(y+r<h && y>r) {
+        u8 *a=b+(size_t)(y+r)*stride,*e=b+(size_t)(y-1-r)*stride;
+        FR(i,stride) {
+          t[i]+=a[i]-e[i];
+          d[i]=(t[i]*k+(1<<22))>>23;
+        }
+      } else {
+        if(y+r<h)FR(i,stride)t[i]+=b[(size_t)(y+r)*stride+i];
+        if(y>r)FR(i,stride)t[i]-=b[(size_t)(y-r-1)*stride+i];
+        FR(i,stride)d[i]=(t[i]*k+(1<<22))>>23;
+      }
+    }
   }
-  free(b);
 }
-static void f_fx(const Shape *s, M m, float alpha, float el, Surf *d) {
-  float k = f_scale(m); int pad = (int)MIN(MAX(MAX(s->blur, s->glow), s->shadow * 2) * 1.5f * k, 460) + 3; Shape t = *s;
-  R a = isect(f_area(s, m, el), (R){d->clip.x0 - pad, d->clip.y0 - pad, d->clip.x1 + pad, d->clip.y1 + pad}); if (empty(a)) return;
-  Surf o = f_surf(a.x1 - a.x0, a.y1 - a.y0), g; size_t n = (size_t)o.w * o.h;
-  t.blur = t.glow = t.shadow = 0, t.tint = 0, t.alpha = 1, m.e -= a.x0, m.f -= a.y0; shapes_draw(&t, 1, m, 1, el, &o);
-  if (s->tint >> 24) for (size_t i = 0; i < n; i++) if (o.p[i]) o.p[i] = mix(o.p[i], scale8(s->tint | 0xff000000, o.p[i] >> 24), s->tint >> 24);
-  f_blur(&o, s->blur * k);
-  FR(j, 2) if ((j ? s->glow : s->shadow) > 0) {
-    float r = MIN((j ? s->glow : s->shadow) * k, 300); u32 c = s->fxcol >> 24 ? s->fxcol : 0xff000000; g = f_surf(o.w, o.h);
-    for (size_t i = 0; i < n; i++) g.p[i] = scale8(0xff000000, o.p[i] >> 24);
-    f_blur(&g, r); for (size_t i = 0; i < n; i++) g.p[i] = scale8(premul(c), MIN(255, (g.p[i] >> 24) * (j ? 2 : 1)));
-    f_blit(d, &g, a.x0 + (j ? 0 : (int)(r * .7f + .5f)), a.y0 + (j ? 0 : (int)(r * .7f + .5f)), alpha * s->alpha), free(g.p);
+static void f_blur(Surf *s,float rad) {
+  int r=f_radius(rad);
+  if(!r || s->w<1 || s->h<1)return;
+  size_t n=(size_t)s->w*s->h*4;
+  u8 *b=malloc(n+16*s->w);
+  if(b)f_boxes((u8*)s->p,b,s->w,s->h,r,4,(u32*)(b+n)),free(b);
+}
+static void f_shade(Surf *o,const Shape *s,float k) {
+  int w=o->w,h=o->h;
+  size_t n=(size_t)w*h;
+  int both=s->shadow>0 && s->glow>0;
+  u32 *t=malloc(n*(2+both)+4*w);
+  if(!t)return;
+  u8 *p=(u8*)(t+w),*tmp=p+n*(1+both);
+  u32 c=premul(s->fxcol>>24?s->fxcol:0xff000000);
+  for(size_t i=0;i<n;i++)p[i]=o->p[i]>>24;
+  if(both)memcpy(p+n,p,n);
+  FR(j,2) {
+    float radius=MIN(300,(j?s->shadow:s->glow)*k);
+    if(radius<=0)continue;
+    u8 *q=p+(j&&both?n:0);
+    f_boxes(q,tmp,w,h,f_radius(radius),1,t);
+    int offset=j?(int)(radius*.7f+.5f):0;
+    u32 lut[256];
+    FR(i,256)lut[i]=scale8(c,j?i:MIN(i*2,255));
+    for(int y=offset;y<h;y++) {
+      u32 *a=o->p+(size_t)y*w;
+      u8 *b=q+(size_t)(y-offset)*w;
+      for(int x=offset;x<w;x++)a[x]=over(lut[b[x-offset]],a[x]);
+    }
   }
-  f_blit(d, &o, a.x0, a.y0, alpha * s->alpha), free(o.p);
+  free(t);
+}
+static void f_fx(const Shape *s,M m,float alpha,float el,Surf *d) {
+  float k=f_scale(m);
+  int pad=f_padding(s,k);
+  R a=isect(f_area(s,m,el),(R){d->clip.x0-pad,d->clip.y0-pad,d->clip.x1+pad,d->clip.y1+pad});
+  if(empty(a))return;
+  int w=a.x1-a.x0,h=a.y1-a.y0;
+  size_t n=(size_t)w*h;
+  R q=isect(d->clip,a);
+  if(n>6u<<20 && MAX(q.x1-q.x0,q.y1-q.y0)>512) {
+    Surf a=*d,b=*d;
+    if(q.x1-q.x0>q.y1-q.y0)a.clip.x1=b.clip.x0=(q.x0+q.x1)/2;
+    else a.clip.y1=b.clip.y0=(q.y0+q.y1)/2;
+    f_fx(s,m,alpha,el,&a),f_fx(s,m,alpha,el,&b);
+    return;
+  }
+  Surf o=f_surf(w,h);
+  if(!o.p)return;
+  Shape t=*s;
+  t.blur=t.glow=t.shadow=0,t.tint=0,t.alpha=1,m.e-=a.x0,m.f-=a.y0;
+  shapes_draw(&t,1,m,1,el,&o);
+  if(s->tint>>24)for(size_t i=0;i<n;i++)if(o.p[i])o.p[i]=mix(o.p[i],scale8(s->tint|0xff000000,o.p[i]>>24),s->tint>>24);
+  f_blur(&o,s->blur*k);
+  if(s->shadow>0 || s->glow>0)f_shade(&o,s,k);
+  f_blit(d,&o,a.x0,a.y0,alpha*s->alpha),free(o.p);
 }
 static void shapes_draw(Shape *s, int n, M m, float alpha, float el, Surf *d) {
   for (; n-- > 0; s++) {
     R c = isect(f_area(s, m, el), isect(d->clip, (R){0, 0, d->w, d->h})); float al = alpha * s->alpha; M e = mul(m, s->m); float r = s->width * f_scale(e) * .5f;
     if (empty(c) || al <= 0) continue;
-    if (s->tint >> 24 || s->blur > 0 || s->glow > 0 || s->shadow > 0) { f_fx(s, m, alpha, el, d); continue; }
+    if (s->tint >> 24 || s->blur > 0 || s->glow > 0 || s->shadow > 0 || (al<1 && s->line.kind && s->fill.kind)) { f_fx(s, m, alpha, el, d); continue; }
     if (s->kind == S_SYM) {
       Surf q=*d; q.clip=isect(d->clip,(R){c.x0&-TS,c.y0&-TS,c.x1,c.y1});
       render_sym(s->sym,(float)f_frame(s,el),e,al,&q); continue;
@@ -305,6 +385,40 @@ static int shape_outline(const Shape *s, float tol, V **pts, int **cnt) {
   return n;
 }
 
+static Shape f_typepath(const Shape *s,int edge) {
+  Shape p=*s;
+  p.kind=S_PATH,p.text=0,p.closed=p.nonzero=!!s->nn;
+  if(s->nn) {
+    p.n=r_dup(s->n,sizeof(Node)*s->nn);
+    FR(i,p.nn) {
+      Node *a=p.n+i;
+      a->x*=s->size,a->y*=s->size,a->ix*=s->size,a->iy*=s->size,a->ox*=s->size,a->oy*=s->size;
+    }
+  } else {
+    f_fl.n=0,f_text(s,ID,T_MAX,0);
+    p.nn=f_fl.n,p.n=malloc(p.nn*sizeof(Node));
+    FR(i,p.nn)p.n[i]=(Node){.x=f_fl.p[i].x,.y=f_fl.p[i].y,.w=1,.brk=!!f_fl.p[i].brk};
+    p.width=s->size*t_width(s)+(edge?s->width:0);
+  }
+  if(edge)p.fill=(Paint){0};
+  else if(s->nn)p.line=(Paint){0};
+  else p.line=p.fill,p.fill=(Paint){0},p.stroke=(LineStyle){0};
+  return p;
+}
+static void f_typeedge(Cel *c,Shape *s,float width) {
+  if(!c->ns || s->kind!=S_TEXT || !(width>0 && width<1e5f) || s->line.kind)return;
+  Shape *e=c->s+c->ns-1;
+  if(e->kind!=S_PATH || e->fill.kind || !e->line.kind || memcmp(&s->m,&e->m,sizeof(M)))return;
+  Shape p=f_typepath(s,1);
+  int ok=p.nn==e->nn;
+  for(int i=0;i<p.nn && ok;i++) {
+    Node a=p.n[i],b=e->n[i];
+    ok=(!i || !!a.brk==!!b.brk) && fabsf(a.x-b.x)+fabsf(a.y-b.y)<.01f &&
+       fabsf(a.ix-b.ix)+fabsf(a.iy-b.iy)+fabsf(a.ox-b.ox)+fabsf(a.oy-b.oy)<.01f;
+  }
+  free(p.n);
+  if(ok)s->width=width,s->stroke=e->stroke,s->line=e->line,shape_free(e),c->ns--;
+}
 static void f_put(Cel *c, int at, Shape s) { GROW(c->s, c->ns); memmove(c->s + at + 1, c->s + at, sizeof(Shape) * (c->ns++ - at)); c->s[at] = s; }
 static void f_del(Cel *c, int i) { shape_free(c->s+i), memmove(c->s + i, c->s + i + 1, sizeof(Shape) * (--c->ns - i)); }
 static void f_node(Shape *s, Node n) { GROW(s->n, s->nn); s->n[s->nn++] = n; }
@@ -686,6 +800,7 @@ static void f_fitpaint(Shape *s, Paint *p) {
 static Paint f_solid(u32 c) { return (Paint){P_SOLID, {c, c}, ID}; }
 static Paint f_ink(void) { return A.line.kind ? A.line : f_solid(A.col[0]); }
 static Shape f_shape(int kind) { Shape s = {.kind = (u8)kind, .fill = A.fill, .line = A.line, .width = A.width, .stroke=A.stroke, .size = A.tsize, .font = A.font, .align = A.align, .track = A.track, .leading = A.leading, .m = ID, .alpha = 1, .fxcol = 0xff000000, .loop = 1};
+  if(kind==S_TEXT) s.fill=f_ink(),s.line=A.outline?A.fill:(Paint){0},s.width=A.edge,s.stroke=(LineStyle){0};
   if (kind!=S_SYM) s.alpha=A.style_alpha,s.blur=A.style_blur,s.shadow=A.style_shadow,s.glow=A.style_glow,s.fxcol=A.style_fxcol;
   return s;
 }
@@ -711,7 +826,7 @@ static V f_hat(Box b, M m, int h, float pad) {
   return f_add(f_add(p, x, (u.x * 2 - 1) * pad), y, (u.y * 2 - 1) * pad * (h == 8 ? 4 : 1));
 }
 static const float f_ghand[2][4][2] = {{{.5f, 0}, {1, 0}, {1, .5f}, {.5f, .5f}}, {{0, 0}, {1, 0}, {.7071f, .7071f}, {0, 1}}};
-static Paint *f_gpaint(Shape *s) { return s->fill.kind > P_SOLID ? &s->fill : s->line.kind > P_SOLID ? &s->line : 0; }
+static Paint *f_gpaint(Shape *s);
 static M f_gm(const Shape *s, const Paint *p) { return s->kind == S_PATH ? p->g : mul(s->m, p->g); }
 
 static void f_prim(Shape *s, V a, V b) {
@@ -870,7 +985,7 @@ static void vec_down(float x, float y, float p) {
       f_desel(),F.i=hit,s=c->s+hit,F.written=0;
     } else {
       Shape n=f_shape(S_TEXT);
-      n.m.e=v.x,n.m.f=v.y,n.fill=f_ink(),n.line.kind=P_NONE;
+      n.m.e=v.x,n.m.f=v.y;
       if(!(s=f_add_shape(n,1)))return;
       F.written=1;
     }
@@ -1078,7 +1193,7 @@ static int f_replace(int a,int b,const char *insert,int len) {
   s=k->c->s+F.i;
   R r=f_area(s,ID,0);
   free(s->text),s->text=u,F.caret=F.anchor=a+len,t_bake(s);
-  if (s->fill.kind>=P_LINEAR)f_fitpaint(s,&s->fill);
+  f_fitpaint(s,&s->fill),f_fitpaint(s,&s->line);
   f_show(k,join(r,f_area(s,ID,0))),ui_dirty();
   return 1;
 }
@@ -1204,15 +1319,37 @@ static Shape *vec_sel(void) {
   return 0;
 }
 static Key *f_selkey(void) { Cel *c = f_cel(); if (!c || f_ras_layer() || empty(f_selarea(c))) return 0; f_finish(); return f_edit(); }
-static void vec_style(void) {
-  Key *k = vec_sel() && !f_locked() ? f_again(2) : 0; if (!k) return;
-  R a = f_selarea(k->c);
-  FR(i, k->c->ns) if (k->c->s[i].sel && k->c->s[i].kind != S_SYM) {
-    Shape *s = k->c->s + i; M g[2] = {s->fill.g, s->line.g}; int kind[2] = {s->fill.kind, s->line.kind}; s->fill = s->kind == S_TEXT ? f_ink() : A.fill, s->line = s->kind == S_TEXT ? (Paint){0} : A.line, s->width = A.width, s->stroke=A.stroke, s->size = A.tsize;
-    if (s->kind == S_TEXT) s->font = A.font, s->align = A.align, s->track = A.track, s->leading = A.leading, t_bake(s);
-    FR(j, 2) { Paint *p = j ? &s->line : &s->fill; if (p->kind == kind[j]) p->g = g[j]; else f_fitpaint(s, p); }
+static void f_setpaint(Shape *s,Paint *to,Paint p) {
+  int kind=to->kind;
+  M g=to->g;
+  *to=p;
+  if(kind==p.kind)to->g=g;
+  else f_fitpaint(s,to);
+}
+static void f_style(Shape *s,int how) {
+  if(s->kind==S_TEXT) {
+    if(how&FS_INK)f_setpaint(s,&s->fill,f_ink());
+    if(how&FS_FILL)f_setpaint(s,&s->line,A.outline?A.fill:(Paint){0});
+    if(how&FS_EDGE)s->width=A.edge;
+    if(how&FS_SIZE)s->size=A.tsize;
+    if(how&FS_FONT)s->font=A.font;
+    if(how&FS_SPACE)s->track=A.track;
+    if(how&FS_LEAD)s->leading=A.leading;
+    if(how&FS_ALIGN)s->align=A.align;
+    if(how&(FS_FONT|FS_SPACE|FS_ALIGN|FS_LEAD))t_bake(s);
+    if(how&(FS_FONT|FS_SPACE|FS_ALIGN|FS_LEAD|FS_SIZE))f_fitpaint(s,&s->fill),f_fitpaint(s,&s->line);
+  } else if(s->kind==S_PATH) {
+    if(how&FS_INK)f_setpaint(s,&s->line,A.line);
+    if(how&FS_FILL)f_setpaint(s,&s->fill,A.fill);
+    if(how&FS_WIDTH)s->width=A.width;
+    if(how&FS_STROKE)s->stroke=A.stroke;
   }
-  f_touch(k->c, join(a, f_selarea(k->c)));
+}
+static void vec_style(int how) {
+  Key *k=vec_sel() && !f_locked()?f_again(2):0;if(!k)return;
+  R a=f_selarea(k->c);
+  FR(i,k->c->ns)if(k->c->s[i].sel)f_style(k->c->s+i,how);
+  f_touch(k->c,join(a,f_selarea(k->c)));
 }
 static int f_haspens(int varied) {
   Cel *c=f_cel();
@@ -1433,9 +1570,15 @@ static void vec_break(void) {
   Cel *c = k->c; R a = f_selarea(c);
   for (int i = c->ns - 1; i >= 0; i--) if (c->s[i].sel && c->s[i].kind != S_PATH) {
     Shape s = c->s[i]; int at = i; if (s.kind == S_SYM && D.s[s.sym].nl == 1 && D.s[s.sym].l->kind == L_RASTER) { toast("A bitmap cannot be broken apart"); continue; }
-    if (s.kind == S_TEXT && s.nn) {
-      Shape g = t_path(&s); g.m = mul(s.m,g.m), g.fill.g = mul(inv(t_path(&s).m),s.fill.g), g.line.kind = P_NONE;
-      free(s.text),c->s[i]=g;continue;
+    if(s.kind==S_TEXT && (s.nn || s.line.kind)) {
+      Shape g=f_typepath(&s,0);
+      if(!g.nn){free(g.n);continue;}
+      if(s.line.kind) {
+        Shape edge=f_typepath(&s,1);
+        c->s[i]=edge,f_put(c,i+1,g);
+      } else c->s[i]=g;
+      shape_free(&s);
+      continue;
     }
     c->s[i].text=0,f_del(c,i);
     if (s.kind==S_TEXT) {
