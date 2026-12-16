@@ -61,6 +61,37 @@ static void pixels(void) {
   undo(),*b=old,A.pixelperfect=0;
   puts("Pixel endpoints, wrapping and undo passed");
 }
+static void marquee(void) {
+  doc_new(160,120),u_tool(T_RECTSEL),u_zoom(0),app_frame(64);
+  FR(i,SEL_N) {
+    A.marquee=i;
+    ras_down(26,29,1),ras_move(122,87,1),ras_up();
+    R b=i==SEL_ROW?(R){0,87,160,88}:i==SEL_COLUMN?(R){122,0,123,120}:(R){26,29,122,87};
+    assert(D.sel);
+    r_outline();
+    assert(!memcmp(&b,&r_olb,sizeof b) && r_nol>0 && D.sel[87*160+122]==(i>=SEL_ROW?255:0));
+    undo();
+    assert(!D.sel);
+  }
+  A.marquee=SEL_OVAL,A.ratio=A.centred=1,A.feather=5;
+  ras_down(82,62,1),ras_move(104,98,1),app_frame(80);
+  assert(r_op.draft);
+  R b=isect(RR(((R){46,26,118,98}),r_pad(3)),CANVAS);
+  int w=b.x1-b.x0;
+  u8 *p=r_dup(r_op.draft,w*(b.y1-b.y0));
+  ras_up();
+  for(int y=b.y0;y<b.y1;y++)assert(!memcmp(D.sel+y*D.w+b.x0,p+w*(y-b.y0),w));
+  free(p),undo();
+  A.feather=A.ratio=A.centred=A.marquee=0;
+  u_selshape(T_LASSO,1);
+  V v[]={{16,12},{151,48},{64,111},{35,40}};
+  FR(i,4)ras_down(v[i].x,v[i].y,1),ras_up();
+  assert(r_polygon() && r_npt==4);
+  app_key(K_BACK,0,1),app_key(K_ENTER,0,1);
+  assert(!r_op.k && D.sel && D.sel[50*160+60] && !D.sel[89*160+46]);
+  undo(),u_selshape(T_LASSO,0);
+  puts("Marquee shapes, preview and polygon lasso passed");
+}
 static void stamps(void) {
   doc_new(96,96),u_tool(T_STAMP);
   FR(i,LEN(sg_names))FR(j,12) {
@@ -252,6 +283,6 @@ static void exchange(void) {
 int main(void) {
   app_boot(1280,800,1,0);
   FR(i,3)app_frame(16*i);
-  input(),pixels(),adjustments(),filtering(),stamps(),paths(),artwork(),exchange();
+  input(),pixels(),marquee(),adjustments(),filtering(),stamps(),paths(),artwork(),exchange();
   return 0;
 }

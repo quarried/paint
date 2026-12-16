@@ -86,6 +86,7 @@ typedef struct {
 } Brush;
 typedef struct { int w, h; u8 *a; u32 *c; } Tip;
 typedef struct { float press,plo,phi; } Pressure;
+enum { SEL_RECT,SEL_OVAL,SEL_ROUND,SEL_ROW,SEL_COLUMN,SEL_N };
 typedef struct {
   int tool; u32 col[2]; Brush b[T_ERASER + 3]; int stab;
   Paint fill, line; float width; int sides; float inner, radius; float tsize, track, leading; u32 font; u8 align;
@@ -101,6 +102,8 @@ typedef struct {
   float press, plo, phi;
   LineStyle stroke;
   float edge; int outline;
+  int marquee,ratio,centred,polygon,hardedge;
+  float corner;
 } App;
 enum { DEV_PEN=1,DEV_TOUCH=2,DEV_PRESSURE=4,DEV_TILT=8,DEV_TWIST=16,DEV_FORCE=32,DEV_ERASER=64 };
 enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_PRECISE = 8 };
@@ -241,6 +244,8 @@ static void cel_blit(Cel *, const Img *, int x, int y);
 static int img_place(const char *name, Img *);
 
 static void ov_line(V a, V b, int style);
+static void ov_ants(const V *v,int n,int step,int snap);
+static void ov_selection(int level);
 static void ov_mark(M,V,V);
 static void ov_handle(V p, int kind);
 static V ov_px(void);
