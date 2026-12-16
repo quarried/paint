@@ -87,8 +87,23 @@ static void pd_pen(Buf *b,LineStyle pen) {
     put8(b,']'),pd_num(b,pen.offset),put(b,"d\n",2);
   }
 }
+static void ai_path(PDW *,const Shape *,M);
+static void ai_photo(Buf *,Img,int,int,M);
 static void pd_shape(PDW *o,const Shape *s,M m,M base,float alpha,int mode) {
   Buf *b=&o->cmd; int text=s->kind==S_TEXT,ink=text && !s->nn;
+  if(text && o->eps==2) {
+    for(int i=s->line.kind && s->width>0;i>=0;i--) {
+      Shape q=f_typepath(s,i);
+      if(q.line.kind) {
+        Shape t;
+        if(!f_expand(&q,&t)){free(q.n),b->cap=-1;return;}
+        free(q.n),q=t;
+        if(q.nn<8192)pb_even(&q);
+      }
+      pd_shape(o,&q,m,base,alpha,mode),free(q.n);
+    }
+    return;
+  }
   if(text && s->line.kind && s->width>0) {
     Shape q=f_typepath(s,1);
     pd_shape(o,&q,m,base,alpha,mode),free(q.n);
@@ -113,6 +128,11 @@ static void pd_shape(PDW *o,const Shape *s,M m,M base,float alpha,int mode) {
   }
   m=mul(m,s->m),alpha*=s->alpha;
   if (!vg_valid(m) || alpha<=0 || !(fill->kind||line->kind)) return;
+  if(o->eps==2) {
+    if(alpha!=1 || (fill->kind && fill->c[0]>>24!=255) || (line->kind && line->c[0]>>24!=255) || mode)o->flat=1;
+    else ai_path(o,s,m);
+    return;
+  }
   put(b,"q ",2),pd_mat(b,m),put(b,"cm\n",3);
   pd_alpha(o,alpha*(fill->kind?(fill->c[0]>>24)/255.f:1),alpha*(line->kind?(line->c[0]>>24)/255.f:1),mode);
   pd_ink(o,fill,mul(base,m),0),pd_ink(o,line,mul(base,m),1);
@@ -148,7 +168,7 @@ static void pd_image(PDW *o,Img m,int x,int y,M k,float alpha,int mode) {
     if (!m.p) o->b->cap=-1;
     else if (m.w==1 && m.h==1 && !(*m.p>>24)) free(m.p);
     else if (alpha!=1 || mode || !i2_opaque(&m)) o->flat=1,free(m.p);
-    else eps_photo(&o->cmd,m,x,y,k);
+    else (o->eps==2?ai_photo:eps_photo)(&o->cmd,m,x,y,k);
     return;
   }
   Buf *b=o->b; int n=m.w*m.h;
@@ -176,7 +196,8 @@ static void pd_layers(PDW *o,int lo,int hi,int f,M k,M base,int level) {
   for (int i=lo,j; i<hi && o->b->cap>=0; i=j+1) {
     j=r_next(CS.l,i,hi,d); Layer *l=CS.l+j; if (!l->vis || !l->op) continue;
     float alpha=l->op/255.f,a=1; M m=ID; Cel *c=0;
-    putfmt(&o->cmd,"/PaintLayer << /Name "),pd_hexout(&o->cmd,l->name,0),putfmt(&o->cmd," >> BDC\n");
+    if(o->eps!=2)putfmt(&o->cmd,"/PaintLayer << /Name "),pd_hexout(&o->cmd,l->name,0),putfmt(&o->cmd," >> BDC\n");
+    else if(l->clip || (l->blend && l->blend!=B_PASS)){o->flat=1;return;}
     int path=l->kind==L_VECTOR && !l->mask && key_eval(l,f,&c,&m,&a);
     if (path) FR(t,c->ns) {
       Shape *s=c->s+t;
@@ -203,7 +224,7 @@ static void pd_layers(PDW *o,int lo,int hi,int f,M k,M base,int level) {
     } else {
       int x,y; Img img=j_img(j,f,&x,&y); pd_image(o,img,x,y,k,alpha,l->blend);
     }
-    put(&o->cmd,"EMC\n",4);
+    if(o->eps!=2)put(&o->cmd,"EMC\n",4);
   }
 }
 static u32 pd_sign(const u8 *p,int n,int at) {
@@ -646,12 +667,14 @@ static Img pd_pixels(PDF *f,PObj *o,PD res,u32 tint,int alpha) {
 fail: free(b.p),free(m.p); return (Img){0};
 }
 typedef struct PDClip { Shape s; Box box; u8 *mask; struct PDClip *parent,*next; } PDClip;
+typedef struct { PD name; Paint p; } AIFill;
+typedef struct { AIFill *g; int n,compound,op,even,lock,hide,text; Paint save; } AIRead;
 typedef struct PDFont PDFont;
 typedef struct {
   M m,tm,tl; Paint p[2]; float a[2],width,size,scale,word,track,rise,lead; int mode,render; PDClip *clip; PDFont *font; LineStyle stroke;
 } PDState;
 typedef struct {
-  PDF *f; int page,layer,depth,tag,force; PDClip *clips; PDFont *fonts; M base; char layername[24]; Shape text;
+  PDF *f; int page,layer,depth,tag,force; PDClip *clips; PDFont *fonts; M base; char layername[24]; Shape text; AIRead *ai;
 } PDraw;
 static u32 pd_rgb(float *a,int n) {
   u8 b[4]; FR(i,n) b[i]=(int)(CL(a[i],0.f,1.f)*255+.5f);
@@ -746,7 +769,8 @@ static Cel *pd_layer(PDraw *d,PDState *g,int kind) {
   }
   if (i==CS.nl) {
     if ((d->f->mem+=(u64)TW*TH*sizeof(Tile *))>MEM_MAX/2 || i>=9999) return 0;
-    Layer *l=j_lay(kind,label,0,g->mode,op,1);
+    Layer *l=j_lay(kind,label,0,g->mode,op,!d->ai || !d->ai->hide);
+    if(d->ai)l->lock=d->ai->lock;
     if (mask) ++*SELH(mask),l->mask=mask;
   }
   Layer *l=CS.l+i; Key *k=l->k+l->nk-1; d->layer=i;
@@ -1039,6 +1063,7 @@ static int pd_mark(PDraw *d,PD label,PD attr) {
   }
   return 0;
 }
+#include "ai.h"
 static int pd_exec(PDraw *d,PDState g,PD res,Rd r,int depth) {
   PDF *f=d->f; PDState *stack=0;
   PD a[48],op; int n=0,ns=0,marks[64],nm=0,clip=0,first=0,ok=0; Shape path={0};
@@ -1050,6 +1075,13 @@ static int pd_exec(PDraw *d,PDState g,PD res,Rd r,int depth) {
     }
     if (++f->ops>2000000 || path.nn>1<<20 || f->mem>MEM_MAX/2) goto done;
     float v[6]={0}; FR(i,MIN(n,6)) v[i]=pd_f(a[i],0);
+    if(d->ai) {
+      if(pd_is(op,"dup") && n>0 && n<LEN(a)){a[n]=a[n-1];n++;continue;}
+      int q=ai_op(d,&g,&path,&op,a,n,v,&r,first);
+      if(q<0)goto done;
+      if(q){n=0;continue;}
+      c=*op.p;
+    }
 #define PD_OP(s) pd_is(op,s)
     if (PD_OP("q")) { if (ns>=256) goto done; R_PUSH(stack,ns,g); }
     else if (PD_OP("Q")) { if (ns) g=stack[--ns]; }
@@ -1277,18 +1309,9 @@ static int eps_convert(Rd r,Buf *b,int *lost) {
       word=t; continue;
     }
 #define PS_IS(x) pd_is(t,x)
-    if (PS_IS("translate") || PS_IS("scale") || PS_IS("rotate") || PS_IS("concat") || (PS_IS("cm") && !n)) {
-      M k=ID;
-      if (PS_IS("translate") && n==2) k.e=v[0],k.f=v[1];
-      if (PS_IS("scale") && n==2) k.a=v[0],k.d=v[1];
-      if (PS_IS("rotate") && n==1) {
-        float angle=v[0]*.01745329252f;
-        k.a=k.d=cosf(angle),k.b=sinf(angle),k.c=-k.b;
-      }
-      if ((PS_IS("concat") || PS_IS("cm")) && pd_first(word)=='[') {
-        Rd nums=pd_arr(word); float u[6]; FR(i,6) u[i]=pd_f(pd_tok(&nums,0),0); memcpy(&k,u,sizeof k);
-      }
-      pd_mat(b,k),put(b,"cm\n",3);
+    M matrix;
+    if (ps_matrix(t,word,v,n,&matrix)) {
+      pd_mat(b,matrix),put(b,"cm\n",3);
     } else if ((PS_IS("setdash") || PS_IS("d")) && n==1 && pd_first(word)=='[') {
       put(b,word.p,word.n),put8(b,' '),eps_numbers(b,v,1,"d"),word=(PD){0};
     } else if ((PS_IS("SC") || PS_IS("sc")) && pd_first(word)=='[') {
@@ -1338,11 +1361,12 @@ static int eps_load(const char *name,const u8 *p,int n) {
     p+=off,n=size;
   }
   if (n<20 || memcmp(p,"%!PS",4)) return 0;
-  int start=0,own=0,box=0,np=0,stop=n; float v[4]={0,0,612,792}; int *pages=0;
+  int start=0,own=0,ai=0,box=0,np=0,stop=n; float v[4]={0,0,612,792}; int *pages=0;
   pd_budget=1<<25;
   for (int i=0;i<n;) {
     int a=i; while (i<n && p[i]!=10 && p[i]!=13) i++;
     PD line={p+a,i-a}; if (i<n) i++;
+    if(eps_prefix(line,"%AI5_FileFormat") || eps_prefix(line,"%%Creator: Adobe Illustrator") || eps_prefix(line,"%AI5_BeginLayer"))ai=1;
     if (!eps_prefix(line,"%%")) continue;
     if (eps_prefix(line,"%%Creator: PaintTM")) own=1;
     else if (eps_prefix(line,"%%HiResBoundingBox:") || (!box && eps_prefix(line,"%%BoundingBox:"))) {
@@ -1359,25 +1383,31 @@ static int eps_load(const char *name,const u8 *p,int n) {
   if (!np) R_PUSH(pages,np,start);
   int w=ceilf((v[2]-v[0])*4/3-1e-4f),h=ceilf((v[3]-v[1])*4/3-1e-4f);
   if (!z_dim(w,h) || (u64)w*h*np>1ull<<33) return free(pages),0;
-  PDF f={0}; PDraw draw={.f=&f}; int ok=1;
+  AIRead art={0};
+  if(ai)ai_paints(&art,(Rd){p,pages[0]});
+  PDF f={0}; PDraw draw={.f=&f,.ai=ai?&art:0}; int ok=1;
   doc_begin(w,h),D.fps=1,CS.nf=as_image()?1:np;
   FR(i,CS.nf) {
     int hi=i+1<np?pages[i+1]:stop; if (hi<pages[i]) { ok=0; break; }
     draw.page=i; Buf code={0}; Rd r={p+pages[i],hi-pages[i]};
-    if (!own) ok=eps_convert(r,&code,&f.lost),r=(Rd){code.p,code.n};
+    if (!own && !ai) ok=eps_convert(r,&code,&f.lost),r=(Rd){code.p,code.n};
     if (ok) ok=pd_execute(&draw,(PPage){.m={4.f/3,0,0,-4.f/3,-v[0]*4/3,v[3]*4/3}},r);
     free(code.p);
     if (!ok) break;
   }
-  free(pages);
+  free(pages),free(art.g);
   if (ok && own && !CS.nl) lay_new(L_VECTOR,"Page");
   ok=j_end(ok,~0u);
-  if (ok && !own && !as_image()) toast(f.lost?"Some PostScript paints were unavailable":"Imported static PostScript artwork"),j_lost=1;
+  if(ok && ai && !as_image() && (f.lost || !own))toast(f.lost?"Some Illustrator objects were approximated":"Imported legacy Illustrator artwork"),j_lost=1;
+  else if (ok && !own && !as_image()) toast(f.lost?"Some PostScript paints were unavailable":"Imported static PostScript artwork"),j_lost=1;
   return ok;
+}
+static int ai_load(const char *name,const u8 *p,int n) {
+  return n>4 && !memcmp(p,"%!PS",4)?eps_load(name,p,n):pd_load(name,p,n);
 }
 static const Fmt pdf_fmts[]={
   {"pdf","PDF drawing",FM_VECTOR|FM_OPEN|FM_SAVE,pd_load,pd_save},
   {"pdf","PDF pages",FM_ANIM|FM_SAVE,0,pd_pages},
   {"eps epsf","Encapsulated PostScript",FM_VECTOR|FM_OPEN|FM_SAVE,eps_load,eps_save},
   {"ps","PostScript pages",FM_ANIM|FM_OPEN|FM_SAVE,eps_load,eps_pages},
-  {"ai","Illustrator PDF artwork",FM_VECTOR|FM_OPEN,pd_load,0},{0}};
+  {"ai","Illustrator 7 artwork",FM_VECTOR|FM_OPEN|FM_SAVE,ai_load,ai_save},{0}};

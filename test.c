@@ -305,6 +305,52 @@ static void artwork(void) {
   free(a.p),free(q.p),free(b.p);
   puts("SVG symbols, type and effects matched");
 }
+static void illustrator(void) {
+  doc_begin(127,97);
+  D.bg=~0u;
+  Layer *l=j_lay(L_RASTER,"Wash",0,0,180,1);
+  u32 p[75*83];
+  FR(i,75*83)p[i]=RGBA(i%75,i/75,116,i%256);
+  cel_blit(l->k->c,&(Img){p,75,83},49,11);
+  Cel *c=j_lay(L_VECTOR,"Pen (2)",0,0,255,1)->k->c;
+  Shape pen=square(7);
+  pen.line=f_solid(HX(0xf58723)),pen.width=3,pen.stroke=(LineStyle){.n=2,.dash={5,3},.offset=2};
+  pen.n[1].ox=8,pen.n[2].ix=-11;
+  f_put(c,0,pen);
+  FR(i,2) {
+    Shape q=square(62);
+    q.m.f=i*42;
+    q.fill=(Paint){.kind=i?P_RADIAL:P_LINEAR,.c={HX(0x0a8fde),HX(0xfdb342)},.n=1,.at={119},.cx={HX(0xbd50de)},
+      .g=i?(M){19,-5,5,16,82,28}:(M){23,9,-9,23,72,17}};
+    FR(j,4)f_node(&q,(Node){.x=73+(j==1||j==2)*8,.y=17+(j>1)*11,.w=1,.brk=!j});
+    f_put(c,c->ns,q);
+  }
+  vec_cache(c),D.lay=1,doc_end(1);
+  Img before=i2_flat();
+  Buf b={0};
+  assert(ai_save(&b));
+  app_mode(1);
+  assert(app_file("Drawing.ai",b.p,b.n));
+  free(b.p);
+  assert(CS.nl==2 && CS.l[0].kind==L_RASTER && LY.kind==L_VECTOR && !strcmp(LY.name,"Pen (2)"));
+  c=LY.k->c;
+  assert(c->ns==3 && c->s[0].stroke.n==2 && c->s[0].n[1].ox!=0);
+  FR(i,2)assert(c->s[i+1].nn==8 && c->s[i+1].fill.kind==(i?P_RADIAL:P_LINEAR) && c->s[i+1].fill.at[0]==119);
+  Img after=i2_flat();
+  assert(before.w==after.w && before.h==after.h);
+  int e=0;
+  FR(i,D.w*D.h)FR(j,3)e+=abs((int)CH(before.p[i],j)-(int)CH(after.p[i],j));
+  assert(e<D.w*D.h);
+  free(before.p),free(after.p);
+  const char *old="%!PS-Adobe-2.0\n%%Creator: Adobe Illustrator\n%%BoundingBox: 0 0 60 75\n%%EndProlog\n"
+    "8 10 translate 2 dup scale 1 0 0 0 k 2 2 m 3 4 L 5 5 6 8 V b\n%%Trailer\n";
+  app_mode(1);
+  assert(app_file("Legacy.ai",(const u8 *)old,strlen(old)));
+  Shape *s=LY.k->c->s;
+  V v=app(s->m,(V){2,2});
+  assert(fabsf(v.x-16)<.001f && fabsf(v.y-244.f/3)<.001f && s->closed && s->nn==3);
+  puts("Illustrator layers, curves, gradients, images and page transforms passed");
+}
 static void studios(void) {
   doc_begin(519,259);
   int n=D.w*D.h;
@@ -384,6 +430,6 @@ static void exchange(void) {
 int main(void) {
   app_boot(1280,800,1,0);
   FR(i,3)app_frame(16*i);
-  input(),pixels(),marquee(),fills(),refinement(),adjustments(),filtering(),stamps(),paths(),artwork(),studios(),exchange();
+  input(),pixels(),marquee(),fills(),refinement(),adjustments(),filtering(),stamps(),paths(),artwork(),illustrator(),studios(),exchange();
   return 0;
 }
