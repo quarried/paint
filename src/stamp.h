@@ -680,9 +680,12 @@ static void stamp_panel(R *r) {
   else if(u_tip(u_btn(u_row(r),I_VECTOR,"New vector layer",0),"Keep each stamp editable")&W_CLICK)ui.cmd=UC_LVEC+1;
 }
 static void stamp_quick(R r) {
-  r=u_in(r,DP(3));
+  if(ui.big)r=u_in(r,DP(3));
   R a=u_cut(&r,'l',CL((r.x1-r.x0)*.46f/ui.k,48,134));u_cut(&r,'l',5);
-  if(u_btn(a,-1,0,0)&W_CLICK)ui.sheet=SH_BRUSH,ui.o.tab[1]=0;
+  if(u_tip(u_btn(a,-1,0,0),"Stamp settings")&(W_CLICK|W_RIGHT)) {
+    if(ui.big)ui.sheet=SH_BRUSH,ui.o.tab[1]=0;
+    else u_cx.focus=UC_N+T_STAMP,u_cxrun(CX_OPTIONS);
+  }
   a=u_in(a,DP(2));sg_thumb_at(u_cut(&a,'l',34),sg.page,sg.item,12);
   if(a.x1-a.x0>DP(40))u_text(a,sg_names[sg.page][sg.item],1,TXT);
   u_slide(r,0,&sg.size,1,2048,"Size %.0f",3);

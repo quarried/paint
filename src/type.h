@@ -311,7 +311,7 @@ static Buf t_woff(Rd d) {
   return b;
   fail: free(b.p); return (Buf){0};
 }
-typedef struct { int pos,id;float x; } TChar;
+typedef struct { int pos,id;float x,sc,base;u8 flags; } TChar;
 typedef struct { Shape *s;int fail,first; } TPath;
 static void t_pathpoint(TPath *t,V v,V h,int move) {
   Shape *s=t->s;
@@ -437,58 +437,33 @@ static float t_adv(u32 ch) {
   if (!widths[i]) { V o[256]; u8 b[256]; glyph(ch,o,b,LEN(o),widths+i); }
   return widths[i];
 }
-static TChar *t_ch;
-static float t_lead(const Shape *s) { return s->size*(s->leading>0?s->leading:1.25f); }
-static int t_shape(const Shape *s,int start,float *width,float y,Shape *out) {
-  static int cap;
-  const char *t=t_str(s),*p=t+start;
-  int n=0,g=0,id=font_index(s->font);
-  float x=0,sc=t_scale(s);
-  TFont *f=id>=T_FACES?t_fonts+id:0;
-  if(f&&f->host) {
-    int len=strcspn(p,"\n");
-    if(cap<=len) {
-      int k=len+64;
-      if(len>T_MAX||!resize_array(&t_ch,k,sizeof *t_ch))return -1;
-      cap=k;
-    }
-    n=shaper.line(f->host,p,len,s->track,s->align,y,t_ch,out,&x);
-    if(n<0||n>len)return -1;
-    FR(i,n+1)t_ch[i].pos+=start;
-    if(width)*width=MAX(*width,x*s->size);
-    return n;
-  }
-  for (;;) {
-    if (n>=cap) {
-      int k=cap*2+64;TChar *a=realloc(t_ch,k*sizeof *a);
-      if (!a) { if(n)n--; else return -1; break; }
-      t_ch=a,cap=k;
-    }
-    if (!*p || *p=='\n') break;
-    int pos=(int)(p-t),last=g;u32 c=utf_read(&p);
-    g=f?t_find(f,c):(int)c;
-    if(f && !g && c>255 && u_letter(c)!='?')g=t_find(f,u_letter(c));
-    if(n)x+=s->track;
-    if(f)x+=t_kern(f,last,g)/(float)f->em;
-    t_ch[n++]=(TChar){pos,g,x};
-    x+=f?t_short(f->hmtx,MIN(g,f->nh-1)*4)/(float)f->em:s->font==6?.69f:t_adv(c)*sc+(s->font==1?.055f:0);
-  }
-  t_ch[n]=(TChar){(int)(p-t),0,x};
-  FR(i,n+1)t_ch[i].x-=x*s->align*.5f;
-  if(width)*width=MAX(*width,x*s->size);
-  return n;
-}
+static void f_flat(const Shape *, M, float);
+#include "textcurve.h"
+#include "textstyle.h"
 static int t_line(const Shape *s,int j,float *w) { return t_shape(s,j,w,0,0); }
-static void t_letter(const Shape *s,M m,TChar a,float y) {
+static void t_letter(const Shape *s,M m,int i,float y) {
+  TChar a=t_ch[i],next=t_ch[i+1];
   V o[256];u8 b[256];float adv,x=a.x;
-  float sc=t_scale(s),sl=s->font==2?-.24f:s->font==3?-.37f:0;
+  float sx=t_sx(s)*a.sc,sy=t_sy(s)*a.sc;
+  float sc=t_scale(s),sl=(s->font==2?-.24f:s->font==3?-.37f:0)-(a.flags&TF_ITALIC?.23f:0);
   int count=glyph(a.id,o,b,LEN(o),&adv);
-  if(s->font==6)x+=(.69f-adv)*.5f;
-  FR(k,count)if(!f_pt(app(m,(V){(x+o[k].x*sc+sl*o[k].y)*s->size,(y+o[k].y)*s->size}),1,!k||b[k]))break;
+  if(s->font==6)x+=(.69f-adv)*.5f*sx;
+  float pen=(a.flags&TF_BOLD?1.5f:1)*a.sc;
+  float slope=s->type.bend && fabsf(next.x-a.x)>.001f && a.flags==next.flags?(next.base-a.base)/(next.x-a.x):0;
+  FR(k,count) {
+    float dx=(o[k].x*sc+sl*o[k].y)*sx;
+    if(!f_pt(app(m,t_curvept(s,(x+dx)*s->size,(y+a.base+sy*o[k].y+dx*slope)*s->size)),pen,!k||b[k]))break;
+  }
+  FR(k,2)if(a.flags&(TF_UNDER<<k)) {
+    float h=y+a.base+(k?-.31f:.13f)*sy;
+    f_pt(app(m,t_curvept(s,a.x*s->size,h*s->size)),pen*.6f,1);
+    f_pt(app(m,t_curvept(s,next.x*s->size,(h+slope*(next.x-a.x))*s->size)),pen*.6f,0);
+  }
 }
+static float t_caretscale;
 static V t_layout(const Shape *s,M m,int upto,float *wide,Shape *out) {
-  int id=font_index(s->font);
-  TFont *f=id>=T_FACES?t_fonts+id:0;
+  t_caretscale=1;
+  int filled=font_index(s->font)>=T_FACES;
   const char *t=t_str(s);
   float y=0;
   for(int j=0;;) {
@@ -496,29 +471,72 @@ static V t_layout(const Shape *s,M m,int upto,float *wide,Shape *out) {
     if (n<0) return (V){0};
     FR(i,n) {
       TChar a=t_ch[i];
-      if(a.pos>=upto) return (V){a.x*s->size,y*s->size};
+      if(a.pos>=upto) return t_caretscale=a.sc,(V){a.x*s->size,(y+a.base)*s->size};
       if(wide)continue;
-      if(!f)t_letter(s,m,a,y);
-      else if(out&&!f->host)t_outline(out,f,a.id,a.x,y);
+      if(!filled)t_letter(s,m,i,y);
     }
     j=t_ch[n].pos;
-    if(!t[j] || j>=upto) return (V){t_ch[n].x*s->size,y*s->size};
-    y+=s->leading>0?s->leading:1.25f,j++;
+    if(!t[j] || j>=upto) return t_caretscale=t_ch[n].sc,(V){t_ch[n].x*s->size,(y+t_ch[n].base)*s->size};
+    y+=t_step(s),j++;
   }
+}
+static int t_nearest(const Shape *s,int n,float x) {
+  int k=0;
+  for(int i=1;i<=n;i++)if(fabsf(t_ch[i].x*s->size-x)<fabsf(t_ch[k].x*s->size-x))k=i;
+  return k;
+}
+static int t_vertical(const Shape *s,int c,int down) {
+  const char *t=t_str(s);
+  float w=0;
+  V p=t_layout(s,ID,c,&w,0);
+  if(down) {
+    while(t[c] && t[c]!='\n')c++;
+    if(!t[c])return c;
+    c++;
+  } else {
+    while(c && t[c-1]!='\n')c--;
+    if(!c)return 0;
+    c--;
+    while(c && t[c-1]!='\n')c--;
+  }
+  int n=t_line(s,c,0);
+  return n<0?c:t_ch[t_nearest(s,n,p.x)].pos;
 }
 static int t_pick(const Shape *s,V p) {
   const char *t=t_str(s);
-  float lead=MAX(.01f,t_lead(s));
-  int j=0;
-  for(float y=lead*.5f-s->size*.3f;p.y>=y;y+=lead) {
+  float z=s->size,lead=MAX(.01f,t_lead(s)),score=1e30f;
+  float y=-s->type.shift*z-.3f*t_sy(s)*z;
+  float extra=z*(fabsf(s->type.bend)+(*s->runs || s->type.flags&(TF_SUP|TF_SUB)?.6f*t_sy(s):0));
+  int best=0;
+  if(s->curve) {
+    y=0;
+    for(int j=0;;y+=lead) {
+      int n=t_line(s,j,0);
+      if(n<0)break;
+      FR(i,n+1) {
+        TChar a=t_ch[i];
+        float d=f_dist(p,t_curvept(s,a.x*z,y+z*(a.base-.3f*t_sy(s)*a.sc)));
+        if(d<score)score=d,best=a.pos;
+      }
+      j=t_ch[n].pos;
+      if(!t[j])break;
+      j++;
+    }
+    return best;
+  }
+  for(int j=0;;y+=lead) {
     const char *q=strchr(t+j,'\n');
-    if(!q)break;
+    if(!q || y+lead*.5f+extra>=p.y) {
+      int n=t_line(s,j,0);
+      if(n<0)break;
+      TChar a=t_ch[t_nearest(s,n,p.x)];
+      float d=fabsf(y+z*(a.base+s->type.shift+.3f*t_sy(s)*(1-a.sc))-p.y);
+      if(d<score)score=d,best=a.pos;
+    }
+    if(!q || y+lead*.5f-extra>=p.y)break;
     j=(int)(q-t)+1;
   }
-  int n=t_line(s,j,0),k=0;
-  if(n<0)return j;
-  for(int i=1;i<=n;i++) if(fabsf(t_ch[i].x*s->size-p.x)<fabsf(t_ch[k].x*s->size-p.x))k=i;
-  return t_ch[k].pos;
+  return best;
 }
 static void t_mark(const Shape *s,M m,int lo,int hi) {
   const char *t=t_str(s);
@@ -530,8 +548,17 @@ static void t_mark(const Shape *s,M m,int lo,int hi) {
       int a=0,b=n;
       while(a<n && t_ch[a].pos<lo)a++;
       while(b>0 && t_ch[b].pos>hi)b--;
-      float x=t_ch[a].x*z,w=(t_ch[b].x+(hi>t_ch[n].pos?.32f:0))*z;
-      ov_mark(m,(V){MIN(w,x),y-.86f*z},(V){MAX(w,x),y+.25f*z});
+      do {
+        int k=a;
+        while(k<b && t_ch[k].flags==t_ch[a].flags && t_ch[k].sc==t_ch[a].sc) {
+          k++;if(s->type.bend || s->curve)break;
+        }
+        float x=t_ch[a].x*z,w=(t_ch[k].x+(k==n && hi>t_ch[n].pos?.32f:0))*z;
+        float h=t_sy(s)*t_ch[a].sc*z,base=y+t_ch[a].base*z;
+        float cx=(x+w)*.5f;
+        ov_mark(mul(m,t_frame(s,cx)),(V){MIN(w,x)-cx,base-.86f*h},(V){MAX(w,x)-cx,base+.25f*h});
+        a=k;
+      }while(a<b);
     }
     j=t_ch[n].pos;
     if(!t[j])return;
@@ -548,7 +575,6 @@ static Shape t_path(const Shape *s) {
   return p;
 }
 static int t_filled(const Shape *s) { return s->nn || font_index(s->font) >= T_FACES; }
-static void f_flat(const Shape *, M, float);
 static V f_text(const Shape *s, M m, int upto, float *wide) {
   if (wide || !t_filled(s)) return t_layout(s,m,upto,wide,0);
   Shape p = t_path(s);
@@ -568,6 +594,24 @@ static Box t_box(const Shape *s) {
     }
     return b;
   }
+  if(s->curve && font_index(s->font)<T_FACES) {
+    f_fl.n=0,t_layout(s,ID,T_MAX,0,0);
+    Box b=f_nil;
+    FR(i,f_fl.n)b=f_ext(b,(V){f_fl.p[i].x,f_fl.p[i].y});
+    if(f_fl.n) {
+      float d=z*t_width(s);
+      return (Box){{b.a.x-d,b.a.y-d},{b.b.x+d,b.b.y+d}};
+    }
+    V p=t_curvept(s,0,0);
+    return (Box){{p.x-z,p.y-z},{p.x+z,p.y+z}};
+  }
   float w = z*.3f; V e = f_text(s,ID,T_MAX,&w); float x = -w*(s->align*.5f), pad = z*(s->font == 2 || s->font == 3 ? .4f : .09f);
-  return (Box){{x-pad,-1.18f*z},{x+w+pad,e.y+z*.36f}};
+  float h=t_sy(s)*z,base=-s->type.shift*z;
+  pad=MAX(pad,pad*t_sx(s));
+  int emphasis=s->type.flags;
+  FR(i,LEN(s->runs))emphasis|=(u8)s->runs[i];
+  if(emphasis&TF_BOLD)pad+=.06f*z;
+  if(emphasis&TF_ITALIC)pad+=.33f*z*t_sx(s);
+  return (Box){{x-pad+MIN(0,s->type.indent)*z,base-(1.18f+!!(emphasis&TF_SUP)*.4f)*h-MAX(0,s->type.bend)*z},
+                {x+w+pad+MAX(0,s->type.indent)*z,e.y+(.36f+!!(emphasis&TF_SUB)*.2f)*h+MAX(0,-s->type.bend)*z}};
 }

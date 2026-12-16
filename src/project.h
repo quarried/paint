@@ -8,13 +8,25 @@ static Layer *j_lay(int kind, const char *name, int depth, int blend, int op, in
   return l->depth = CL(depth, 0, 99), l->blend = blend, l->op = CL(op, 0, 255), l->vis = !!vis, l;
 }
 static Img j_paint(int i, int f, int *x, int *y, int raw) {
-  R b = i < 0 ? CANVAS : CS.l[i].kind == L_FOLDER ? (R){0} : isect(CANVAS, f_rect(f_laybox(CS.l + i, f, 0)));
+  Layer *l=i<0?0:CS.l+i;
+  const LayerStyle *style=l && raw!=2?ls_view(l):0;
+  if (style && style->mute) style=0;
+  R b=!l?CANVAS:l->kind==L_FOLDER?(R){0}:f_rect(f_laybox(l,f,0));
+  if (style && !empty(b)) { int pad=ls_pad(style,1); b=RR(b,pad); }
+  b=isect(CANVAS,b);
   if (empty(b)) b = (R){0, 0, 1, 1};
   Surf s = r_surf(b.x1 - b.x0, b.y1 - b.y0); *x = b.x0, *y = b.y0;
   if (!s.p) return (Img){0};
   if (i < 0) { FR(j, s.w * s.h) s.p[j] = D.bg; }
-  else if (CS.l[i].kind != L_FOLDER) {
-    (raw ? r_base : r_item)(CS.l, i, i, f, (M){1, 0, 0, 1, -b.x0, -b.y0}, 255, 0, 0, &s);
+  else if (l->kind != L_FOLDER) {
+    M m={1,0,0,1,-b.x0,-b.y0};
+    if (raw==1 && style) {
+      Layer copy=*l; copy.mask=0;
+      ls_draw(&copy,0,0,1,f,m,255,0,0,&s,style);
+    } else {
+      (raw ? r_base : r_item)(CS.l,i,i,f,m,255,0,0,&s);
+      if (raw==1 && l->path.c && !l->phide) path_clip(l,m,&s,0);
+    }
     FR(j, s.w * s.h) s.p[j] = unpremul(s.p[j]);
   }
   return (Img){s.p, s.w, s.h};
@@ -24,7 +36,7 @@ static int j_finish(int ok, u32 bg, int active) {
   if(!D.s || !io_ok())return doc_end(0),0;
   int n=CS.nl;
   Layer *l = CS.l; ok = ok && CS.nl && !j_full(); D.bg = bg;
-  if (ok && !bg && !strcmp(l->name, "Paper") && l->kind == L_RASTER && l->vis && !l->depth && l->nk == 1 && !l->mask && l->lock && l->op == 255 && !l->blend) {
+  if (ok && !bg && !strcmp(l->name, "Paper") && l->kind == L_RASTER && l->vis && !l->depth && l->nk == 1 && !l->mask && !l->style && l->lock && l->op == 255 && !l->blend) {
     Cel *c = l->k->c; u32 p = c->t[0] ? *c->t[0]->px : 0; int same = !!p; FR(y, D.h) for (int x = 0; same && x < D.w; x++) { Tile *t = c->t[y / TS * TW + x / TS]; same = t && t->px[y % TS * TS + x % TS] == p; }
     if (same && CS.nl > 1) D.bg = unpremul(p), cel_free(c), free(l->k), memmove(l, l + 1, sizeof *l * --CS.nl);
   }
@@ -38,23 +50,37 @@ typedef struct { u16 tag, off; u8 size, type; float max; } JF;
 typedef struct { int cel, at; u32 tile; } JRef;
 typedef struct { const Tile *t; u32 id; int at, n, mask; } JTile;
 typedef struct { Doc d; Buf b, meta, tail, e; struct JMap { struct { uintptr_t k; int v; } *s; int n, cap; } m; int i, row; } JGen;
-enum { J_DOC, J_SYM, J_LAYER, J_KEY, J_CEL, J_SHAPE, J_NODE, J_REF, J_APP, J_FX, J_N, J_VER = 1, J_COST = 32, J_STRIP = 131072, J_TEXT=0x74786554 };
+typedef struct { int layer; LayerStyle s; } JStyle;
+enum { J_DOC, J_SYM, J_LAYER, J_KEY, J_CEL, J_SHAPE, J_NODE, J_REF, J_APP, J_FX, J_STYLE, J_EFFECT, J_N, J_VER = 1, J_COST = 32, J_STRIP = 131072, J_TEXT=0x74786554, J_CURVE=0x68746150 };
 #define JF(T, tag, m, max) {tag, offsetof(T, m), sizeof ((T *)0)->m, _Generic(((T *)0)->m, float: 1, float *: 1, M: 1, char *: 2, default: 0), max}
 #define JP(t, m) JF(Shape, t, m.kind, P_RADIAL), JF(Shape, t + 1, m.c, 0), JF(Shape, t + 2, m.g, 1e6), JF(Shape, t + 3, m.n, PX), JF(Shape, t + 4, m.at, 0), JF(Shape, t + 5, m.cx, 0)
 static const struct { int size; const void *def; const JF *f; } j_tab[J_N] = {
   {sizeof(Doc), &(const Doc){.fps = 24, .bg = ~0u}, (const JF[]){JF(Doc, 1, w, IMG_MAX), JF(Doc, 2, h, IMG_MAX), JF(Doc, 3, fps, 1000), JF(Doc, 4, bg, 0), JF(Doc, 5, cur, 1e6), JF(Doc, 6, lay, 1e6), JF(Doc, 7, f, 1e6), {0}}},
   {sizeof(Sym), &(const Sym){.nf = 1}, (const JF[]){JF(Sym, 1, name, 0), JF(Sym, 2, nl, 1e6), JF(Sym, 3, nf, 1e6), {0}}},
   {sizeof(Layer), &(const Layer){.op = 255, .vis = 1, .open = 1}, (const JF[]){JF(Layer, 1, name, 0), JF(Layer, 2, kind, L_FOLDER), JF(Layer, 3, blend, B_N - 1), JF(Layer, 4, op, 0), JF(Layer, 5, vis, 1), JF(Layer, 6, lock, 1),
-    JF(Layer, 7, alock, 1), JF(Layer, 8, clip, 1), JF(Layer, 9, src, 1), JF(Layer, 10, depth, 99), JF(Layer, 11, open, 1), JF(Layer, 12, nk, 1e6), JF(Layer, 13, mhide, 1), JF(Layer, 14, medit, 1), JF(Layer,15,nfx,FX_LIMIT), {0}}},
+    JF(Layer, 7, alock, 1), JF(Layer, 8, clip, 1), JF(Layer, 9, src, 1), JF(Layer, 10, depth, 99), JF(Layer, 11, open, 1), JF(Layer, 12, nk, 1e6), JF(Layer, 13, mhide, 1), JF(Layer, 14, medit, 1), JF(Layer,15,nfx,FX_LIMIT),
+    {17,offsetof(Layer,path.c),4,0,0},JF(Layer,18,phide,1),JF(Layer,19,pinvert,1),JF(Layer,20,pdensity,100),JF(Layer,21,pfeather,250), {0}}},
   {sizeof(Key), &(const Key){.m = ID, .alpha = 1}, (const JF[]){JF(Key, 1, f, 1e6), {2, offsetof(Key, c), 4, 0, 0}, JF(Key, 3, m, 1e6), JF(Key, 4, alpha, 1), JF(Key, 5, ease, 1), JF(Key, 6, spin, 0), JF(Key, 7, tween, TW_SHAPE), JF(Key, 8, act, ACT_GOTO), JF(Key, 9, arg, 1e6), {0}}},
   {sizeof(Cel), &(const Cel){0}, (const JF[]){JF(Cel, 1, ns, 1e6), {0}}},
   {sizeof(Shape), &(const Shape){.m = ID, .alpha = 1}, (const JF[]){JF(Shape, 1, kind, S_SYM), JF(Shape, 2, closed, 1), JF(Shape, 3, sel, 1), JF(Shape, 4, nn, 1 << 24), JP(5, fill), JP(11, line), JF(Shape, 17, width, 1e5), {18,offsetof(Shape,text),128,3}, JF(Shape, 19, size, 1e5),
-    JF(Shape, 20, sym, 1e6), JF(Shape, 21, sf, 1e6), JF(Shape, 22, loop, 0), JF(Shape, 23, m, 1e6), JF(Shape, 24, alpha, 1), JF(Shape, 25, tint, 0), JF(Shape, 26, blur, 1e4), JF(Shape, 27, glow, 1e4), JF(Shape, 28, shadow, 1e4), JF(Shape, 29, fxcol, 0), JF(Shape,30,font,0), JF(Shape,31,align,2), JF(Shape,32,track,2), JF(Shape,33,leading,8), JF(Shape,34,nonzero,1), JF(Shape,35,stroke.cap,2), JF(Shape,36,stroke.join,2), JF(Shape,37,stroke.n,8), JF(Shape,38,stroke.limit,1e4), JF(Shape,39,stroke.offset,1e6), JF(Shape,40,stroke.dash,1e6), {0}}},
+    JF(Shape, 20, sym, 1e6), JF(Shape, 21, sf, 1e6), JF(Shape, 22, loop, 0), JF(Shape, 23, m, 1e6), JF(Shape, 24, alpha, 1), JF(Shape, 25, tint, 0), JF(Shape, 26, blur, 1e4), JF(Shape, 27, glow, 1e4), JF(Shape, 28, shadow, 1e4), JF(Shape, 29, fxcol, 0), JF(Shape,30,font,0), JF(Shape,31,align,2), JF(Shape,32,track,2), JF(Shape,33,leading,8), JF(Shape,34,nonzero,1),JF(Shape,90,pathop,3),
+    JF(Shape,60,type.flags,0), JF(Shape,61,type.sx,5), JF(Shape,62,type.sy,5), JF(Shape,63,type.shift,4), JF(Shape,64,type.word,4), JF(Shape,65,type.bend,4), JF(Shape,66,runs,0), JF(Shape,67,type.indent,8), JF(Shape,68,type.gap,8),
+     JF(Shape,70,stroke.placement,2), JF(Shape,71,stroke.profile,5), JF(Shape,72,stroke.head,5), JF(Shape,73,stroke.tail,5), JF(Shape,74,stroke.headscale,3), JF(Shape,75,stroke.tailscale,3),
+    JF(Shape,35,stroke.cap,2), JF(Shape,36,stroke.join,2), JF(Shape,37,stroke.n,8), JF(Shape,38,stroke.limit,1e4), JF(Shape,39,stroke.offset,1e6), JF(Shape,40,stroke.dash,1e6), {0}}},
   {sizeof(Node), &(const Node){.w = 1}, (const JF[]){JF(Node, 1, x, 1e6), JF(Node, 2, y, 1e6), JF(Node, 3, ix, 1e6), JF(Node, 4, iy, 1e6), JF(Node, 5, ox, 1e6), JF(Node, 6, oy, 1e6), JF(Node, 7, w, 1), JF(Node, 8, brk, 1), {0}}},
   {sizeof(JRef), &(const JRef){0}, (const JF[]){JF(JRef, 1, cel, 0), JF(JRef, 2, at, 0), JF(JRef, 3, tile, 0), {0}}},
   {sizeof(App), &(const App){0}, (const JF[]){JF(App, 1, file, 0), {0}}},
   {sizeof(Adjust), &(const Adjust){.mix=1}, (const JF[]){JF(Adjust,1,kind,F_N-1),JF(Adjust,2,mute,1),JF(Adjust,3,v,1),JF(Adjust,4,mix,1),
     JF(Adjust,5,ink.c,0),JF(Adjust,6,ink.n,PX),JF(Adjust,7,ink.at,0),JF(Adjust,8,ink.cx,0),{0}}},
+  {sizeof(JStyle), &(const JStyle){0}, (const JF[]){JF(JStyle,1,layer,65535),JF(JStyle,2,s.mute,1),JF(JStyle,3,s.fill,0),
+    JF(JStyle,4,s.channel,3),JF(JStyle,5,s.lo,0),JF(JStyle,6,s.hi,0),JF(JStyle,7,s.under_lo,0),JF(JStyle,8,s.under_hi,0),
+    JF(JStyle,9,s.feather,0),{10,offsetof(JStyle,s.tile),128},{11,offsetof(JStyle,s.tile)+128,128},{0}}},
+#define JE(t,m,max) JF(LayerEffect,t,m,max)
+  {sizeof(LayerEffect), &(const LayerEffect){0}, (const JF[]){JE(1,on,1),JE(2,mode,B_N-1),JE(3,op,0),JE(4,mode2,B_N-1),JE(5,op2,0),
+    JE(6,type,4),JE(7,contour,5),JE(8,pattern,8),JE(9,reverse,1),JE(10,noise,100),JE(11,spread,100),JE(12,soften,16),JE(13,texture,100),
+    JE(14,technique,2),JE(15,paint,2),JE(16,range,100),JE(17,shape,5),JE(18,color,0),JE(19,color2,0),JE(20,size,1e5),JE(21,distance,1e5),
+    JE(22,angle,1e5),JE(23,altitude,360),JE(24,depth,1e5),JE(25,scale,1e5),JE(26,ink.n,PX),JE(27,ink.at,0),JE(28,ink.cx,0),JE(29,ink.kind,P_RADIAL),JE(30,ink.c,0),JE(31,ink.g,1e6),{0}}},
+#undef JE
 };
 static JGen j_new, j_old; static u32 j_serial, j_saved; static int j_lost, j_error;
 
@@ -136,6 +162,10 @@ static void j_row(Buf *b, int id, const void *rows, int n) {
       put(b,p,len),put(b,0,width-len);
     }
   }
+  if(id==J_SHAPE)FR(i,n) {
+    const TypeCurve *c=((const Shape *)rows)[i].curve;
+    if(c)put32(b,J_CURVE),put32(b,i),put32(b,sizeof *c),put(b,c,sizeof *c);
+  }
   if(col==128) FR(i,n) {
     const char *s=t_str((const Shape *)rows+i);
     int k=(int)strlen(s);
@@ -144,7 +174,7 @@ static void j_row(Buf *b, int id, const void *rows, int n) {
 }
 static void j_clear(Buf *t) {
   Shape *s=(Shape *)t[J_SHAPE].p;
-  FR(i,t[J_SHAPE].n) free(s[i].text);
+  FR(i,t[J_SHAPE].n) free(s[i].text),free(s[i].curve);
   FR(i,J_N) free(t[i].p),t[i]=(Buf){0};
 }
 static int j_rows(Rd *r, Buf *t) {
@@ -152,6 +182,13 @@ static int j_rows(Rd *r, Buf *t) {
   while (!r->err && r->i < r->n) {
     u32 id = rd32(r), n = rd32(r), size = rd32(r); Rd q = {rdn(r, (int)size), (int)size};
     if (!q.p) return 0;
+    if(id==J_CURVE) {
+      if(n>=(u32)t[J_SHAPE].n || size!=sizeof(TypeCurve) || size>budget)return 0;
+      Shape *a=(Shape *)t[J_SHAPE].p+n;
+      if(a->kind!=S_TEXT || a->curve || !(a->curve=r_dup(q.p,size)) || !t_validcurve(a->curve))return 0;
+      budget-=size;
+      continue;
+    }
     if(id==J_TEXT) {
       if(n>=(u32)t[J_SHAPE].n || size>T_MAX || size<128 || memchr(q.p,0,size)) return 0;
       Shape *a=(Shape *)t[J_SHAPE].p+n;
@@ -237,12 +274,16 @@ static int j_begin(int side) {
   JGen *g = &j_new; Buf t[J_N] = {0}, raw = {0}, png = {0}; struct JMap cels = {0}; Doc *d = &g->d; *d = doc_copy(&D);if(!d->s)goto fail;
   memcpy(d->name,A.file,sizeof d->name),j_addmask(g, d->sel, -1);
   FR(i, d->ns) { Sym *s = d->s + i; put(t + J_SYM, s, sizeof *s); FR(j, s->nl) { Layer *l = s->l + j; put(t + J_LAYER, l, sizeof *l), j_addmask(g, l->mask, t[J_LAYER].n / (int)sizeof *l);
+    if(l->style) {
+      put(t+J_STYLE,&(JStyle){t[J_LAYER].n/(int)sizeof *l-1,*l->style},sizeof(JStyle));
+      put(t+J_EFFECT,l->style->e,sizeof l->style->e);
+    }
     if(l->nfx)put(t+J_FX,l->fx,sizeof(Adjust)*l->nfx);
-    FR(k, l->nk) {
-    Key q = l->k[k]; Cel *c = q.c; int *v = c ? j_at(&cels, (uintptr_t)c) : 0;
+    FR(k, l->nk+!!l->path.c) {
+    int path=k==l->nk; Key q = path?l->path:l->k[k]; Cel *c = q.c; int *v = c ? j_at(&cels, (uintptr_t)c) : 0;
     if((c && !v) || !io_ok())goto fail;
     if (c && !*v) {
-      int ns = l->kind == L_VECTOR ? c->ns : 0;
+      int ns = path || l->kind == L_VECTOR ? c->ns : 0;
       put(t + J_CEL, &(Cel){.ns = ns}, sizeof *c), *v = t[J_CEL].n / (int)sizeof *c, put(t + J_SHAPE, c->s, ns * (int)sizeof *c->s);
       FR(o, ns) put(t + J_NODE, c->s[o].n, c->s[o].nn * (int)sizeof(Node));
       int w = GRID(c) & 65535, h = GRID(c) >> 16; if (!ns) FR(o, w * h) if (c->t[o]) {
@@ -251,11 +292,13 @@ static int j_begin(int side) {
         put(t + J_REF, &(JRef){*v - 1, o / w << 16 | o % w, ((JTile *)g->e.p)[*e - 1].id}, sizeof(JRef));
       }
     }
-    q.c = (Cel *)(uintptr_t)(c ? *v : 0), put(t + J_KEY, &q, sizeof q);
+    q.c = (Cel *)(uintptr_t)(c ? *v : 0);
+    if(path) { if(t[J_LAYER].cap<0)goto fail; ((Layer *)(t[J_LAYER].p+t[J_LAYER].n))[-1].path.c=q.c; }
+    else put(t + J_KEY, &q, sizeof q);
   } } }
   if (g->e.cap < 0) goto fail;
   put(t + J_DOC, d, sizeof *d), put(t + J_APP, &A, sizeof A), put32(&raw, J_VER);
-  FR(i, J_N) { if (t[i].cap < 0) goto fail; j_row(&raw, i, t[i].p, t[i].n / j_tab[i].size); free(t[i].p), t[i].p = 0; }
+  FR(i, J_N) { if (t[i].cap < 0) goto fail; if(i>=J_STYLE && i<=J_EFFECT && !t[i].n)continue; j_row(&raw, i, t[i].p, t[i].n / j_tab[i].size); free(t[i].p), t[i].p = 0; }
   if (raw.cap < 0 || raw.n > MEM_MAX / 8) goto fail;
   float k = MIN(1, (float)side / MAX(D.w, D.h)); Surf s = r_surf((int)(D.w * k), (int)(D.h * k));
   if(!s.p)goto fail;
@@ -363,7 +406,7 @@ static int j_take(const u8 *d, int n, int restore) {
       int n=c[i].ns;if(!n)continue;
       q->s=r_dup(sh,sizeof *sh*n);if(!q->s)goto failed;
       q->ns=n;
-      FR(j,n)sh[j].text=0;
+      FR(j,n)sh[j].text=0,sh[j].curve=0;
       sh+=n;
       FR(j,n)if(q->s[j].nn) {
         q->s[j].n=r_dup(nodes,sizeof *nodes*q->s[j].nn);
@@ -379,8 +422,17 @@ static int j_take(const u8 *d, int n, int restore) {
       D.ns++;
       FR(j,n) {
         Layer *y=q->l+j; *y=*l++,q->nl++;
+        uintptr_t id=(uintptr_t)y->path.c;
+        y->path=(Key){.m=ID,.alpha=1};
         int nk=y->nk;
-        y->k=r_dup(key,sizeof *key*nk),y->nk=0;
+        y->nk=0;
+        if(id) {
+          if(id>(uintptr_t)nc || y->kind==L_FOLDER || y->pfeather<0)goto failed;
+          y->path.c=cel_ref(cel[id-1]);
+          if(!y->path.c)goto failed;
+          FR(o,y->path.c->ns)if(y->path.c->s[o].kind!=S_PATH)goto failed;
+        }
+        y->k=r_dup(key,sizeof *key*nk);
         if(nk && !y->k)goto failed;
         if(nk)key+=nk;
         FR(o,nk) {
@@ -393,6 +445,16 @@ static int j_take(const u8 *d, int n, int restore) {
           fx+=y->nfx;
         }
       }
+    }
+    if(at[0]!=t[J_LAYER].n || t[J_EFFECT].n!=t[J_STYLE].n*LS_N)goto failed;
+    JStyle *styles=(JStyle *)t[J_STYLE].p;
+    for(int i=0,k=0,base=0;i<t[J_STYLE].n;i++) {
+      int at=styles[i].layer;
+      if(at>=t[J_LAYER].n || (i && at<=styles[i-1].layer))goto failed;
+      while(at>=base+s[k].nl)base+=s[k++].nl;
+      memcpy(styles[i].s.e,(LayerEffect *)t[J_EFFECT].p+i*LS_N,sizeof styles[i].s.e);
+      ls_set(s[k].l+(at-base),&styles[i].s);
+      if(!s[k].l[at-base].style)goto failed;
     }
     int *cost=calloc(ns,sizeof *cost);
     if(!cost)goto failed;
@@ -505,7 +567,7 @@ static int j_png(Zip *z, const char *file, Img m) {
 }
 static int j_preview(Zip *z, const char *name) {
   if (!j_png(z, "mergedimage.png", i2_flat())) return 0;
-  float k = MIN(1, 256.f / MAX(D.w, D.h)); Surf s = r_surf((int)(D.w * k + .5f), (int)(D.h * k + .5f)); if (!s.p) return 0;
+  float k = MIN(1, 256.f / MAX(D.w, D.h)); Surf s = r_surf(MAX(1,(int)(D.w*k+.5f)),MAX(1,(int)(D.h*k+.5f))); if (!s.p) return 0;
   FR(i, s.w * s.h) s.p[i] = premul(D.bg);
   render_sym(D.cur, D.f, (M){(float)s.w / D.w, 0, 0, (float)s.h / D.h, 0, 0}, 1, &s);
   FR(i, s.w * s.h) s.p[i] = unpremul(s.p[i]);
@@ -519,7 +581,7 @@ static int j_ora_save(Buf *b) {
     const Layer *l = J_LAY(i); int dir = l->kind == L_FOLDER;
     while (depth > l->depth) put(&a, "</stack>\n", 9), depth--;
     putfmt(&a, "<%s name=\"", dir ? "stack" : "layer"), j_escape(&a, l->name);
-    putfmt(&a, "\" opacity=\"%.6f\" visibility=\"%s\" composite-op=\"svg:%s\"", l->op / 255., l->vis ? "visible" : "hidden", j_svg[l->blend]);
+    putfmt(&a, "\" opacity=\"%.6f\" visibility=\"%s\" composite-op=\"svg:%s\"", l->op / 255., l->vis ? "visible" : "hidden", j_svg[l->blend==B_PASS?0:l->blend]);
     if (l->lock) putfmt(&a, " edit-locked=\"true\"");
     if (l->alock) putfmt(&a, " pt:alpha-locked=\"1\"");
     if (l->clip) putfmt(&a, " pt:clip=\"1\"");
@@ -567,27 +629,46 @@ static int j_lzf(const u8 *in, int n, u8 *out, int len) {
   }
   return o == len;
 }
-static int j_val(const u8 *p, int step, int bytes, int linear) {
-  if (bytes <= 2) return p[(bytes - 1) * step];
-  u32 v = RGBA(*p, p[step], p[step * 2], p[step * 3]); float x; memcpy(&x, &v, 4);
-  if (!(x > 0)) return 0;
-  if (x >= 1) return 255;
-  if (linear) x = x < .0031308f ? 12.92f * x : 1.055f * powf(x, 1 / 2.4f) - .055f;
-  return (int)(x * 255 + .5f);
+enum { J_HALF=1,J_LINEAR=2 };
+static int j_curve(const u8 *p,int n,int fallback) {
+  if (!p || n<132) return fallback;
+  u32 count=i2_word(p+128,4,1);
+  for (int i=132;i<=n-12 && count;i+=12,count--) {
+    if (memcmp(p+i,"rTRC",4) && memcmp(p+i,"kTRC",4)) continue;
+    int j=i2_word(p+i+4,4,1),size=i2_word(p+i+8,4,1);
+    if (j<0 || size<12 || j>n-size) break;
+    if (!memcmp(p+j,"curv",4)) {
+      u32 k=i2_word(p+j+8,4,1);return !k || (k==1 && size>=14 && i2_word(p+j+12,2,1)==256);
+    }
+    if (!memcmp(p+j,"para",4) && size>=16) return !i2_word(p+j+8,2,1) && i2_word(p+j+12,4,1)==65536;
+  }
+  return fallback;
 }
-static u32 j_pixel(const u8 *p, int step, int ch, int bytes) {
-  if (ch == 4 && bytes == 1) return RGBA(p[step * 2], p[step], p[0], p[step * 3]);
-  int v[5] = {0}; FR(i, ch) v[i] = j_val(p + i * step * bytes, step, bytes, i + 1 < ch);
+static int j_val(const u8 *p, int step, int bytes, int flags, int color) {
+  int linear=color && (flags&J_LINEAR);
+  if (bytes==1) return linear?i2_s8(*p/255.f):*p;
+  if (bytes==2 && !(flags&J_HALF)) {
+    int v=*p+p[step]*256;
+    return linear?i2_s8(v/65535.f):(v+128)/257;
+  }
+  float x;
+  if (bytes == 2) x = i2_half(*p | p[step]<<8);
+  else { u32 v=RGBA(*p,p[step],p[step*2],p[step*3]); memcpy(&x,&v,4); }
+  return linear ? i2_s8(x) : !(x>0) ? 0 : x>=1 ? 255 : (int)(x*255+.5f);
+}
+static u32 j_pixel(const u8 *p, int step, int ch, int bytes, int flags) {
+  if (ch == 4 && bytes == 1 && !flags) return RGBA(p[step * 2], p[step], p[0], p[step * 3]);
+  int v[5] = {0}; FR(i, ch) v[i] = j_val(p + i * step * bytes, step, bytes, flags, i+1<ch && ch<5);
   if (ch == 1) return RGBA(0, 0, 0, v[0]);
   if (ch == 2) return RGBA(v[0], v[0], v[0], v[1]);
   if (ch == 5) { FR(i, 3) v[i] = ((255 - v[i]) * (255 - v[3]) + 127) / 255; return RGBA(v[0], v[1], v[2], v[4]); }
-  return bytes == 4 ? RGBA(v[0], v[1], v[2], v[3]) : RGBA(v[2], v[1], v[0], v[3]);
+  return bytes == 4 || (flags&J_HALF) ? RGBA(v[0], v[1], v[2], v[3]) : RGBA(v[2], v[1], v[0], v[3]);
 }
 static int j_int(const char **s) {
   char *e; long n = strtol(*s, &e, 10); if (e == *s || n > 10000000 || n < -10000000) return -10000001;
   *s = e; return n;
 }
-static int j_tiles(Cel *c, int X, int Y, int ch, const u8 *data, int n, const u8 *back, int nb) {
+static int j_tiles(Cel *c, int X, int Y, int ch, int flags, const u8 *data, int n, const u8 *back, int nb) {
   const char *s = (const char *)data, *end = s + n, *head = "VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE ";
   int bytes = ch, v2 = !strncmp(s, head, strlen(head));
   if (v2) {
@@ -599,7 +680,7 @@ static int j_tiles(Cel *c, int X, int Y, int ch, const u8 *data, int n, const u8
   int count = j_int(&s), b = bytes / ch, size = TS * TS * bytes;
   if (count < 0 || count > 65536 || *s != '\n' || b * ch != bytes || (b != 1 && b != 2 && b != 4)) return 0;
   s++;
-  u32 bg = back && nb >= bytes ? premul(j_pixel(back, 1, ch, b)) : 0;
+  u32 bg = back && nb >= bytes ? premul(j_pixel(back, 1, ch, b, flags)) : 0;
   if (bg) {
     if (c) { FR(y, TH) FR(x, TW) { u32 *row = tile_own(c, x, y);if(!row)return 0; FR(j, MIN(TS, D.h - TS * y)) FR(i, MIN(TS, D.w - TS * x)) row[j * TS + i] = bg; } }
     else memset(D.sel, bg >> 24, D.w * D.h);
@@ -621,7 +702,7 @@ static int j_tiles(Cel *c, int X, int Y, int ch, const u8 *data, int n, const u8
     for (int j = r.y0; j < r.y1; j++) {
       u32 *q = 0;
       for (int i = r.x0; i < r.x1; i++) {
-        int ix = (j - y) * TS + (i - x); u32 v = j_pixel(p + ix * (step > 1 ? 1 : bytes), step, ch, b);
+        int ix = (j - y) * TS + (i - x); u32 v = j_pixel(p + ix * (step > 1 ? 1 : bytes), step, ch, b, flags);
         if (!c) { D.sel[j * D.w + i] = v >> 24; continue; }
         if (i % TS == 0) q = 0;
         if (bg || v >> 24) { if(!q) {q=tile_own(c,i/TS,j/TS);if(!q)return 0;q+=j%TS*TS;} q[i%TS] = premul(v); }
@@ -640,18 +721,25 @@ static Key *j_key(Layer *l, int f) {
   if(!q->c)return 0;
   return l->nk++,q;
 }
-static int j_kdata(const u8 *d, int n, const char *root, const char *file, Cel *c, int x, int y, int ch) {
+static int j_kdata(const u8 *d, int n, const char *root, const char *file, Cel *c, int x, int y, int ch, int flags) {
   char path[512]; int k = 0, l = 0; snprintf(path, sizeof path, "%s/layers/%s", root, file);
   u8 *p = zip_get(d, n, path, &k); if (!p) return 0;
   snprintf(path, sizeof path, "%s/layers/%s.defaultpixel", root, file); u8 *def = zip_get(d, n, path, &l);
-  int ok = j_tiles(c, x, y, ch, p, k, def, l);
+  int ok = j_tiles(c, x, y, ch, flags, p, k, def, l);
   return free(p), free(def), ok;
 }
 static int j_klayer(const u8 *d, int n, const char *root, const char *s, Layer *l, const char *file, int x, int y) {
   char mode[32] = "RGBA", keys[128], path[512]; xml_attr(s, "colorspacename", mode, sizeof mode);
   int ch = !strncmp(mode, "GRAY", 4) ? 2 : !strncmp(mode, "CMYK", 4) ? 5 : !strncmp(mode, "RGB", 3) ? 4 : 0;
-  if (!ch || strstr(mode, "F16")) return 0;
-  if (!xml_attr(s, "keyframes", keys, sizeof keys)) return j_kdata(d, n, root, file, l->k->c, x, y, ch);
+  if (!ch) return 0;
+  int flags=strstr(mode,"F16")?J_HALF:0;
+  if (ch<5 && (flags || strstr(mode,"16") || strstr(mode,"32"))) {
+    int size=0; snprintf(path,sizeof path,"%s/layers/%s.icc",root,file);
+    u8 *icc=zip_get(d,n,path,&size);
+    if (j_curve(icc,size,flags || !!strstr(mode,"F32"))) flags|=J_LINEAR;
+    free(icc);
+  }
+  if (!xml_attr(s, "keyframes", keys, sizeof keys)) return j_kdata(d, n, root, file, l->k->c, x, y, ch, flags);
   snprintf(path, sizeof path, "%s/layers/%s", root, keys);
   char *xml = (char *)zip_get(d, n, path, 0), *p = xml; int ok = 1, count = 0;
   while (ok && p && (p = strstr(p, "<channel "))) {
@@ -660,13 +748,13 @@ static int j_klayer(const u8 *d, int n, const char *root, const char *s, Layer *
     *end = 0;
     while (ok && (p = strstr(p, "<keyframe "))) {
       char leaf[128]; Key *q = j_key(l, j_num(p, "time", 0)); char *offset = strstr(p, "<offset "), *e = strstr(p, "</keyframe>");
-      if (e && offset && offset < e) x = j_num(offset, "x", 0), y = j_num(offset, "y", 0);
-      ok = q && xml_attr(p, "frame", leaf, sizeof leaf) && j_kdata(d, n, root, leaf, q->c, x, y, ch);
+      int ox=x,oy=y; if (e && offset && offset < e) ox = j_num(offset, "x", 0), oy = j_num(offset, "y", 0);
+      ok = q && xml_attr(p, "frame", leaf, sizeof leaf) && j_kdata(d, n, root, leaf, q->c, ox, oy, ch, flags);
       p++, count++;
     }
     break;
   }
-  return free(xml), count ? ok : j_kdata(d, n, root, file, l->k->c, x, y, ch);
+  return free(xml), count ? ok : j_kdata(d, n, root, file, l->k->c, x, y, ch, flags);
 }
 static int j_un64(const char *s, int n, u8 *d, int cap) {
   u32 val = 0; int bits = 0, k = 0;
@@ -678,6 +766,24 @@ static int j_un64(const char *s, int n, u8 *d, int cap) {
   }
   return k;
 }
+static int j_reduce(void) {
+  if (D.fps<=120 || CS.nf<2) return 1;
+  int *map=calloc(CS.nf,sizeof *map); if (!map) return 0;
+  FR(i,CS.nl) FR(j,CS.l[i].nk) map[CS.l[i].k[j].f]=1;
+  int count=1,prev=0,ok=1; Buf b={0};
+  FR(f,CS.nf) {
+    if (f && map[f]) put32(&b,f-prev),put32(&b,D.fps),count++,prev=f;
+    map[f]=count-1;
+  }
+  if (count<CS.nf) {
+    put32(&b,CS.nf-prev),put32(&b,D.fps),D.f=map[D.f];
+    FR(i,CS.nl) FR(j,CS.l[i].nk) { Key *k=CS.l[i].k+j; k->f=map[k->f]; }
+    ok=v_sync(0,map,count,b,(Buf){0},(Buf){0},0);
+  }
+  return free(map),free(b.p),ok;
+}
+typedef struct { int layer,next; char id[36]; } JLook;
+static int j_styles(const u8 *,int,const char *,Buf);
 static int j_archive(const char *name, const u8 *d, int n) {
   if (n < 30 || memcmp(d, "PK\3\4", 4)) return 0;
   char *xml = (char *)zip_get(d, n, "stack.xml", 0); int kr = !xml;
@@ -688,18 +794,21 @@ static int j_archive(const char *name, const u8 *d, int n) {
   if (as_image() && j_getpng(d, n, "mergedimage.png", &m)) return free(xml), img_place(name, &m);
   if (!z_dim(w, h)) goto flat;
   doc_begin(w,h);if(!D.s){doc_end(0);goto flat;}
-  ok=1;
+  Buf styles={0}; ok=1;
   if (kr) {
     xml_attr(p, "name", root, sizeof root);
     char *a = strstr(p, "<animation>"), *pr = strstr(p, "<ProjectionBackgroundColor"); u8 raw[16]; char s[48];
     if (pr && xml_attr(pr, "ColorData", s, sizeof s)) {
       int k = j_un64(s, strlen(s), raw, sizeof raw);
-      if (k == 4 || k == 8 || k == 16) bg = j_pixel(raw, 1, 4, k / 4);
+      int flags=xml_attr(p,"colorspacename",s,sizeof s) && strstr(s,"F16")?J_HALF:0;
+      if (xml_attr(p,"profile",s,sizeof s)?strstr(s,"-g10") || strstr(s,"linear"):flags || k==16) flags|=J_LINEAR;
+      if (k == 4 || k == 8 || k == 16) bg = j_pixel(raw,1,4,k/4,flags);
       if (!(bg >> 24)) bg = 0;
     }
     if (a) {
       float fps = j_num(strstr(a, "<framerate"), "value", 24); int span = j_num(strstr(a, "<range"), "to", 0);
-      D.fps = CL(fps, 1, 1000), CS.nf = CL(span + 1, 1, 1000000), D.f = j_num(strstr(a, "<currentTime"), "value", 0);
+      D.fps = CL(fps, 1, 1000);
+      if (strstr(p,"keyframes=")) CS.nf=CL(span+1,1,1000000), D.f=j_num(strstr(a,"<currentTime"),"value",0);
     }
   }
   while (ok && (p = strchr(p + 1, '<'))) {
@@ -714,7 +823,7 @@ static int j_archive(const char *name, const u8 *d, int n) {
       if ((sel && !D.sel) || (j_eq(p, "nodetype", "transparencymask") && dep >= 0 && dep <= 32 && owner[dep])) {
         char file[128], leaf[160]; if (!xml_attr(p, "filename", file, sizeof file)) continue;
         u8 *hold = D.sel; snprintf(leaf, sizeof leaf, "%s.pixelselection", file), D.sel = r_mask(0);
-        if (!j_kdata(d,n,root,leaf,0,j_num(p,"x",0),j_num(p,"y",0),1)) r_unmask(D.sel), D.sel = hold, ok = sel;
+        if (!D.sel || !j_kdata(d,n,root,leaf,0,j_num(p,"x",0),j_num(p,"y",0),1,0)) r_unmask(D.sel), D.sel = hold, ok = sel;
         else if (!sel) { Layer *l = CS.l + owner[dep] - 1; r_unmask(l->mask), l->mask = D.sel, D.sel = hold, l->mhide = j_eq(p, "visible", "0"); }
       } else if (j_eq(p, "visible", "1") && !sel) ok = 0;
       continue;
@@ -732,6 +841,13 @@ static int j_archive(const char *name, const u8 *d, int n) {
     if (group && (j_eq(p, "passthrough", "1") || j_eq(p, "isolation", "auto"))) l->blend = B_PASS;
     l->lock = j_eq(p, "edit-locked", "true") || j_eq(p, "locked", "1"), l->clip = j_eq(p, "pt:clip", "1") || j_eq(p, "channelflags", "1110");
     l->alock = j_eq(p, "pt:alpha-locked", "1") || j_eq(p, "channellockflags", "1110"), l->open = !j_eq(p, "pt:open", "0") && !j_eq(p, "collapsed", "1");
+    if (kr && xml_attr(p,"layerstyle",file,sizeof file)) {
+      const char *id=file+(*file=='{');
+      if (strlen(id)>=36) {
+        JLook ref={CS.nl-1}; memcpy(ref.id,id,36); put(&styles,&ref,sizeof ref);
+        if (styles.cap<0) { ok=0; break; }
+      }
+    }
     owner[depth] = CS.nl; if (j_eq(p, "selected", "true")) chosen = CS.nl;
     if (group) { char *e = strchr(p, '>'); if (!kr && e && e[-1] != '/') depth++; continue; }
     int x = j_num(p, "x", 0), y = j_num(p, "y", 0);
@@ -739,24 +855,20 @@ static int j_archive(const char *name, const u8 *d, int n) {
     if (ok && kr) ok = j_klayer(d, n, root, p, l, file, x, y);
     else if (ok && (ok = j_getpng(d, n, file, &m))) cel_blit(l->k->c, &m, x, y), free(m.p), m.p = 0;
   }
-  j_reverse(), D.f = CL(D.f, 0, CS.nf - 1), ok = j_end(ok, bg);
-  if (ok && !as_image() && chosen > 0 && chosen <= CS.nl) D.lay = CS.nl - chosen;
+  if (ok && styles.n) ok=j_styles(d,n,root,styles);
+  free(styles.p);
+  j_reverse(), D.f = CL(D.f, 0, CS.nf - 1), ok = j_finish(ok && j_reduce(),bg,chosen>0?CS.nl+1-chosen:0);
 flat:
   free(xml);
   return ok || (j_getpng(d, n, "mergedimage.png", &m) && j_flat(&m));
 }
 
-static int j_motion(const Layer *l, int f) {
-  if (!f) return 1;
-  if (!l->nk) return 0;
-  Key *k = key_at((Layer *)l, f); if (!k) return 0;
-  if (k->f == f || (k->tween && k < l->k + l->nk - 1)) return 1;
-  FR(i, k->c ? k->c->ns : 0) if (k->c->s[i].kind == S_SYM) return 1;
-  return 0;
+static int j_baked(const Layer *l) {
+  return l->mask && !l->mhide && l->style && !l->style->mute && ls_pad(l->style,1);
 }
 static int j_kout(Zip *z, const char *file, int i, int f, const u8 *mask) {
   int x = 0, y = 0, size = mask ? 1 : 4, count = 0;
-  Img m = mask ? (Img){0,D.w,D.h} : i < 0 ? (Img){0} : j_paint(i, f, &x, &y, 1);
+  Img m = mask ? (Img){0,D.w,D.h} : i < 0 ? (Img){0} : j_paint(i,f,&x,&y,!j_baked(CS.l+i));
   if (!mask && i >= 0 && !m.p) return 0;
   Buf a = {0}; char path[160];
   putfmt(&a, "VERSION 2\nTILEWIDTH 64\nTILEHEIGHT 64\nPIXELSIZE %d\nDATA 000000\n", size); int at = a.n - 7;
@@ -783,7 +895,26 @@ static int j_kmask(Zip *z, Buf *xml, int i, const u8 *m, int hide) {
   putfmt(xml, "<mask name=\"%s\" filename=\"mask%d\" nodetype=\"%smask\" x=\"0\" y=\"0\" visible=\"%d\" locked=\"0\" active=\"1\"/>\n", sel ? "Selection" : "Mask", i+1, sel ? "selection" : "transparency", !hide);
   return j_kout(z, file, i, 0, m);
 }
+static int j_clock(int **at) {
+  int n=CS.nf;
+  if (!v_export(1000000)) return 0;
+  if (n<2 || (!v_clock() && D.fps>=1)) return MAX(1,(int)roundf(D.fps));
+  int *t=*at=calloc(n+1,sizeof *t); if (!t) return 0;
+  double sec=timeline_elapsed(n);
+  int hz=1,cap=CL(floor(1000000./sec),1,1000);
+  for (int i=0;i<n && hz<cap;i++) {
+    VDelay d=v_exact(i);
+    u32 q=d.n && d.d ? d.d : 100; q/=v_gcd(q,d.n?d.n:1);
+    hz=MIN((u32)cap,hz/v_gcd(hz,q)*q);
+  }
+  sec=0;
+  FR(i,n) { sec+=timeline_seconds(i); t[i+1]=CL(round(sec*hz),t[i]+1,1000001-n+i); }
+  return hz;
+}
 static int j_kra_save(Buf *b) {
+  int *at=0,hz=j_clock(&at),anchor=D.lay;
+  if (!hz) return 0;
+  if (CS.nf>1 && ((unsigned)anchor>=(u32)CS.nl || CS.l[anchor].kind==L_FOLDER)) FR(i,CS.nl) if (CS.l[i].kind!=L_FOLDER) { anchor=i; break; }
   Zip z = {0}; Buf a = {0}; int depth = 0, ok = 1;
   zip_add(&z, "mimetype", "application/x-krita", 19, 1);
   putfmt(&a, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE DOC PUBLIC '-//KDE//DTD krita 2.0//EN' 'http://www.calligra.org/DTD/krita-2.0.dtd'>\n<DOC xmlns=\"http://www.calligra.org/DTD/krita\" syntaxVersion=\"2.0\" editor=\"Krita\"><IMAGE name=\"Paint\" mime=\"application/x-kra\" width=\"%d\" height=\"%d\" colorspacename=\"RGBA\" x-res=\"96\" y-res=\"96\"><layers>\n", D.w, D.h);
@@ -797,29 +928,31 @@ static int j_kra_save(Buf *b) {
     if (i == D.lay) putfmt(&a, " selected=\"true\"");
     if (!dir) {
       Buf seq = {0}; char name[96]; int count = 0;
-      for (int f = 0; ok && f < CS.nf; f++) if (j_motion(l, f)) {
+      for (int f=0; ok && f<CS.nf; f=v_next(l,f)) {
         snprintf(name, sizeof name, count ? "layer%d.f%d" : "layer%d", num, count + 1), count++;
         ok = j_kout(&z, name, i, f, 0);
         if (count == 1) putfmt(&seq, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE keyframes PUBLIC '-//KDE//DTD krita-keyframes 1.0//EN' 'http://www.calligra.org/DTD/krita-keyframes-1.0.dtd'>\n<keyframes xmlns=\"http://www.calligra.org/DTD/krita-keyframes\"><channel name=\"content\">");
-        putfmt(&seq, "<keyframe frame=\"%s\" time=\"%d\"><offset x=\"0\" y=\"0\" type=\"point\"/></keyframe>\n", name, f);
+        putfmt(&seq, "<keyframe frame=\"%s\" time=\"%d\"><offset x=\"0\" y=\"0\" type=\"point\"/></keyframe>\n", name, at?at[f]:f);
       }
-      if (count > 1) {
+      if (seq.cap<0) ok=0;
+      if (ok && (count>1 || (i==anchor && CS.nf>1))) {
         putfmt(&a, " keyframes=\"layer%d.keyframes.xml\" intimeline=\"1\"", num), putfmt(&seq, "</channel></keyframes>");
         snprintf(name, sizeof name, "Paint/layers/layer%d.keyframes.xml", num), zip_add(&z, name, seq.p, seq.n, 0);
       }
-      free(seq.p); if (seq.cap < 0) ok = 0;
+      free(seq.p);
     }
     if (!dir && !l->mask) putfmt(&a, "/>\n");
     else {
       putfmt(&a, ">\n");
       putfmt(&a, dir ? "<layers>\n" : "<masks>\n");
-      if (l->mask) ok = ok && j_kmask(&z, &a, i, l->mask, l->mhide);
+      if (l->mask) ok = ok && j_kmask(&z,&a,i,l->mask,l->mhide || j_baked(l));
       if (dir) depth++; else putfmt(&a, "</masks></layer>\n");
     }
   }
   while (depth-- > 0) putfmt(&a, "</layers></layer>\n");
   putfmt(&a, "</layers><ProjectionBackgroundColor ColorData=\"AAAAAA==\"/>\n");
-  if (CS.nf > 1) putfmt(&a, "<animation><framerate type=\"value\" value=\"%d\"/><range from=\"0\" type=\"timerange\" to=\"%d\"/><currentTime type=\"value\" value=\"%d\"/></animation>", (int)roundf(D.fps),CS.nf-1,D.f);
+  if (CS.nf > 1) putfmt(&a, "<animation><framerate type=\"value\" value=\"%d\"/><range from=\"0\" type=\"timerange\" to=\"%d\"/><currentTime type=\"value\" value=\"%d\"/></animation>", hz,(at?at[CS.nf]:CS.nf)-1,at?at[D.f]:D.f);
+  free(at);
   putfmt(&a, "</IMAGE></DOC>\n");
   if (ok && a.cap >= 0) zip_add(&z, "maindoc.xml", a.p, a.n, 0), ok = j_preview(&z, "preview.png");
   return free(a.p), zip_end(&z), *b = z.b, ok && a.cap >= 0 && b->cap >= 0;

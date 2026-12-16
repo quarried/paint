@@ -84,9 +84,26 @@ static void vg_path(Buf *b,const Shape *src,M k,float alpha,int *count) {
       putfmt(b,"\" stroke-dashoffset=\"%.9g\"",q->offset);
     }
   }
+  const LineStyle *p=&src->stroke;
+  if(src->line.kind && (p->placement || p->profile || p->head || p->tail || p->headscale || p->tailscale))
+    putfmt(b," data-nib=\"%d %d %d %d %.9g %.9g\"",p->placement,p->profile,p->head,p->tail,p->headscale,p->tailscale);
   if (alpha*s->alpha != 1) putfmt(b," opacity=\"%.9g\"",alpha*s->alpha);
   if (!s->nonzero && !text) putfmt(b," fill-rule=\"evenodd\"");
   if (text) putfmt(b," data-align=\"%d\" data-font=\"%x\" data-track=\"%.9g\" data-leading=\"%.9g\"",s->align,s->font,s->track,s->leading);
+  if(text) {
+    TypeStyle a=s->type;
+    const TypeCurve *c=s->curve;
+    if(c) {
+      putfmt(b," data-curve=\"%.9g %.9g %d %d",c->len,c->offset,c->closed,c->reverse);
+      FR(i,T_SAMPLES+1)putfmt(b," %.9g %.9g",c->p[i].x,c->p[i].y);
+      put8(b,'"');
+    }
+    if(a.flags || *s->runs || a.sx || a.sy || a.shift || a.word || a.bend || a.indent || a.gap) {
+      putfmt(b," data-type=\"%d %.9g %.9g %.9g %.9g %.9g %.9g %.9g",a.flags,a.sx,a.sy,a.shift,a.word,a.bend,a.indent,a.gap);
+      for(int i=0;i<LEN(s->runs)&&s->runs[i];i++)putfmt(b," %u",s->runs[i]);
+      put8(b,'"');
+    }
+  }
   if (ink && s->line.kind)putfmt(b," data-edge=\"%.9g\"",s->width);
   if (text) putfmt(b, " data-size=\"%.9g\" data-text=\"",s->size), j_escape(b,t_str(s)), put8(b,'"');
   putfmt(b, " d=\"");
@@ -153,18 +170,38 @@ static void vg_layers(Buf *b, int lo, int hi, int f, int *count, int depth,VGIns
   for (int i = lo, j; i < hi && b->cap >= 0; i = j+1) {
     j = r_next(CS.l,i,hi,d); Layer *l = CS.l+j; int dir = l->kind == L_FOLDER;
     Cel *c = 0; M k = ID; float a = 1; int path = l->kind == L_VECTOR && key_eval(l,f,&c,&k,&a);
-    int mask=0;
-    if(l->mask) {
+    int mask=0,clip=0,vm=l->path.c && !l->phide && l->pdensity;
+    int simple=vm && l->pdensity==100 && !l->pinvert && !l->pfeather && l->path.c->ns;
+    if(simple)FR(n,l->path.c->ns)if(l->path.c->s[n].pathop)simple=0;
+    if(simple) {
+      clip=++*count,vm=0;
+      putfmt(b,"<defs><clipPath id=\"v%d\">",clip);
+      FR(n,l->path.c->ns) {
+        Shape q=l->path.c->s[n];
+        q.closed=1;
+        putfmt(b,"<path clip-rule=\"%s\"",q.nonzero?"nonzero":"evenodd"),vg_xform(b,q.m);
+        putfmt(b," d=\""),vg_geometry(b,&q),putfmt(b,"\"/>");
+      }
+      putfmt(b,"</clipPath></defs>\n");
+    }
+    if(l->mask || vm) {
       mask=++*count;
       Img m={malloc((size_t)D.w*D.h*4),D.w,D.h};
       if(!m.p){b->cap=-1;return;}
-      FR(n,D.w*D.h)m.p[n]=0xffffff|(u32)l->mask[n]<<24;
+      u8 *a=(u8 *)m.p;
+      if(vm && !path_clip(l,ID,0,a)){free(m.p);b->cap=-1;return;}
+      for(int n=D.w*D.h-1;n>=0;n--) {
+        int v=vm?a[n]:255;
+        if(l->mask && (!vm || !l->mhide))v=(v*l->mask[n]+127)/255;
+        m.p[n]=0xffffff|(u32)v<<24;
+      }
       putfmt(b,"<defs><mask id=\"m%d\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"%d\" height=\"%d\" mask-type=\"alpha\">",mask,D.w,D.h);
       vg_image(b,m,0,0),putfmt(b,"</mask></defs>\n");
     }
     putfmt(b,"<g inkscape:groupmode=\"layer\" inkscape:label=\""),j_escape(b,l->name);
     putfmt(b,"\" data-kind=\"%d\" data-blend=\"%d\"",dir ? L_FOLDER : path ? L_VECTOR : L_RASTER,l->blend);
-    if(mask)putfmt(b," %s=\"url(#m%d)\"",l->mhide?"data-mask-hidden":"mask",mask);
+    if(mask)putfmt(b," %s=\"url(#m%d)\"",l->mhide && !vm?"data-mask-hidden":"mask",mask);
+    if(clip)putfmt(b," clip-path=\"url(#v%d)\"",clip);
     if (l->clip) putfmt(b," data-clip=\"1\"");
     if (l->lock) putfmt(b," data-lock=\"1\"");
     if (!l->vis) putfmt(b," display=\"none\"");
@@ -199,7 +236,7 @@ static void vg_layers(Buf *b, int lo, int hi, int f, int *count, int depth,VGIns
         if(group)putfmt(b,"</g>\n");
       }
     } else {
-      int x, y; Img m = j_paint(j,f,&x,&y,1);
+      int x, y; Img m = j_paint(j,f,&x,&y,2);
       vg_image(b,m,x,y);
     }
     putfmt(b,"</g>\n");
@@ -843,6 +880,14 @@ static int vg_masks(VG *g,VGState v,int at,int clip,int mask,int depth) {
   return vg_mask(g,v,at,clip,1,depth)&&vg_mask(g,v,at,mask,0,depth);
 }
 static int vg_center(Shape *q,const char *tag) {
+  char nib[128];
+  if(q->kind==S_PATH && xml_attr(tag,"data-nib",nib,sizeof nib)) {
+    const char *u=nib;float v[6]={0};
+    FR(i,6)if(!vg_value(&u,v+i))break;
+    q->stroke.placement=CL(v[0],0,2),q->stroke.profile=CL(v[1],0,5);
+    q->stroke.head=CL(v[2],0,5),q->stroke.tail=CL(v[3],0,5);
+    q->stroke.headscale=CL(v[4],0,3),q->stroke.tailscale=CL(v[5],0,3);
+  }
   char h[16];
   if(q->kind!=S_PATH || q->line.kind || !q->fill.kind || !xml_attr(tag,"data-pen",h,sizeof h))return 0;
   char *d=vg_large(tag,"d");
@@ -969,6 +1014,30 @@ static int vg_visit(VG *g,int i,VGState v,int depth) {
     t_assign(&q,label);
     q.kind=S_TEXT, q.align=CL((int)j_num(s,"data-align",v.align),0,2), q.size=CL(vg_number(&t,"data-size",v.size),.1f,10000);
     q.track=CL(j_num(s,"data-track",0),-1,1), q.leading=CL(j_num(s,"data-leading",0),0,5);
+    if(own && xml_attr(s,"data-curve",label,sizeof label)) {
+      const char *u=label;
+      TypeCurve c={0};
+      float loop=0,reverse=0;
+      int ok=vg_value(&u,&c.len) && vg_value(&u,&c.offset) && vg_value(&u,&loop) && vg_value(&u,&reverse);
+      c.closed=!!loop,c.reverse=!!reverse;
+      FR(i,T_SAMPLES+1)ok=ok && vg_value(&u,&c.p[i].x) && vg_value(&u,&c.p[i].y);
+      if(ok && t_validcurve(&c))q.curve=r_dup(&c,sizeof c);
+    }
+    char attrs[288];
+    if(xml_attr(s,"data-type",attrs,sizeof attrs)) {
+      const char *u=attrs;
+      float z[8]={0};
+      FR(i,8)if(!vg_value(&u,z+i))break;
+      q.type=(TypeStyle){CL(z[1],0,5),CL(z[2],0,5),CL(z[3],-4,4),CL(z[4],-4,4),CL(z[5],-4,4),CL(z[6],-8,8),CL(z[7],0,8),CL(z[0],0,255)};
+      FR(i,LEN(q.runs)) {
+        float r;
+        char *end;
+        r=strtod(vg_space(u),&end);
+        if(!(r>=256 && r<T_MAX*256))break;
+        u=end;
+        q.runs[i]=(u32)r;
+      }
+    }
     if (xml_attr(s,"data-font",a,sizeof a)) q.font = (u32)strtoul(a,0,16);
     else if (vg_prop(&t,"font-family",a,sizeof a)) { FR(k,font_count) if (!strcmp(font_names[k],a)) q.font = font_id(k); }
     if (text) {

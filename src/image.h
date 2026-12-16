@@ -2062,7 +2062,7 @@ static void i2_lzw(Buf *b, const u8 *px, int n, int mb) {
   i2_out(&s, clr + 1, sz), i2_out(&s, 0, -1), free(key);
 }
 
-static int i2_gifpg(Buf *b, const Img *m, int delay, int x, int y, u32 plays) {
+static int i2_gifpg(Buf *b, const Img *m, int delay, int x, int y, u32 plays, int keep) {
   int n = m->w * m->h, t = delay >= 0 && D.bg >> 24 < 255, bits = 1, local = !!b->n; u32 pal[256] = {0}; u8 *ix = malloc(n); if (!ix) return 0;
   if (!t) FR(i, n) t |= m->p[i] >> 24 < 128;
   int np = i2_quant(m, pal, ix, t); if (!np) return free(ix), 0;
@@ -2072,13 +2072,13 @@ static int i2_gifpg(Buf *b, const Img *m, int delay, int x, int y, u32 plays) {
     FR(i, 1 << bits) put(b, pal + i, 3);
     if (delay>=0 && plays!=1) put(b,"\x21\xff\13NETSCAPE2.0\3\1",16),put16(b,plays ? MIN(65535u,plays-1) : 0),put8(b,0);
   }
-  if (t || delay >= 0) put(b, "\x21\xf9\4", 3), put8(b, delay < 0 ? 1 : t ? 9 : 4), put16(b, MAX(0, delay)), put16(b, 0);
+  if (t || delay >= 0) put(b, "\x21\xf9\4", 3), put8(b, delay < 0 ? 1 : !t ? 4 : keep ? 5 : 9), put16(b, MAX(0, delay)), put16(b, 0);
   put8(b, 0x2c), put16(b, x), put16(b, y), put16(b, m->w), put16(b, m->h), put8(b, local ? 127 + bits : 0);
   if (local) FR(i, 1 << bits) put(b, pal + i, 3);
   if (b->cap>=0) i2_lzw(b,ix,n,MAX(bits,2));
   return free(ix),b->cap>=0 && io_ok();
 }
-static void i2_wgif(Buf *b, Img *m) { if (i2_gifpg(b, m, -1, 0, 0, 1)) put8(b, 0x3b); }
+static void i2_wgif(Buf *b, Img *m) { if (i2_gifpg(b, m, -1, 0, 0, 1, 0)) put8(b, 0x3b); }
 static int i2_pack(Buf *b, const u8 *p, int n, int mode) {
   int count = 0;
   for (int i=0,j; i<n; i=j) {

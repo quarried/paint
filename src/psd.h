@@ -27,20 +27,30 @@ static int p_emit(Buf *b, const Img *m, int first, int nc, int big) {
   }
   return b->n - start;
 }
+#include "psdmask.h"
+static void pe_ranges(Buf *,const LayerStyle *),pe_write(Buf *,int,const LayerStyle *),pe_patterns(Buf *);
 static void p_record(Buf *b, Buf *data, int i, int type, int big) {
   const Layer *l = type == 3 ? &(Layer){.name = "</Layer group>", .op = 255, .vis = 1} : J_LAY(i);
-  int x = 0, y = 0; Img a = type ? (Img){0} : j_paint(i, D.f, &x, &y, 1);
+  int x = 0, y = 0; Img a = type ? (Img){0} : j_paint(i, D.f, &x, &y, 2);
   if (!type && !a.p) { b->cap = -1; return; }
-  put32b(b, y), put32b(b, x), put32b(b, y + a.h), put32b(b, x + a.w), put16b(b, 4 + !!l->mask);
+  u8 *mask=l->mask;
+  if(!mask && l->path.c) {
+    Layer q=*l;q.pdensity=100,q.pfeather=0;
+    mask=r_mask(0);
+    if(!mask || !path_clip(&q,ID,0,mask)){free(a.p);r_unmask(mask);b->cap=-1;return;}
+  }
+  put32b(b, y), put32b(b, x), put32b(b, y + a.h), put32b(b, x + a.w), put16b(b, 4 + !!mask);
   FR(k, 4) { put16b(b, k - 1); if (big) put32b(b, 0); put32b(b, p_emit(data, &a, k - 1, 1, big)); }
-  if (l->mask) { put16b(b, -2); if (big) put32b(b, 0); put32b(b, p_emit(data, &(Img){(u32 *)l->mask, D.w, D.h}, -2, 1, big)); }
+  if (mask) { put16b(b, -2); if (big) put32b(b, 0); put32b(b, p_emit(data, &(Img){(u32 *)mask, D.w, D.h}, -2, 1, big)); }
+  if(mask!=l->mask)r_unmask(mask);
   free(a.p), put(b, "8BIM", 4), put(b, type ? "norm" : p_blend[l->blend], 4), put8(b, l->op), put8(b, l->clip), put8(b, 8 | l->alock | !l->vis << 1 | (type ? 16 : 0)), put8(b, 0);
   int extra = p_mark(b, 0), n = strlen(l->name);
-  if (l->mask) put32b(b, 20), put(b, 0, 8), put32b(b, D.h), put32b(b, D.w), put8(b, 0), put8(b, l->mhide ? 2 : 0), put16b(b, 0);
-  else put32b(b, 0);
-  put32b(b, 0), put8(b, n), put(b, l->name, n), put(b, 0, (3 - n) & 3);
+  pm_header(b,l);
+  pe_ranges(b,l->style), put8(b, n), put(b, l->name, n), put(b, 0, (3 - n) & 3);
+  pe_write(b,i,l->style);
   if (type) put(b, "8BIMlsct", 8), put32b(b, 12), put32b(b, type), put(b, "8BIM", 4), put(b, p_blend[l->blend], 4);
   if (l->lock || l->alock) put(b, "8BIMlspf", 8), put32b(b, 4), put32b(b, (l->lock ? 0x80000000u : 0) | l->alock);
+  pm_write(b,l);
   put(b, "8BIMluni", 8); int a0 = p_mark(b, 0), words = c_u16(0, l->name) - 1;
   put32b(b, words), c_u16(b, l->name);
   if (!(words & 1) && b->cap >= 0) b->n -= 2;
@@ -66,15 +76,17 @@ static int p_save(Buf *b, int big) {
   put(b, "8BPS", 4), put16b(b, big + 1), put(b, 0, 6), put16b(b, 3 + alpha), put32b(b, D.h), put32b(b, D.w), put16b(b, 8), put16b(b, 3), put(b, 0, 8);
   int outer = p_mark(b, big), inner = p_mark(b, big);
   if (!p_layer_data(b, big, alpha)) return 0;
-  p_len(b, inner), put32b(b, 0), p_len(b, outer);
+  p_len(b, inner), put32b(b, 0), pe_patterns(b), p_len(b, outer);
   Img m = i2_flat(); if (!m.p) return 0;
   return p_emit(b, &m, 0, 3 + alpha, big), free(m.p), b->cap >= 0 && io_ok();
 }
 static int p_psd(Buf *b) { return p_save(b, 0); }
 static int p_psb(Buf *b) { return p_save(b, 1); }
-typedef struct { int big, w, h, depth, mode, nc, alpha, fx, preview; u32 pal[256]; } PFile;
+typedef struct { int big, w, h, depth, mode, nc, alpha, fx, preview; u32 pal[256]; Rd patterns; } PFile;
 typedef struct {
+  Rd path; int pdensity,mchannel; float pfeather;
   R box, mr; int op, flags, type, mode, clip, nc, id[64], size[64], lock, bg, mf, density; char name[128];
+  Rd style,legacy,ranges; int fill;
 } PLayer;
 static int p_size(Rd *r, int big) {
   if (big && rd32b(r)) return r->err = 1, -1;
@@ -111,25 +123,40 @@ static int p_info(Rd *r, PLayer *l, PFile *p) {
   const u8 *sig = rdn(r, 4); if (!sig || memcmp(sig, "8BIM", 4)) return 0;
   const u8 *blend = rdn(r, 4); l->mode = p_mode(blend); if (blend && !l->mode && memcmp(blend,"norm",4)) p->fx = 1;
   l->op = rd8(r), l->clip = !!rd8(r), l->flags = rd8(r), rd8(r);
-  Rd ext = p_read(r, 0), mask = p_read(&ext, 0); l->density = 255;
+  Rd ext = p_read(r, 0), mask = p_read(&ext, 0); l->pdensity=l->density=255,l->mchannel=-2;
   if (mask.n >= 18) {
     l->mr = p_box(&mask), l->bg = rd8(&mask), l->mf = rd8(&mask);
-    if ((l->mf & 16) && mask.n > 19 && (rd8(&mask) & 1)) l->density = rd8(&mask);
+    int flags=l->mf,real=0;
+    FR(i,l->nc)if(l->id[i]==-3)real=1;
+    if(real && mask.n>=36) {
+      int f=rd8(&mask),bg=rd8(&mask); R a=p_box(&mask);
+      if(flags&8)l->mr=a,l->mf=f,l->bg=bg,l->mchannel=-3;
+    }
+    if(flags&16) {
+      int bits=rd8(&mask);
+      if(bits&1)l->density=rd8(&mask);
+      if(bits&2)rdn(&mask,8);
+      if(bits&4)l->pdensity=rd8(&mask);
+      if(bits&8){double f=rdf64b(&mask);l->pfeather=f>0?MIN(f,250):0;}
+    }
     if (mask.err) return 0;
   }
-  p_read(&ext, 0); int n = rd8(&ext); const u8 *name = rdn(&ext, n); if (!name) return 0;
+  l->fill=255,l->ranges=p_read(&ext,0); int n = rd8(&ext); const u8 *name = rdn(&ext, n); if (!name) return 0;
   memcpy(l->name, name, MIN(n, (int)sizeof l->name - 1)), rdn(&ext, (3 - n) & 3);
   Rd b; const u8 *id;
   while ((id = p_block(&ext, big, &b, 2))) {
-    const char *tags = "lfx2lfxslrFXbritlevlcurvexpAvibAhue2hue blncblwhphflmixrclrLnvrtpostthrsgrdmseleSoCoGdFlPtFlCgEdvmskvsms";
+    const char *tags = "lfx2lfxslrFXlmfxbritlevlcurvexpAvibAhue2hue blncblwhphflmixrclrLnvrtpostthrsgrdmseleSoCoGdFlPtFlCgEd";
     for (; *tags; tags += 4) if (!memcmp(id, tags, 4)) p->fx = 1;
     if (!memcmp(id,"knko",4) && b.n && *b.p) p->fx = 1;
+    if(!memcmp(id,"vmsk",4) || !memcmp(id,"vsms",4))l->path=b;
     if (!memcmp(id, "luni", 4)) { u32 k = rd32b(&b); if (k <= (u32)b.n / 2) c_utf16(&b, k, l->name, sizeof l->name); }
     if (!memcmp(id, "lsct", 4) || !memcmp(id, "lsdk", 4)) {
       l->type = rd32b(&b); if (b.n >= 12) l->mode = p_mode(b.p + 8);
     }
     if (!memcmp(id, "lspf", 4)) { u32 q = rd32b(&b); l->lock = !!(q & 0x80000002u), l->flags |= q & 1; }
-    if (!memcmp(id, "iOpa", 4) && b.n) l->op = (l->op * rd8(&b) + 127) / 255;
+    if (!memcmp(id, "iOpa", 4) && b.n) l->fill=rd8(&b);
+    if(!memcmp(id,"lfx2",4) || !memcmp(id,"lfxs",4) || !memcmp(id,"lmfx",4))l->style=b;
+    if(!memcmp(id,"lrFX",4))l->legacy=b;
   }
   return !r->err;
 }
@@ -143,9 +170,9 @@ static int p_unpack(const u8 *p, int n, u8 *d, int want) {
   }
   return j == want;
 }
-static u8 *p_samples(Rd q, const PFile *p, int w, int h, int nc) {
+static u8 *p_sample_data(Rd q,const PFile *p,int w,int h,int nc,int code) {
   if (!z_dim(w,h) || nc<1 || nc>64 || !io_ok()) return 0;
-  int bits = p->depth, pitch = (w * bits + 7) / 8, rows = h * nc, code = rd16b(&q), k;
+  int bits = p->depth, pitch = (w * bits + 7) / 8, rows = h * nc, k;
   if (q.err) return 0;
   if (MAX(w,pitch) > MEM_MAX/2/rows) return io_limit(),(u8 *)0;
   int size = pitch * rows; u8 *out = 0;
@@ -179,6 +206,10 @@ static u8 *p_samples(Rd q, const PFile *p, int w, int h, int nc) {
   }
   return out;
 }
+static u8 *p_samples(Rd q,const PFile *p,int w,int h,int nc) {
+  int code=rd16b(&q);return p_sample_data(q,p,w,h,nc,code);
+}
+#include "psdstyles.h"
 static int p_nc(int mode) { return mode == 4 ? 4 : mode == 3 || mode == 9 ? 3 : 1; }
 static float p_lab(float t) { return t > .20689655f ? t*t*t : (t - 16.f / 116) * .12841855f; }
 static int p_gamma(float f) { return f <= 0 ? 0 : f >= 1 ? 255 : (int)(255 * (f < .0031308f ? f * 12.92f : 1.055f * powf(f, 1 / 2.4f) - .055f) + .5f); }
@@ -231,14 +262,17 @@ static int p_layers(Rd r, PFile *p) {
       l = j_lay(t ? L_FOLDER : L_RASTER, *q->name ? q->name : "Layer", depth, q->mode, q->op, !(q->flags & 2));
       if (!l || !io_ok()) { ok=0; break; }
       l->clip = q->clip, l->open = t != 2, l->alock = q->flags & 1, l->lock = q->lock;
+      pe_load(l,q,p);
     }
+    if(l && q->path.p && !pm_read(l,q->path,q->pdensity,q->pfeather))p->fx=1;
     int draw = !t && !empty(isect(q->box, CANVAS));
     if (draw && !z_dim(w, h)) { ok = io_limit(); break; }
     FR(j, q->nc) {
       int id = q->id[j], len = q->size[j]; Rd chan = {rdn(&r, len), len};
       if (!chan.p) { ok = 0; break; }
       if (!len) continue;
-      if (id == -2) {
+      if (id == q->mchannel) {
+        if(l && l->path.c && (q->mf&8) && id==-2)continue;
         if ((cost += D.w*D.h)>MEM_MAX/2) { ok=io_limit(); break; }
         if (!(ok=p_mask(l,q,chan,p))) break;
         continue;
@@ -290,6 +324,7 @@ static int p_open(const char *name, const u8 *d, int n) {
   if (layer.n - layer.i >= 4) {
     p_read(&layer, 0); Rd b; const u8 *id;
     while ((id = p_block(&layer, p.big, &b, 4))) {
+      if(!memcmp(id,"Patt",4) || !memcmp(id,"Pat2",4) || !memcmp(id,"Pat3",4))p.patterns=b;
       if (!memcmp(id, p.depth == 16 ? "Lr16" : p.depth == 32 ? "Lr32" : "Layr", 4)) info = b;
       if (!memcmp(id, "Mtrn", 4) || !memcmp(id, "Mt16", 4) || !memcmp(id, "Mt32", 4)) p.alpha = 1;
     }

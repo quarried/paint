@@ -29,11 +29,15 @@ enum { TS = 64 };
 typedef struct { int rc; u32 px[TS * TS]; } Tile;
 typedef struct { float x, y, ix, iy, ox, oy, w; u8 brk; } Node;
 enum { S_PATH, S_TEXT, S_SYM };
-typedef struct { u8 cap,join,n; float limit,offset,dash[8]; } LineStyle;
+enum { TF_BOLD=1, TF_ITALIC=2, TF_UNDER=4, TF_STRIKE=8, TF_CAPS=16, TF_SMALL=32, TF_SUP=64, TF_SUB=128 };
+enum { T_SAMPLES=128 };
+typedef struct { float len,offset; u32 closed,reverse; V p[T_SAMPLES+1]; } TypeCurve;
+typedef struct { float sx,sy,shift,word,bend,indent,gap; u8 flags; } TypeStyle;
+typedef struct { u8 cap,join,n; float limit,offset,dash[8]; u8 placement,profile,head,tail; float headscale,tailscale; } LineStyle;
 typedef struct {
-  u8 kind, closed, sel, nonzero; Node *n; int nn;
+  u8 kind, closed, sel, nonzero, pathop; Node *n; int nn;
   Paint fill, line; float width;
-  char *text; float size, track, leading; u32 font; u8 align;
+  u32 runs[16]; TypeCurve *curve; char *text; float size, track, leading; u32 font; u8 align; TypeStyle type;
   int sym, sf; u8 loop;
   M m; float alpha; u32 tint;
   float blur, glow, shadow; u32 fxcol;
@@ -47,20 +51,30 @@ static char *t_copy(const char *p,int n) {
   if (r) memcpy(r,p,n),r[n]=0;
   return r;
 }
+static void t_splice(Shape *,int,int,int);
 static void t_assign(Shape *s,const char *p) {
   char *r=t_copy(p,(int)strlen(p));
-  if (r || !*p) free(s->text),s->text=r;
+  if (r || !*p) {
+    const char *old=t_str(s);
+    int a=0,b=strlen(old),c=strlen(p);
+    while(a<b && old[a]==p[a])a++;
+    while(a && (old[a]&192)==128)a--;
+    while(b>a && c>a && old[b-1]==p[c-1])b--,c--;
+    while((old[b]&192)==128 && (p[c]&192)==128)b++,c++;
+    t_splice(s,a,b,c-a),free(s->text),s->text=r;
+  }
 }
-static void shape_free(Shape *s) { free(s->n),free(s->text); }
+static void shape_free(Shape *s) { free(s->n),free(s->text),free(s->curve); }
 typedef struct { int rc; Tile **t; Shape *s; int ns; } Cel;
 enum { TW_NONE, TW_MOTION, TW_SHAPE };
 enum { ACT_NONE, ACT_STOP, ACT_GOTO };
 typedef struct { int f; Cel *c; M m; float alpha, ease; int spin; u8 tween, act; int arg; } Key;
 enum { L_RASTER, L_VECTOR, L_FOLDER };
 enum { B_NORMAL, B_MULTIPLY, B_SCREEN, B_OVERLAY, B_LUMI, B_SHADE, B_LUMISHADE, B_DARKEN, B_LIGHTEN, B_DIFF, B_HARD, B_SOFT, B_HUE, B_SAT, B_COLOR, B_DODGE, B_BURN, B_EXCLUDE, B_SUB, B_DIVIDE, B_LIGHT, B_VIVID, B_PIN, B_HMIX, B_DARKER, B_LIGHTER, B_PASS, B_N };
+#include "layerstyle.h"
 enum { FX_LIMIT=32 };
 typedef struct { u8 kind,mute; float v[3],mix; Paint ink; } Adjust;
-typedef struct { char name[24]; u8 kind, blend, op, vis, lock, alock, clip, src, depth, open, mhide, medit, nfx; Key *k; int nk; u8 *mask; Adjust *fx; } Layer;
+typedef struct { char name[24]; u8 kind, blend, op, vis, lock, alock, clip, src, depth, open, mhide, medit, nfx; Key *k; int nk; u8 *mask; Adjust *fx; LayerStyle *style; Key path; u8 phide,pedit,pinvert,pdensity; float pfeather; } Layer;
 static void fx_apply_layer(void);
 
 typedef struct { char name[24]; Layer *l; int nl, nf; } Sym;
@@ -95,7 +109,7 @@ typedef struct { int kind,pattern,opacity,scale,angle,colour,smooth,local,x,y,ra
 enum { SEL_RECT,SEL_OVAL,SEL_ROUND,SEL_ROW,SEL_COLUMN,SEL_N };
 typedef struct {
   int tool; u32 col[2]; Brush b[T_ERASER + 3]; int stab;
-  Paint fill, line; float width; int sides; float inner, radius; float tsize, track, leading; u32 font; u8 align;
+  Paint fill, line; float width; int sides; float inner, radius; float tsize, track, leading; u32 font; u8 align; TypeStyle type;
   int tol, gap, contig, alllay; float feather;
   int onion, play, loop, onion_side, onion_alpha; double t; int mods, sym;
   Brush fix[4]; int source_set; V source;
@@ -181,7 +195,7 @@ static void vec_down(float x, float y, float p), vec_move(float x, float y, floa
 static void vec_tick(double dt);
 static int vec_text(int codepoint), vec_key(int k, int mods);
 static void vec_overlay(void);
-enum {FS_INK=1,FS_FILL=2,FS_WIDTH=4,FS_STROKE=8,FS_FONT=16,FS_SIZE=32,FS_ALIGN=64,FS_SPACE=128,FS_LEAD=256,FS_EDGE=512};
+enum {FS_INK=1,FS_FILL=2,FS_WIDTH=4,FS_STROKE=8,FS_FONT=16,FS_SIZE=32,FS_ALIGN=64,FS_SPACE=128,FS_LEAD=256,FS_EDGE=512,FS_TYPE=1024,FS_TYPERESET=2048};
 static Shape *vec_sel(void);
 static void vec_order(int d), vec_group(void), vec_break(void), vec_copy(int cut), vec_paste(void), vec_selall(int on), vec_smooth(void), vec_straighten(void), vec_align(int how);
 static void tl_insert(void), tl_remove(void), tl_key(void), tl_blank(void), tl_clear(void), tl_copy(int cut), tl_paste(void), tl_reverse(void), tl_tween(int kind), tl_movekey(int lay, int from, int to);

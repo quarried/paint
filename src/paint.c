@@ -2,6 +2,7 @@
 #include "codec.h"
 #include "raster.h"
 #include "flash.h"
+#include "typepack.h"
 #include "ui.h"
 #ifdef __wasm__
 #pragma clang attribute push(__attribute__((minsize)),apply_to=function)
@@ -149,6 +150,7 @@ API(app_boot) void app_boot(int w, int h, float k, int touch) {
 #ifdef __wasm__
   offline_copy=host_offline,font_host=web_fonts;
 #endif
+  bundled_faces();
   copy_text = host_set_text, paste_text = host_get_text, r_request = host_paste, r_clipboard = send_clip, ui.touch = touch, app_init(w, h, k); if (touch) A.devices|=DEV_TOUCH; }
 API(app_mode) int app_mode(int m) { int v = i_mode; return i_mode = m, v; }
 API(app_unsaved) int app_unsaved(void) { FR(i,tb_n)if(tab_dirty(i))return 1;return 0; }
@@ -164,7 +166,7 @@ API(app_title) const char *app_title(void) {
   mod = diff, snprintf(last,sizeof last,"%s",s);
   snprintf(title, sizeof title, "%s%s - Paint", last, diff ? " *" : ""); return title;
 }
-API(app_pixels) int app_pixels(void) { return LY.kind != L_VECTOR; }
+API(app_pixels) int app_pixels(void) { return !VEC; }
 API(app_typing) int app_typing(void) { return ui.bind || ui.edit || u_typing(); }
 API(app_notice) void app_notice(int error) { toast(error == 1 ? "Local storage unavailable. Save a project to keep your work" : error == 3 ? "Clipboard unavailable. Try the keyboard shortcut" : error == 4 ? "Try installing from the browser menu" : "Could not read this file"); }
 API(app_flush) void app_flush(void) {
@@ -210,13 +212,15 @@ static void h_trackpad(void) {
     SDL_Event e = {0}; e.wheel.mouse_x = p.x, e.wheel.mouse_y = p.y;
     switch (n.type) {
       case NSEventTypeLeftMouseDown:
+        if(n.subtype==NSEventSubtypeTabletPoint)return n;
         e.type = h_evt+1, e.wheel.which = !!(n.associatedEventsMask & NSEventMaskPressure), e.wheel.x = e.wheel.which ? -1 : 1;
         SDL_PushEvent(&e); return n;
       case NSEventTypePressure:
         if (n.stage <= 0) return n;
-        e.type = h_evt+1, e.wheel.which = 2, e.wheel.x = n.stage>1 ? 1 : n.pressure; break;
+        e.type = h_evt+1, e.wheel.which = 2, e.wheel.x = n.stage>1 ? 1 : CL(n.pressure,0,1); break;
       case NSEventTypeScrollWheel:
         if (!n.hasPreciseScrollingDeltas) return n;
+        if (!n.scrollingDeltaX && !n.scrollingDeltaY) return nil;
         e.type = h_evt+2, e.wheel.x = -n.scrollingDeltaX, e.wheel.y = -n.scrollingDeltaY; break;
       case NSEventTypeMagnify: e.type = h_evt+3, e.wheel.x = MAX(.05f,1+n.magnification); break;
       case NSEventTypeRotate: e.type = h_evt+3, e.wheel.x = 1, e.wheel.y = -.01745329252f*n.rotation; break;
@@ -489,32 +493,186 @@ static int key(SDL_Keycode k) {
   FR(i, LEN(t)) if (t[i] == k) return K_LEFT + i;
   return k >= SDLK_F1 && k <= SDLK_F12 ? K_F1 + (int)(k - SDLK_F1) : k == SDLK_KP_ENTER ? K_ENTER : k < 128 ? (int)k : 0;
 }
-static struct { SDL_FingerID id[3]; V v[3]; int n, peak, pen; float moved; Uint64 start, last; } h;
-static void h_finger(SDL_TouchFingerEvent e) {
-  int i = 0; while (i < h.n && h.id[i] != e.fingerID) i++;
-  V v = {e.x * ui.w, e.y * ui.h};
-  if (e.type == SDL_EVENT_FINGER_DOWN) {
-    if (i != h.n || i >= 3 || h.pen || (A.finger!=1 && h.last && SDL_GetTicks() - h.last < 400)) return;
-    h.id[i] = e.fingerID, h.v[i] = v;
-    if (!h.n++) h.start = SDL_GetTicks(), h.peak = 0, h.moved = 0, app_pen(0, 0, 0), app_sample(0, v.x, v.y, 1, 0,0,DEV_TOUCH,e.timestamp*1e-6);
-    else if (i == 1) app_turn(), app_sample(3,0,0,0,0,0,0,0);
-    h.peak = MAX(h.peak, h.n);
-  } else if (i < h.n) {
-    if (e.type != SDL_EVENT_FINGER_MOTION) {
-      int up = e.type == SDL_EVENT_FINGER_UP;
-      h.id[i] = h.id[--h.n], h.v[i] = h.v[h.n]; if (!up) h.moved = 1e4f;
-      if (h.peak == 1) app_sample(up?2:3,v.x,v.y,1,0,0,DEV_TOUCH,e.timestamp*1e-6);
-      else if (!h.n && h.moved < 8 * ui.k && SDL_GetTicks() - h.start < 350) app_key(h.peak == 3 ? 'y' : 'z', 2, 1);
-    } else {
-      V a = h.v[i]; h.v[i] = v;
-      if (h.peak == 1) app_sample(1,v.x,v.y,1,0,0,DEV_TOUCH,e.timestamp*1e-6);
-      else if (h.n == 2) {
-        V q = h.v[!i]; h.moved += f_dist(a, v);
-        if (h.moved >= 8 * ui.k) app_nav(0,(v.x + q.x) / 2, (v.y + q.y) / 2, (v.x - a.x) / 2, (v.y - a.y) / 2, MAX(1, f_dist(v, q)) / MAX(1, f_dist(a, q)), remainderf(atan2f(v.y - q.y, v.x - q.x) - atan2f(a.y - q.y, a.x - q.x), 6.2831853f));
+static struct {
+  SDL_FingerID id[3];
+  SDL_TouchID touch;
+  V v[3],anchor[3];
+  int n,peak,drag,mouse,force;
+  float pressure;
+  Uint64 start,last,precise;
+  SDL_MouseID wheel;
+} h;
+static struct {
+  SDL_PenID id;
+  Uint64 stamp;
+  unsigned seen;
+  int down,contact,eraser,mods,btn,measured;
+  SDL_PenInputFlags state;
+  float x,y,a[SDL_PEN_AXIS_COUNT];
+} hp;
+static void h_flushpen(void) {
+  if(!hp.seen)return;
+  hp.seen=0;
+  int down=hp.contact;
+  hp.contact=0;
+  if(h.mouse || (!down && h.n))return;
+  if(h.n)app_sample(3,0,0,0,0,0,0,0),h.n=0;
+  if(down) {
+    int erase=hp.eraser || (hp.state&SDL_PEN_INPUT_ERASER_TIP);
+#ifdef _WIN32
+    erase|=!!(hp.state&SDL_PEN_INPUT_BUTTON_2);
+#endif
+    hp.btn=erase?5:hp.state&SDL_PEN_INPUT_BUTTON_1?2:0,hp.down=1;
+  }
+  h.last=hp.stamp;
+  app_device(hp.id);
+  float r=hp.a[SDL_PEN_AXIS_ROTATION];
+  app_pen(hp.a[SDL_PEN_AXIS_XTILT],hp.a[SDL_PEN_AXIS_YTILT],r<0?r+360:r);
+  app_sample(!down,hp.x,hp.y,hp.measured?hp.a[SDL_PEN_AXIS_PRESSURE]:ui.dlg==DLG_PEN?0:1,hp.btn,hp.mods,DEV_PEN,hp.stamp*1e-6);
+}
+static void h_stylus(const SDL_Event *e,float k,int m) {
+  SDL_PenID id=e->pproximity.which;
+  Uint64 stamp=e->common.timestamp;
+  int type=e->type;
+  if(type==SDL_EVENT_PEN_PROXIMITY_IN || type==SDL_EVENT_PEN_PROXIMITY_OUT || type==SDL_EVENT_PEN_UP || id!=hp.id) {
+    h_flushpen();
+    if(hp.down && id!=hp.id)return;
+    if(type==SDL_EVENT_PEN_PROXIMITY_OUT || type==SDL_EVENT_PEN_UP) {
+      if(id!=hp.id)return;
+      if(hp.down) {
+        int up=type==SDL_EVENT_PEN_UP && isfinite(e->ptouch.x+e->ptouch.y);
+        h.last=stamp;
+        app_sample(2,up?e->ptouch.x*k:hp.x,up?e->ptouch.y*k:hp.y,0,hp.btn,m,DEV_PEN,stamp*1e-6);
+        hp.down=hp.btn=hp.eraser=0,hp.a[SDL_PEN_AXIS_PRESSURE]=0;
       }
+      if(type==SDL_EVENT_PEN_PROXIMITY_OUT)hp=(__typeof__(hp)){0},app_pen(0,0,0);
+      return;
+    }
+    if(id!=hp.id)hp=(__typeof__(hp)){.id=id};
+    if(type==SDL_EVENT_PEN_PROXIMITY_IN)return;
+  }
+  int motion=type==SDL_EVENT_PEN_MOTION,contact=type==SDL_EVENT_PEN_DOWN;
+  int axis=type==SDL_EVENT_PEN_AXIS?(int)e->paxis.axis:-1;
+  if(type==SDL_EVENT_PEN_AXIS && ((unsigned)axis>SDL_PEN_AXIS_ROTATION || axis==SDL_PEN_AXIS_DISTANCE || !isfinite(e->paxis.value)))return;
+  unsigned bit=motion?1:contact?2:axis>=0?4u<<axis:0;
+  float x=e->pmotion.x*k,y=e->pmotion.y*k;
+  if(!isfinite(x+y))return;
+  if(hp.seen && (stamp-hp.stamp>100000 || (hp.seen&bit) || (!hp.contact && (x!=hp.x||y!=hp.y))))h_flushpen();
+  if(!hp.seen || motion)hp.x=x,hp.y=y;
+  hp.state=e->pmotion.pen_state;
+  if(axis>=0) {
+    hp.a[axis]=e->paxis.value;
+    if(axis==SDL_PEN_AXIS_PRESSURE && e->paxis.value>0)hp.measured=1;
+  }
+  if(contact)hp.contact=!hp.down,hp.eraser=e->ptouch.eraser;
+  if(!hp.seen)hp.stamp=stamp,hp.mods=m;
+  hp.seen|=bit;
+}
+static void h_finger(SDL_TouchFingerEvent e,int mods) {
+  if(hp.down || h.mouse || e.touchID==SDL_MOUSE_TOUCHID || e.touchID==SDL_PEN_TOUCHID || (h.n && h.touch!=e.touchID))return;
+  int i=0;while(i<h.n && h.id[i]!=e.fingerID)i++;
+  V v={e.x*ui.w,e.y*ui.h};
+  Uint64 t=e.timestamp;
+  float p=e.pressure>0?e.pressure:1;
+  if(e.type==SDL_EVENT_FINGER_DOWN) {
+    if(i!=h.n || i>=3 || (A.finger!=1 && h.last && t<h.last+400000000))return;
+    if(!i && SDL_GetTouchDeviceType(e.touchID)>SDL_TOUCH_DEVICE_DIRECT)return;
+    h.id[i]=e.fingerID,h.v[i]=h.anchor[i]=v,h.n++;
+    if(!i) {
+      h.touch=e.touchID,h.start=t,h.peak=h.drag=0;
+      app_pen(0,0,0),app_sample(0,v.x,v.y,p,0,mods,DEV_TOUCH,t*1e-6);
+    } else if(i==1) {
+      h.anchor[0]=h.v[0],app_turn();
+      if(h.peak==1)app_sample(3,0,0,0,0,0,0,0);
+    }
+    h.peak=MAX(h.peak,h.n);
+  } else if(i<h.n) {
+    h.v[i]=v;
+    if(!h.drag && f_dist(h.anchor[i],v)>=8*ui.ds)h.drag=1;
+    if(e.type!=SDL_EVENT_FINGER_MOTION) {
+      int up=e.type==SDL_EVENT_FINGER_UP;
+      h.id[i]=h.id[--h.n],h.v[i]=h.v[h.n],h.anchor[i]=h.anchor[h.n];
+      if(h.n==2)h.anchor[0]=h.v[0],h.anchor[1]=h.v[1];
+      if(!up)h.drag=1;
+      if(h.peak==1)app_sample(up?2:3,v.x,v.y,p,0,mods,DEV_TOUCH,t*1e-6);
+      else if(!h.n && !h.drag && t-h.start<350000000)app_key(h.peak==3?'y':'z',MOD_CTRL,1);
+    } else if(h.peak==1)app_sample(1,v.x,v.y,p,0,mods,DEV_TOUCH,t*1e-6);
+    else if(h.n==2 && h.drag) {
+      V a=f_add(h.anchor[1],h.anchor[0],-1),b=f_add(h.v[1],h.v[0],-1);
+      V c=f_lv(h.anchor[0],h.anchor[1],.5f),d=f_lv(h.v[0],h.v[1],.5f);
+      float len=hypotf(a.x,a.y),now=hypotf(b.x,b.y);
+      int apart=MIN(len,now)>=4*ui.ds;
+      app_nav(0,d.x,d.y,d.x-c.x,d.y-c.y,apart?now/len:1,apart?atan2f(a.x*b.y-a.y*b.x,a.x*b.x+a.y*b.y):0);
+      h.anchor[0]=h.v[0],h.anchor[1]=h.v[1];
     }
   }
 }
+static void h_mouseup(float x,float y,int m,double ms) {
+  app_sample(2,x,y,1,h.mouse-1,m,h.force,ms);
+  h.mouse=h.force=0,SDL_CaptureMouse(false);
+}
+static int h_input(const SDL_Event *e,float k,int m) {
+  if(e->type>=SDL_EVENT_PEN_PROXIMITY_IN && e->type<=SDL_EVENT_PEN_AXIS)return h_stylus(e,k,m),1;
+  if(hp.seen)h_flushpen();
+  Uint64 t=e->common.timestamp;
+  double ms=t*1e-6;
+  if(e->type==h_evt+1) {
+    int change=e->wheel.which==2;
+    if(change?h.mouse==SDL_BUTTON_LEFT:!h.mouse) {
+      h.pressure=e->wheel.x,h.force=e->wheel.which?DEV_FORCE:0;
+      if(change)app_sample(1,ui.x,ui.y,h.pressure,0,m,h.force,ms);
+    }
+    return 1;
+  }
+  if(e->type==h_evt+2)return app_wheel(e->wheel.mouse_x*k,e->wheel.mouse_y*k,e->wheel.x*k,e->wheel.y*k,m|MOD_PRECISE),1;
+  if(e->type==h_evt+3) {
+    if(e->wheel.which)app_turn();
+    return app_nav(1,e->wheel.mouse_x*k,e->wheel.mouse_y*k,0,0,e->wheel.x,e->wheel.y),1;
+  }
+  switch(e->type) {
+  case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+    int b=e->button.button;
+    if(h.n || hp.down || e->button.which==SDL_TOUCH_MOUSEID || e->button.which==SDL_PEN_MOUSEID || b<1 || b>3)break;
+    float x=e->button.x*k,y=e->button.y*k;
+    if(e->button.down && !h.mouse) {
+      if(b!=SDL_BUTTON_LEFT)h.force=0;
+      h.mouse=b,SDL_CaptureMouse(true),app_pen(0,0,0);
+      app_sample(0,x,y,h.force?h.pressure:1,b-1,m,h.force,ms);
+    } else if(!e->button.down && h.mouse==b)h_mouseup(x,y,m,ms);
+    break;
+  }
+  case SDL_EVENT_MOUSE_MOTION:
+    if(!h.n && !hp.down && e->motion.which!=SDL_TOUCH_MOUSEID && e->motion.which!=SDL_PEN_MOUSEID) {
+      if(h.mouse && !(e->motion.state&SDL_BUTTON_MASK(h.mouse)))h_mouseup(ui.x,ui.y,m,ms);
+      int force=h.mouse?h.force:0;
+      app_sample(1,e->motion.x*k,e->motion.y*k,force?h.pressure:1,0,m,force,ms);
+    }
+    break;
+  case SDL_EVENT_MOUSE_WHEEL: {
+    float x=e->wheel.x,y=e->wheel.y;
+    if(!x && !y)break;
+    if(x || truncf(y)!=y || (h.precise && h.wheel==e->wheel.which && t-h.precise<180000000)) {
+      h.precise=t,h.wheel=e->wheel.which,m|=MOD_PRECISE;
+    }
+    app_wheel(e->wheel.mouse_x*k,e->wheel.mouse_y*k,x*40*ui.ds,-y*40*ui.ds,m);
+    break;
+  }
+#if SDL_VERSION_ATLEAST(3,4,0)
+  case SDL_EVENT_PINCH_UPDATE:
+    if(!h.n && e->pinch.scale>0 && isfinite(e->pinch.scale)) {
+      float x,y;SDL_GetMouseState(&x,&y);app_pad(x*k,y*k,e->pinch.scale,0);
+    }
+    break;
+#endif
+  case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED:
+    h_finger(e->tfinger,m);break;
+  case SDL_EVENT_WINDOW_FOCUS_LOST:
+    h=(__typeof__(h)){0},hp=(__typeof__(hp)){0},SDL_CaptureMouse(false),app_key(0,0,0),app_pen(0,0,0);break;
+  default:return 0;
+  }
+  return 1;
+}
+
 static bool upload(SDL_Texture *t, const Frame *f, R r) {
   return SDL_UpdateTexture(t, &(SDL_Rect){r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0}, f->p + (size_t)r.y0 * f->w + r.x0, f->w * 4);
 }
@@ -545,8 +703,7 @@ int main(int argc, char **argv) {
     m_free(icon.p);
   }
   SDL_Texture *tex = 0; SDL_Cursor *cur[8]; SDL_Event e; int w, ht, run = 1, shown = 0, typing = 0, repaint = 1;
-  int force=0, mouse=0;
-  float ax[SDL_PEN_AXIS_COUNT] = {0}, pressure = 1;
+  float density=SDL_GetWindowPixelDensity(win);
 #if defined(PTM_APPLE) && defined(__OBJC__)
   host_codec = h_codec;
   @autoreleasepool { h_trackpad(); }
@@ -567,6 +724,8 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) load(argv[i],argv[i],1);
   while (run || h_pending) {
     while (SDL_PollEvent(&e)) {
+      int m=mods();
+      if(h_input(&e,density,m))continue;
       if (e.type == h_evt) {
         int code = e.user.code; u32 arg = (u32)(uintptr_t)e.user.data2;
         if (!code) load(e.user.data1, e.user.data1, (int)arg), SDL_free(e.user.data1);
@@ -579,55 +738,13 @@ int main(int argc, char **argv) {
         }
         continue;
       }
-      float k = SDL_GetWindowPixelDensity(win); int m = mods();
-      double ms=e.common.timestamp*1e-6;
-      if (e.type == h_evt+1) {
-        if (!mouse && e.wheel.which==2) continue;
-        pressure=e.wheel.x,force=e.wheel.which?DEV_FORCE:0;
-        if (mouse && e.wheel.which==2) app_sample(1,ui.x,ui.y,pressure,0,m,force,ms);
-        continue;
-      }
-      if (e.type == h_evt+2) { app_wheel(e.wheel.mouse_x*k,e.wheel.mouse_y*k,e.wheel.x*k,e.wheel.y*k,m|MOD_PRECISE); continue; }
-      if (e.type == h_evt+3) { if (e.wheel.which) app_turn(); app_nav(1,e.wheel.mouse_x*k,e.wheel.mouse_y*k,0,0,e.wheel.x,e.wheel.y); continue; }
       switch (e.type) {
       case SDL_EVENT_QUIT: case SDL_EVENT_WINDOW_CLOSE_REQUESTED: run = 0; break;
       case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+        density=SDL_GetWindowPixelDensity(win);
         SDL_GetWindowSizeInPixels(win, &w, &ht); if (w && ht) app_resize(w, ht, SDL_GetWindowDisplayScale(win)); break;
       case SDL_EVENT_RENDER_DEVICE_RESET: case SDL_EVENT_RENDER_TARGETS_RESET: SDL_DestroyTexture(tex), tex = 0, repaint = 1; break;
       case SDL_EVENT_WINDOW_EXPOSED: case SDL_EVENT_WINDOW_RESTORED: repaint = 1; break;
-      case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
-        if (e.button.which != SDL_TOUCH_MOUSEID && e.button.which != SDL_PEN_MOUSEID && !h.n && !h.pen)
-          mouse=e.button.down,SDL_CaptureMouse(mouse),app_pen(0,0,0),app_sample(!mouse*2,e.button.x*k,e.button.y*k,pressure,e.button.button-1,m,force,ms);
-        if (!e.button.down) pressure = 1,force=0;
-        break;
-      case SDL_EVENT_MOUSE_MOTION: if (e.motion.which != SDL_TOUCH_MOUSEID && e.motion.which != SDL_PEN_MOUSEID && !h.n && !h.pen) app_sample(1,e.motion.x*k,e.motion.y*k,pressure,0,m,force,ms); break;
-      case SDL_EVENT_MOUSE_WHEEL: {
-        float x = e.wheel.x, y = e.wheel.y;
-        app_wheel(e.wheel.mouse_x*k,e.wheel.mouse_y*k,x*40*k,-y*40*k,m | (truncf(x)!=x || truncf(y)!=y ? MOD_PRECISE : 0)); break;
-      }
-#if SDL_VERSION_ATLEAST(3,4,0)
-      case SDL_EVENT_PINCH_UPDATE:
-        if (!h.n) { float x,y; SDL_GetMouseState(&x,&y); app_pad(x*k,y*k,e.pinch.scale,0); } break;
-#endif
-      case SDL_EVENT_PEN_PROXIMITY_IN:
-        app_device(e.pproximity.which),memset(ax,0,sizeof ax);
-        break;
-      case SDL_EVENT_PEN_PROXIMITY_OUT:
-        if(h.pen)app_sample(2,ui.x,ui.y,0,0,m,DEV_PEN,ms);
-        h.pen=0,memset(ax,0,sizeof ax),app_pen(0,0,0);
-        break;
-      case SDL_EVENT_PEN_AXIS:
-        if ((unsigned)e.paxis.axis<SDL_PEN_AXIS_COUNT) {
-          ax[e.paxis.axis]=e.paxis.value;
-          app_pen(ax[SDL_PEN_AXIS_XTILT],ax[SDL_PEN_AXIS_YTILT],ax[SDL_PEN_AXIS_ROTATION]);
-          if (h.pen && e.paxis.axis==SDL_PEN_AXIS_PRESSURE && e.paxis.value>0) app_sample(1,e.paxis.x*k,e.paxis.y*k,e.paxis.value,0,m,DEV_PEN,ms);
-        }
-        break;
-      case SDL_EVENT_PEN_DOWN: case SDL_EVENT_PEN_UP:
-        if (h.n) app_sample(3,0,0,0,0,0,0,0), h.n = 0;
-        h.pen = e.ptouch.down, h.last = SDL_GetTicks(), app_sample(!h.pen * 2, e.ptouch.x * k, e.ptouch.y * k, ax[SDL_PEN_AXIS_PRESSURE], e.ptouch.eraser ? 5 : e.ptouch.pen_state & SDL_PEN_INPUT_BUTTON_1 ? 2 : 0,m,DEV_PEN,ms); break;
-      case SDL_EVENT_PEN_MOTION: if (!h.n) h.last = SDL_GetTicks(), app_sample(1,e.pmotion.x*k,e.pmotion.y*k,ax[SDL_PEN_AXIS_PRESSURE],0,m,DEV_PEN,ms); break;
-      case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED: if (!h.pen) h_finger(e.tfinger); break;
       case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
         int a = key(e.key.key);
         if (a == 'v' && (m & MOD_CTRL) && e.key.down && app_typing()) {
@@ -635,11 +752,11 @@ int main(int argc, char **argv) {
         } else if (a) app_key(a, m, e.key.down);
       } break;
       case SDL_EVENT_TEXT_INPUT: if(!(m&MOD_CTRL)) app_string(e.text.text); break;
-      case SDL_EVENT_WINDOW_FOCUS_LOST: h.n = h.pen = mouse = force = 0, pressure = 1, SDL_CaptureMouse(false), app_key(0, 0, 0); break;
       case SDL_EVENT_WILL_ENTER_BACKGROUND: app_flush(); break;
       case SDL_EVENT_DROP_FILE: if (e.drop.data) load(e.drop.data, e.drop.data, 0); break;
       }
     }
+    h_flushpen();
     if(!run&&!h_pending) {
       if(h_quit())break;
       run=1;

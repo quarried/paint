@@ -25,7 +25,7 @@ static void fo_update(int fresh) {
   for(int i=T_FACES;i<font_count;i++) {
     TFont *f=t_fonts+i;
     if(!fresh && f->listed)continue;
-    f->listed=font_append(&font_book,f->name,f->family,f->style,f->ps,"",0,-1,f->id);
+    f->listed=font_append(&font_book,f->name,f->family,f->style,f->ps,"",0,f->id>=0x10000 && f->id<0x10100?-2:-1,f->id);
   }
   font_order(&font_book),fo.serial++,ui_dirty();
 }

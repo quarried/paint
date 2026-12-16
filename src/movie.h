@@ -50,8 +50,20 @@ static int v_aux(Rd r, int n, int at, int delta, Buf *dst) {
       if (dst) i2_put32(dst,pos,dst->n-pos),i2_put32(dst,pos+6,count);
       continue;
     }
-    if (!type && a.n==12) a.i=12;
-    else if (type==0x2019) {
+    int frame=-1;
+    if (type==1 || type==2) {
+      frame=rd32(&a);
+      if (frame<0 || frame>=n) return 0;
+      if (type==2) {
+        int layer=rd16(&a),source=rd32(&a);
+        if (a.err || a.i!=a.n || source<0 || source>=frame) return 0;
+        if (dst && !(delta<0 && ((frame>=at && frame<at-delta) || (source>=at && source<at-delta))))
+          put32(dst,len),put16(dst,type),put32(dst,v_idx(frame,at,delta,n+delta)),put16(dst,layer),put32(dst,v_idx(source,at,delta,n+delta));
+        continue;
+      }
+    }
+    if (!type && (a.n==12 || (a.n==14 && (a.p[12]==1 || a.p[12]==2 || a.p[12]==4)))) a.i=a.n;
+    else if (type==0x2019 || type==1) {
       int nc=rd32(&a),lo=rd32(&a),hi=rd32(&a); rdn(&a,8);
       if (nc<1 || nc>65536 || lo<0 || hi<lo || hi>=nc) return 0;
       for (int j=lo; j<=hi && !a.err; j++) { int flags=rd16(&a); rd32(&a); if (flags&~1) return 0; if (flags) rdn(&a,rd16(&a)); }
@@ -61,7 +73,10 @@ static int v_aux(Rd r, int n, int at, int delta, Buf *dst) {
       if (flags&2) rd32(&a);
     } else return 0;
     if (a.err || a.i!=a.n) return 0;
-    if (dst) put(dst,a.p-6,len);
+    if (dst) {
+      if (frame<0) put(dst,a.p-6,len);
+      else if (at<n+delta || frame<at) put(dst,a.p-6,6),put32(dst,v_idx(frame,at,delta,n+delta)),put(dst,a.p+4,a.n-4);
+    }
   }
   return !r.err && (!dst || dst->cap>=0);
 }
@@ -116,11 +131,11 @@ static int timeline_tag(int i, TimelineTag *out) {
   VClock *c=v_clock(); if (!c || !out || (unsigned)i>=(u32)c->nt) return 0;
   return *out=v_tags(c)[i],1;
 }
+static u32 v_gcd(u32 a,u32 b) { while (b) { u32 t=a%b; a=b,b=t; } return a; }
 static VDelay v_rate(double s) {
   if (!(s>0)) return (VDelay){1,100};
   if (s>=65535) return (VDelay){65535,1};
-  u32 d=s<4000 ? 1000000 : 10000, n=MAX(1.,round(s*d)),a=n,b=d;
-  while (b) { u32 t=a%b; a=b,b=t; }
+  u32 d=s<4000 ? 1000000 : 10000, n=MAX(1.,round(s*d)),a=v_gcd(n,d);
   return (VDelay){n/a,d/a};
 }
 static VDelay v_unit(float fps) {
@@ -170,7 +185,7 @@ static void timeline_splice(int at, int delta) {
   }
   v_assign(m);
 }
-typedef struct { Img first; Layer *l; int us, tiles, n, repeat, turn; u32 plays; Buf spans; TimelineMeta *meta; } VSeq;
+typedef struct { Img first; Layer *l; int us, tiles, n, repeat, turn; u32 plays; Buf spans; TimelineMeta *meta; R paint,clear; } VSeq;
 static int v_key(VSeq *v, const Img *m, int us) {
   Layer *l = v->l; int n = l->nk; Cel *old = n ? l->k[n - 1].c : 0;
   if (n && !(n & (n - 1))) { Key *p = realloc(l->k, n * 2 * sizeof(Key)); if (!p) return 0; l->k = p; }
@@ -179,6 +194,10 @@ static int v_key(VSeq *v, const Img *m, int us) {
   l->k[l->nk++].f = us;
   FR(j, TH) FR(i, TW) {
     int p = j * TW + i, x = i * TS, y = j * TS, w = MIN(TS, D.w - x), h = MIN(TS, D.h - y);
+    if (old && v->paint.x1 && v->turn<=1) {
+      R box={x,y,x+w,y+h};
+      if (empty(isect(box,v->paint)) && empty(isect(box,v->clear))) { c->t[p]=r_ref(old->t[p]);continue; }
+    }
     u32 px[TS * TS], any = 0; if (w != TS || h != TS) memset(px, 0, sizeof px);
     FR(r, h) { const u32 *src = m->p + (y + r) * D.w + x; FR(q, w) any |= px[r * TS + q] = premul(src[q]); }
     if (!any) continue;
@@ -248,7 +267,7 @@ static int v_finish(VSeq *v, const char *name, int ok) {
   } else ok=ok && v_sync(v->l->k,0,v->l->nk,v->spans,(Buf){0},(Buf){0},v->repeat<0 ? 1 : v->plays);
   free(v->meta),free(v->spans.p),doc_end(ok);
   if (!io_ok()) return 0;
-  if (ok && v->repeat && !as_image()) A.loop=v->repeat>0;
+  if (ok && v->repeat && !as_image() && i_mode!=7) A.loop=v->repeat>0;
   return ok;
 }
 static int v_blit(VSeq *v, Img *dst, const Img *src, int x, int y, int blend, int disposal, u32 bg, int us) {
@@ -269,7 +288,9 @@ static int v_blit(VSeq *v, Img *dst, const Img *src, int x, int y, int blend, in
       }
     }
   }
+  v->paint=(R){x,y,x+w,y+h};
   int ok = v_emit(v, dst, us);
+  v->clear=disposal?v->paint:(R){0};
   if (disposal) FR(j, h) {
     u32 *d = dst->p + (y + j) * dst->w + x;
     if (tmp) memcpy(d, tmp + j * w, w * 4); else FR(i, w) d[i] = bg;
@@ -291,7 +312,7 @@ static int v_blocks(Rd *r, Buf *z) {
 static int v_rg(const char *name, const u8 *p, int n) {
   if (n < 14 || (memcmp(p, "GIF89a", 6) && memcmp(p, "GIF87a", 6))) return 0;
   Rd r = {p, n, 6}; int w = rd16(&r), h = rd16(&r), f = rd8(&r), bg = rd8(&r); rd8(&r);
-  u32 g[256], l[256]; int ng = v_palette(&r, f, g), ti = -1, delay = 0, disp = 0, ok = 0;
+  u32 g[256], l[256]; int ng = v_palette(&r, f, g), ti = -1, delay = 10, disp = 0, ok = 0;
   if (r.err || !z_dim(w, h)) return 0;
   VSeq v = {.repeat = -1}; Img m = {0}; Buf z = {0};
   while (!r.err) {
@@ -327,10 +348,11 @@ static int v_rg(const char *name, const u8 *p, int n) {
     if (!r.err && !v.n && a == w && b == h && (as_image() || (r.i < r.n && p[r.i] == 59))) return free(z.p), img_place(name, &src);
     if (!m.p && !(m = i2_img(w, h)).p) { free(src.p); break; }
     if (!v.n && back) FR(i, w * h) m.p[i] = back;
+    v_span(&v,delay,100);
     int valid = !r.err && v_blit(&v, &m, &src, x, y, 1, disp == 3 ? 2 : disp == 2, back, delay ? delay * 10000 : 100000);
     free(src.p); if (!valid) break;
     if (as_image()) { ok = 1; break; }
-    ti = -1, delay = disp = 0;
+    ti = -1, delay = 10, disp = 0;
   }
   return free(m.p), free(z.p), v_finish(&v, name, ok);
 }
@@ -438,6 +460,20 @@ static Img v_delta(const Img *m, Img prev, int *x, int *y, int even) {
   FR(j, prev.h) memcpy(prev.p + j * prev.w, m->p + (*y + j) * m->w + *x, prev.w * 4);
   return prev;
 }
+static Img v_crop_gif(Img m,int *x,int *y) {
+  int lo=m.w,hi=0,top=m.h,bottom=0;
+  FR(j,m.h) {
+    u32 *p=m.p+j*m.w; int a=0,b=m.w;
+    while (a<b && p[a]>>24<128) a++;
+    if (a==b) continue;
+    while (p[b-1]>>24<128) b--;
+    lo=MIN(lo,a),hi=MAX(hi,b),top=MIN(top,j),bottom=j+1;
+  }
+  if (!hi) return (Img){m.p,1,1};
+  int w=hi-lo,h=bottom-top;
+  if (w<m.w || top) FR(j,h) memmove(m.p+j*w,m.p+(top+j)*m.w+lo,w*4);
+  return *x=lo,*y=top,(Img){m.p,w,h};
+}
 static void v_put24(Buf *b, u32 x) { put(b, &x, 3); }
 static int v_ticks(int f, double *err, int hz, int max) {
   VDelay d=v_exact(f); if (!d.n && d.d==(u32)hz) return 0;
@@ -447,17 +483,27 @@ static int v_ticks(int f, double *err, int hz, int max) {
 }
 static VDelay v_ratio(int f) {
   VDelay d=v_exact(f); if (d.n<=65535 && d.d<=65535) return d;
+  u32 a=v_gcd(d.n,d.d);
+  if (d.n/a<=65535 && d.d/a<=65535) return (VDelay){d.n/a,d.d/a};
   double s=timeline_seconds(f);
   if (s>=65535) return (VDelay){65535,1};
   if (s<1./65535) return (VDelay){1,65535};
   u32 k=MIN(65535.,65535./MAX(s,1./s));
   return s<=1 ? (VDelay){k,round(k/s)} : (VDelay){round(k*s),k};
 }
+static int v_next(const Layer *l, int f) {
+  if (!l->nk) return CS.nf;
+  Key *k=key_at((Layer *)l,f); if (!k) return l->k->f;
+  int next=k+1<l->k+l->nk ? k[1].f : CS.nf;
+  if (k->tween && k+1<l->k+l->nk) return f+1;
+  FR(i,k->c?k->c->ns:0) if (k->c->s[i].kind==S_SYM) return f+1;
+  return next;
+}
 static int v_anim(Buf *b, int type) {
   int gif = type == 1, webp = type == 2, w = D.w * v_scale(), hgt = D.h * v_scale();
   if (!v_export(1000000) || !z_dim(w,hgt)) return 0;
   double err=0; u32 plays=timeline_plays();
-  int seq = 0, crop = !gif || D.bg >> 24 == 255; Img prev = {0};
+  int seq=0,crop=!gif || D.bg>>24==255,next=0,x=0,y=0; Img prev={0},d={0};
   if (webp) {
     put(b, "RIFF\0\0\0\0WEBPVP8X", 16), put32(b, 10), put32(b, 18), v_put24(b, w - 1), v_put24(b, hgt - 1);
     put(b, "ANIM", 4), put32(b, 6), put32(b, 0), put16(b, MIN(65535u,plays));
@@ -466,8 +512,15 @@ static int v_anim(Buf *b, int type) {
     z_pnghead(b, w, hgt, 4), z_png(b, "acTL", a, 8);
   }
   FR(f, CS.nf) {
-    Img m = v_frame(f); if (!m.p) return free(prev.p), 0;
-    int x = 0, y = 0; Img d = v_delta(&m, prev, &x, &y, webp);
+    int same=f<next;
+    Img m=same?prev:v_frame(f); if (!m.p) return free(prev.p),0;
+    if (!same) {
+      next=CS.nf;
+      for (int i=0;i<CS.nl && next>f+1;i++) if (CS.l[i].vis) {
+        int t=v_next(CS.l+i,f);next=MIN(t,next);
+      }
+      x=y=0,d=crop?v_delta(&m,prev,&x,&y,webp):m;
+    } else if (crop) x=y=0,d=(Img){m.p,1,1};
     if (webp) {
       if (!prev.p && CS.nf > 1) {
         prev = i2_img(m.w, m.h); if (!prev.p) return free(m.p), 0;
@@ -477,14 +530,20 @@ static int v_anim(Buf *b, int type) {
       put(b, "ANMF", 4), put32(b, 0), v_put24(b, x / 2), v_put24(b, y / 2), v_put24(b, d.w - 1), v_put24(b, d.h - 1);
       v_put24(b,v_ticks(f,&err,1000,0xffffff)), put8(b, 2), i2_wpchunk(b, &d), i2_put32(b, at - 4, b->n - at);
     } else if (gif) {
-      if (!i2_gifpg(b,&d,v_ticks(f,&err,100,65535),x,y,plays)) b->cap=-1;
+      if (f && !crop && (!same || f==1)) d=v_crop_gif(m,&x,&y);
+      int hold=!crop && next>f+1; u32 blank=0; Img q=d;
+      if (same && !crop) {
+        if (hold) q=(Img){&blank,1,1}; else memset(d.p,0,(size_t)d.w*d.h*4);
+      }
+      if (!i2_gifpg(b,&q,v_ticks(f,&err,100,65535),x,y,plays,hold)) b->cap=-1;
     } else {
       u8 fc[26]; Buf h = {fc, 0, 26}; VDelay den=v_ratio(f);
       put32b(&h, seq++), put32b(&h, d.w), put32b(&h, d.h), put32b(&h, x), put32b(&h, y), put16b(&h, den.n), put16b(&h, den.d), put16(&h, 0);
       z_png(b, "fcTL", fc, 26), z_pngdata(b, &d, 4, f ? seq++ : -1);
     }
-    free(prev.p); if (b->cap < 0 || !io_ok()) return free(m.p), 0;
-    if (crop) prev = m; else free(m.p);
+    if (!same) free(prev.p);
+    if (b->cap<0 || !io_ok()) return free(m.p),0;
+    if (crop || next>f+1) prev=m; else free(m.p),prev=(Img){0};
   }
   free(prev.p); if (gif) put8(b, 59); else if (webp) i2_put32(b, 4, b->n - 8); else z_png(b, "IEND", 0, 0);
   return CS.nf > 0 && b->cap >= 0;
@@ -617,7 +676,7 @@ static int v_rw(const char *name, const u8 *p, int n) {
   VSeq v = {.turn=i2_origin(p,n)}; const u8 *id;
   while ((id = i2_chunk(&r, &q))) {
     if (!memcmp(id, "ANIM", 4) && q.n == 6 && !v.n) {
-      bg = i2_swap(rd32(&q)), v_repeat(&v,rd16(&q)); if (bg) FR(i, w * h) m.p[i] = bg;
+      bg = i2_swap(rd32(&q)), v_repeat(&v,rd16(&q)); if (p[20]&16) bg=0; if (bg) FR(i, w * h) m.p[i] = bg;
     } else if (!memcmp(id, "ANMF", 4)) {
       int x = 2 * v_u24(&q), y = 2 * v_u24(&q), a = 1 + v_u24(&q), b = 1 + v_u24(&q), d = v_u24(&q), f = rd8(&q);
       ok = 0; if (q.err || x + a > w || y + b > h) break;

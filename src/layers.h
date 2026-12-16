@@ -1,3 +1,30 @@
+static int j_styles(const u8 *data,int n,const char *root,Buf ids) {
+  char file[256]; snprintf(file,sizeof file,"%s/annotations/layerstyles.asl",root);
+  int size=0; u8 *p=zip_get(data,n,file,&size);
+  if (!p || size<16 || memcmp(p,"\0\2" "8BSL\0\3",8)) return free(p),io_ok();
+  Rd r={p,size,8},patterns=p_read(&r,0); int count=rd32b(&r);
+  JLook *ref=(JLook *)ids.p; struct JMap index={0}; int ok=1;
+  FR(i,ids.n/(int)sizeof *ref) {
+    int *at=j_at(&index,crc(ref[i].id,36)|1u); if (!at) { ok=0;break; }
+    ref[i].next=*at,*at=i+1;
+  }
+  for (int i=0;ok && i<count && i<10000 && !r.err && io_ok();i++) {
+    Rd q=p_read(&r,0); if (q.n<32 || rd32b(&q)!=16) continue;
+    int cap=MIN(2048,q.n/5+2); PDesc *d=calloc(cap,sizeof *d); if (!d) { ok=0;break; }
+    if (pe_desc(&q,d,d+cap,"Objc",0) && d->end<d+cap && rd32b(&q)==16 && pe_desc(&q,d->end,d+cap,"Objc",0)) {
+      const char *id=pe_str(d,"Idnt"); const PDesc *fx=pe_get(d->end,"Lefx");
+      if (fx && strlen(id)==36) {
+        LayerStyle s=ls_default(); int found=0;
+        s.mute=!pe_val(fx,"masterFXSwitch",1);
+        for (const PDesc *v=fx+1;v<fx->end;v=v->end) found|=pe_import(&s,v,patterns);
+        if (found) for (int j=j_get(&index,crc(id,36)|1u);j;j=ref[j-1].next)
+          if (!memcmp(id,ref[j-1].id,36)) ls_set(CS.l+ref[j-1].layer,&s);
+      }
+    }
+    free(d);
+  }
+  return free(p),free(index.s),ok && io_ok();
+}
 static void ase_name(Rd *r, char *s, int n) {
   const u8 *p = rdn(r, n);
   if (s) { int k = p ? MIN(n, 23) : 0; if (k) memcpy(s, p, k); s[k] = 0; }
@@ -5,8 +32,8 @@ static void ase_name(Rd *r, char *s, int n) {
 static int ase_code(const u8 *map, int n, int mode) { FR(i, n) if (map[i] == mode) return i; return 0; }
 static const u8 ase_modes[] = {B_NORMAL,B_MULTIPLY,B_SCREEN,B_OVERLAY,B_DARKEN,B_LIGHTEN,B_DODGE,B_BURN,B_HARD,B_SOFT,B_DIFF,B_EXCLUDE,B_HUE,B_SAT,B_COLOR,B_LIGHT,B_LUMI,B_SUB,B_DIVIDE};
 typedef struct { u8 *p; int w, h, n, flags; } ASet;
-typedef struct { int bg, tile, seen, order, x, y, link; } AInfo;
-typedef struct { int ch, trans, flags, nf, ns; u32 pal[256]; AInfo *info; ASet *sets; const u8 *p; u64 mem; Buf tags,aux; int tag,tagend,slice,palette,legacy,mutable; } ARead;
+typedef struct { int bg, tile, seen, order, x, y, link, source; } AInfo;
+typedef struct { int ch, trans, flags, nf, ns; u32 pal[256]; AInfo *info; ASet *sets; const u8 *p; u64 mem; Buf tags,aux; int tag,tagend,slice,ncol,mutable; } ARead;
 static int ase_tags(ARead *a, Rd r) {
   int n=rd16(&r); rdn(&r,8);
   if (n>(r.n-r.i)/19 || n>65535-(int)(a->tags.n/sizeof(TimelineTag))) return 0;
@@ -21,7 +48,7 @@ static int ase_tags(ARead *a, Rd r) {
   }
   return !r.err && a->tags.cap>=0;
 }
-static void ase_meta(ARead *a, Rd r, int type, int frame) {
+static void ase_meta(ARead *a, Rd r, int type) {
   if (type==0x2020 && a->tag<a->tagend) {
     TimelineTag *t=(TimelineTag *)a->tags.p+a->tag++;
     int f=rd32(&r); if (f&1) rdn(&r,rd16(&r));
@@ -29,14 +56,13 @@ static void ase_meta(ARead *a, Rd r, int type, int frame) {
     return;
   }
   if (type!=0x2018) a->tagend=0;
-  int keep=type==0x2022 || (type==0x2019 && !frame) || (type==0x2020 && a->slice);
+  int keep=type==0x2022 || (type==0x2020 && a->slice);
   a->slice=type==0x2022;
   if (keep && r.n<V_MAX-a->aux.n-6 && v_aux((Rd){r.p-6,r.n+6},a->nf,0,0,0)) {
     put(&a->aux,r.p-6,r.n+6);
-    if (type==0x2019) a->palette=1;
   }
 }
-static int ase_send(Buf *b, VClock *c, int *count) {
+static int ase_send(Buf *b,VClock *c,int *count,int nl,struct JMap *links) {
   if (!c) return 1;
   if (c->nt) {
     int start=b->n; put32(b,0),put16(b,0x2018),put16(b,c->nt),put(b,0,8);
@@ -51,14 +77,18 @@ static int ase_send(Buf *b, VClock *c, int *count) {
   Rd r={v_extra(c),c->extra};
   while (r.i<r.n) {
     int len=rd32(&r),type=rd16(&r); const u8 *p=rdn(&r,len-6); if (!p) return 0;
-    if (type) put(b,p-6,len),(*count)++;
+    if (type==2) {
+      int layer=i2_word(p+4,2,0),f=i2_word(p+6,4,0);
+      if (layer<nl) { int *slot=j_at(links,f*nl+layer+1);if (!slot) return 0;*slot=-1; }
+    } else if (type==1) continue;
+    else if (type) put(b,p-6,len),(*count)++;
     else if (b->cap>=0 && b->n>=44 && len>=18) memcpy(b->p+32,p,12); else return 0;
   }
   return b->cap>=0;
 }
 static int ase_palette(ARead *a, Rd r, int type) {
   if (type == 0x2019) {
-    rd32(&r); int i = rd32(&r), hi = rd32(&r); rdn(&r, 8);
+    u32 n=rd32(&r); a->ncol=MIN(n,256u); int i = rd32(&r), hi = rd32(&r); rdn(&r, 8);
     if (i < 0 || hi < i || hi > 65535) return 0;
     for (; i <= hi && !r.err; i++) {
       int f = rd16(&r); u32 c = rd32(&r); if (i < 256) a->pal[i] = c;
@@ -77,6 +107,89 @@ static int ase_palette(ARead *a, Rd r, int type) {
     }
   }
   return !r.err;
+}
+static int ase_colors(ARead *a,Rd chunks,int count,int frame) {
+  int modern=0,legacy=0;
+  Rd r=chunks;
+  FR(i,count) {
+    int len=rd32(&r),type=rd16(&r); if (len<6) return 0;
+    Rd q={rdn(&r,len-6),len-6}; if (!q.p) return 0;
+    if (type==0x2019) {
+      if (!ase_palette(a,q,type)) return 0;
+      modern=1;
+      if (len<=V_MAX-a->aux.n-4 && v_aux((Rd){q.p-6,len},a->nf,0,0,0)) {
+        if (frame) put32(&a->aux,len+4),put16(&a->aux,1),put32(&a->aux,frame),put(&a->aux,q.p,q.n);
+        else put(&a->aux,q.p-6,len);
+      }
+    } else if (type==4 || type==17) legacy=1;
+  }
+  if (legacy && !modern) {
+    r=chunks;
+    FR(i,count) {
+      int len=rd32(&r),type=rd16(&r); Rd q={rdn(&r,len-6),len-6};
+      if ((type==4 || type==17) && !ase_palette(a,q,type)) return 0;
+    }
+    int nc=i2_word(a->p+32,2,0); if (nc<1 || nc>256) nc=256;
+    if (a->aux.n<=V_MAX-30-6*nc) {
+      put32(&a->aux,26+6*nc+4*!!frame),put16(&a->aux,frame?1:0x2019);
+      if (frame) put32(&a->aux,frame);
+      put32(&a->aux,nc),put32(&a->aux,0),put32(&a->aux,nc-1),put(&a->aux,0,8);
+      FR(i,nc) put16(&a->aux,0),put32(&a->aux,a->pal[i]);
+    }
+  }
+  if (frame && (legacy || modern)) a->mutable=1;
+  return a->aux.cap>=0;
+}
+typedef struct { ARead a; Rd events; u16 table[512]; int epoch,nl; struct JMap link; } AWrite;
+static int ase_events(AWrite *w,Buf *b,int frame,AInfo *list,int *count) {
+  Rd *r=&w->events; ARead *a=&w->a; int build=0;
+  while (r->i<r->n) {
+    int len=rd32(r),type=rd16(r); Rd q={rdn(r,len-6),len-6};
+    if (!q.p) return 0;
+    if (type==1 || type==2) {
+      int f=rd32(&q);
+      if (f>frame) { r->i-=len;break; }
+      if (type==2) {
+        int i=rd16(&q),source=rd32(&q);
+        if (i<w->nl) list[i].source=source+1;
+        continue;
+      }
+      put32(b,len-4),put16(b,0x2019),put(b,q.p+4,q.n-4),(*count)++;
+    } else if (type!=0x2019) continue;
+    if (a->ch==1) {
+      if (!ase_palette(a,q,0x2019)) return 0;
+      build=1,w->epoch=frame;
+    }
+  }
+  if (build) {
+    memset(w->table,0,sizeof w->table);
+    FR(i,a->ncol) if (i!=a->trans) {
+      u32 k=premul(a->pal[i])*2654435761u>>23;
+      while (w->table[k]) k=(k+1)&511;
+      w->table[k]=i+1;
+    }
+  }
+  return b->cap>=0;
+}
+static int ase_pack(AWrite *w,Img m,int bg) {
+  ARead *a=&w->a; u8 *d=(u8 *)m.p;
+  if (a->ch==4) return 1;
+  FR(i,m.w*m.h) {
+    u32 c=m.p[i];
+    if (a->ch==2) {
+      if (CH(c,0)!=CH(c,1) || CH(c,0)!=CH(c,2)) return 0;
+      *d++=c,*d++=c>>24;
+    } else {
+      c=premul(c);
+      if (!c && !bg) { *d++=a->trans;continue; }
+      if (bg && a->trans<a->ncol && premul(a->pal[a->trans])==c) { *d++=a->trans;continue; }
+      u32 k=c*2654435761u>>23;
+      while (w->table[k] && premul(a->pal[w->table[k]-1])!=c) k=(k+1)&511;
+      if (!w->table[k]) return 0;
+      *d++=w->table[k]-1;
+    }
+  }
+  return 1;
 }
 static int ase_tiles(ARead *a, Rd r) {
   rd32(&r); int flags = rd32(&r), num = rd32(&r), w = rd16(&r), h = rd16(&r);
@@ -152,6 +265,8 @@ static int ase_cel(ARead *a, Rd r, int f) {
     off = old->arg; const u8 *q = a->p + off;
     r = (Rd){q + 6, (int)i2_word(q, 4, 0) - 6, 16}; type = i2_word(q + 13, 2, 0);
     if (a->ch!=1 || !a->mutable) copy=old->c;
+    else if (a->aux.n<=V_MAX-16)
+      put32(&a->aux,16),put16(&a->aux,2),put32(&a->aux,f),put16(&a->aux,i),put32(&a->aux,link);
   }
   int local=type!=3 && r.i<=r.n-4 && i2_word(r.p+r.i,2,0)<=(u32)D.w && i2_word(r.p+r.i+2,2,0)<=(u32)D.h;
   if (!local) copy=0;
@@ -168,35 +283,30 @@ static int ase_open(const char *name, const u8 *p, int n) {
   if (!z_dim(w, h) || !nf || nf > (n - 128) / 16 || (depth != 8 && depth != 16 && depth != 32)) return 0;
   ARead a = {depth / 8, p[28], flags, nf, .p=p, .info=calloc(MIN(10000, n / 24 + 1), sizeof(AInfo))};
   int *times = malloc(nf * sizeof(int)), ok = 0; if (!a.info || !times || !st_begin(w,h)) return free(a.info),free(times),0;
-  r.i=128; put32(&a.aux,18),put16(&a.aux,0),put(&a.aux,p+32,12);
+  r.i=128; put32(&a.aux,20),put16(&a.aux,0),put(&a.aux,p+32,12),put8(&a.aux,a.ch),put8(&a.aux,a.trans);
   FR(f, nf) {
     int size = rd32(&r); if (size < 16) goto done;
     Rd fr = {rdn(&r, size - 4), size - 4}; if (!fr.p || rd16(&fr) != 0xf1fa) goto done;
-    int old = rd16(&fr), d = rd16(&fr); rd16(&fr); int count = rd32(&fr), modern = 0;
+    int old = rd16(&fr), d = rd16(&fr); rd16(&fr); int count = rd32(&fr);
     if (!count) count = old;
     if (count < 0 || count > (fr.n - fr.i) / 6) goto done;
     times[f] = (d ? d : ms ? ms : 100) * 1000;
+    if (!ase_colors(&a,fr,count,f)) goto done;
     FR(i, count) {
       int len = rd32(&fr), type = rd16(&fr); if (len < 6) goto done;
       Rd q = {rdn(&fr, len - 6), len - 6}; if (!q.p) goto done;
-      ase_meta(&a,q,type,f);
+      ase_meta(&a,q,type);
       if (a.aux.cap<0 || !io_ok()) goto done;
       if (type==0x2018) { if (!ase_tags(&a,q)) goto done; }
       else if (type == 0x2004) { if (f || !ase_layer(&a, q)) goto done; }
       else if (type == 0x2005) { if (!ase_cel(&a, q, f)) goto done; }
       else if (type == 0x2023) { if (!ase_tiles(&a, q)) goto done; }
-      else if (type == 0x2019 || (!modern && (type == 4 || type == 17))) { if (!ase_palette(&a,q,type)) goto done; modern|=type==0x2019, a.mutable|=f>0, a.legacy|=type!=0x2019; }
     }
     FR(i, CS.nl) {
       Layer *l = CS.l + i;
       if (a.info[i].seen != f + 1 && l->nk && l->k[l->nk - 1].arg)
         if ((a.mem += TW * TH * sizeof(Tile *)) > MEM_MAX / 2 || !j_key(l, f)) goto done;
     }
-  }
-  if (a.legacy && !a.palette) {
-    int nc=i2_word(p+32,2,0); if (nc<1 || nc>256) nc=256;
-    put32(&a.aux,26+6*nc),put16(&a.aux,0x2019),put32(&a.aux,nc),put32(&a.aux,0),put32(&a.aux,nc-1),put(&a.aux,0,8);
-    FR(i,nc) put16(&a.aux,0),put32(&a.aux,a.pal[i]);
   }
   if (a.aux.cap<0 || !v_sync(0,times,nf,(Buf){0},a.tags,a.aux,0)) goto done;
   FR(i, CS.nl) FR(j, CS.l[i].nk) { Key *k = CS.l[i].k + j; k->arg = 0; }
@@ -218,10 +328,12 @@ done:
   FR(i, a.ns) free(a.sets[i].p);
   return free(a.tags.p),free(a.aux.p),free(a.sets),free(a.info),free(times),j_done(ok);
 }
-static int ase_save(Buf *b) {
+static int ase_write(Buf *b,VClock *c,int ch,int trans) {
   if (!v_export(65535)) return 0;
   int lo = J_LO, nl = CS.nl - lo, nf = CS.nf, ms = MIN(65535,(int)roundf(1000 / D.fps)), flags = 1;
   if (nl < 1 || nl > 10000 || nf * nl > (1 << 25)) return 0;
+  AWrite state={.a={.ch=ch,.trans=trans},.nl=nl};
+  if (c) state.events=(Rd){v_extra(c),c->extra};
   AInfo *list = calloc(nl, sizeof *list); if (!list) return 0;
   FR(j, nl) {
     int i = j + lo, k = j; const Layer *l = J_LAY(i);
@@ -232,13 +344,14 @@ static int ase_save(Buf *b) {
     }
     list[k] = (AInfo){.order = i, .link = -1};
   }
-  put32(b, 0), put16(b, 0xa5e0), put16(b, nf), put16(b, D.w), put16(b, D.h), put16(b, 32), put32(b, flags), put16(b, ms);
-  put(b, 0, 12), put16(b, 256), put16(b, 257), put32(b, 0), put16(b, 16), put16(b, 16), put(b, 0, 84);
-  double err=0; struct JMap seen={0};
+  put32(b, 0), put16(b, 0xa5e0), put16(b, nf), put16(b, D.w), put16(b, D.h), put16(b, ch*8), put32(b, flags), put16(b, ms);
+  put(b, 0, 8), put8(b,trans), put(b,0,3), put16(b, 256), put16(b, 257), put32(b, 0), put16(b, 16), put16(b, 16), put(b, 0, 84);
+  int result=0; double err=0; struct JMap seen={0};
   FR(f, nf) {
     int at=b->n,count=0,duration=v_ticks(f,&err,1000,65535);
     put32(b, 0), put16(b, 0xf1fa), put16(b, 0), put16(b, duration), put(b, 0, 6);
-    if (b->cap<0 || (!f && !ase_send(b,v_clock(),&count))) goto fail;
+    if (b->cap<0 || (!f && !ase_send(b,c,&count,nl,&state.link)) ||
+        !ase_events(&state,b,f,list,&count)) goto fail;
     if (!f) FR(j, nl) {
       int i = list[j].order, n = b->n; const Layer *l = J_LAY(i);
       put32(b, 0), put16(b, 0x2004), put16(b, (l->vis != 0) | (!l->lock << 1) | (!l->open << 5) | ((i==0 && !l->depth && l->alock)<<3)), put16(b, l->kind == L_FOLDER), put16(b, l->depth), put32(b, 0);
@@ -248,11 +361,12 @@ static int ase_save(Buf *b) {
     FR(j, nl) {
       if (b->cap<0 || !io_ok()) goto fail;
       AInfo *t = list + j; int i = t->order, n = b->n; const Layer *l = J_LAY(i);
+      int parent=t->source-1;t->source=0;
       if (l->kind == L_FOLDER) continue;
       Key *k = i < 0 ? 0 : key_at(CS.l + i, f);
-      int link = f && (i < 0 || (k && k->f < f && !k->tween && l->kind == L_RASTER));
-      Img m = {0}; int alpha = k && !k->tween && l->kind == L_RASTER; float a = alpha ? k->alpha : 1;
-      if (!link && alpha && !l->mask && k->c && k->c->t && !k->c->ns && r_int(k->m)) {
+      int link = f && (i < 0 || (k && k->f>=state.epoch && k->f < f && !k->tween && l->kind == L_RASTER));
+      Img m = {0}; int alpha = k && !k->tween && l->kind == L_RASTER && (!l->style || l->style->mute); float a = alpha ? k->alpha : 1;
+      if (!link && alpha && !l->mask && !l->path.c && k->c && k->c->t && !k->c->ns && r_int(k->m)) {
         R box=r_bounds(k->c);
         if (empty(box)) { t->link=-1; continue; }
         int x=box.x0+(int)roundf(CL(k->m.e,-1e6f,1e6f)), y=box.y0+(int)roundf(CL(k->m.f,-1e6f,1e6f));
@@ -262,7 +376,7 @@ static int ase_save(Buf *b) {
             int *slot=j_at(&seen,(uintptr_t)k->c);
             if (!slot) goto fail;
             Key *source=*slot ? key_at(CS.l+i,*slot-1) : 0;
-            if (source && source->c==k->c && !source->tween && r_int(source->m)) link=1,t->link=*slot-1;
+            if (source && source->f>=state.epoch && source->c==k->c && !source->tween && r_int(source->m)) link=1,t->link=*slot-1;
             else *slot=f+1;
           }
           if (!link) {
@@ -285,15 +399,38 @@ static int ase_save(Buf *b) {
       } else if (t->link < 0) continue;
       put32(b, 0), put16(b, 0x2005), put16(b, j), put16(b, t->x), put16(b, t->y), put8(b, (int)(CL(a,0.f,1.f)*255+.5f)), put16(b, link ? 1 : 2), put(b, 0, 7);
       if (link) put16(b, t->link);
-      else put16(b, m.w), put16(b, m.h), zlib(b, (const u8 *)m.p, m.w * m.h * 4, 0), free(m.p);
+      else {
+        if (!ase_pack(&state,m,i==0 && !l->depth && l->alock)) { free(m.p);result=-1;goto fail; }
+        put16(b,m.w),put16(b,m.h),zlib(b,(const u8 *)m.p,m.w*m.h*ch,0),free(m.p);
+      }
       if (b->cap < 0) goto fail;
+      if (state.link.n) {
+        int key=f*nl+j+1,old=parent<0?0:j_get(&state.link,parent*nl+j+1);
+        if (!link && old>0 && i2_word(b->p+old,4,0)==(u32)(b->n-n) &&
+            !memcmp(b->p+old+22,b->p+n+22,b->n-n-22)) {
+          b->p[n+13]=1,b->n=n+22,put16(b,parent),link=1,t->link=parent;
+        }
+        if (j_get(&state.link,key)) state.link.s[j_slot(&state.link,key)].v=link?old:n;
+      }
       i2_put32(b, n, b->n - n), count++;
     }
     if (b->cap<0 || !io_ok() || b->n-at<16) goto fail;
     int legacy=MIN(count,65535); b->p[at+6]=legacy,b->p[at+7]=legacy>>8, i2_put32(b, at + 12, count), i2_put32(b, at, b->n - at);
   }
-  i2_put32(b,0,b->n); return free(seen.s),free(list),b->cap>=0;
-fail: free(seen.s),free(list); return 0;
+  i2_put32(b,0,b->n),result=1;
+fail:
+  free(state.link.s),free(seen.s),free(list);
+  return b->cap<0 || !io_ok()?0:result;
+}
+static int ase_save(Buf *b) {
+  VClock *c=v_clock(); int ch=4,t=0;
+  if (c && c->extra>=20) {
+    const u8 *p=v_extra(c);
+    if (i2_word(p,4,0)==20 && !i2_word(p+4,2,0)) ch=p[18],t=p[19];
+  }
+  int ok=ase_write(b,c,ch,t);
+  if (ok<0) b->n=0,ok=ase_write(b,c,4,t);
+  return ok>0;
 }
 static const u8 xf_modes[] = {B_NORMAL,B_NORMAL,B_NORMAL,B_MULTIPLY,B_SCREEN,B_SOFT,B_DIFF,B_LUMI,B_SUB,B_DARKEN,B_LIGHTEN,B_HUE,B_SAT,B_COLOR,B_LIGHT,B_DIVIDE,B_DODGE,B_BURN,B_HARD,B_SOFT,B_SHADE,B_LUMISHADE,B_NORMAL,
   B_OVERLAY,B_HUE,B_SAT,B_COLOR,B_LIGHT,B_NORMAL,B_NORMAL,B_MULTIPLY,B_SCREEN,B_DIFF,B_LUMI,B_SUB,B_DARKEN,B_LIGHTEN,B_HUE,B_SAT,B_COLOR,B_LIGHT,B_DIVIDE,B_DODGE,B_BURN,B_HARD,B_SOFT,B_SHADE,B_LUMISHADE,B_VIVID,B_PIN,B_LUMISHADE,B_HMIX,B_EXCLUDE,B_SHADE,B_DARKER,B_LIGHTER,B_LIGHT,B_NORMAL,B_NORMAL,B_NORMAL,B_NORMAL,B_PASS};

@@ -319,6 +319,6 @@ static void app_licence(void) {
     "https://www.rfc-editor.org/rfc/rfc6386\n"
     "\n"
     "SVG colors follow CSS Color Module Level 4\n"
-    "https://www.w3.org/TR/css-color-4/\n";
+    "https://www.w3.org/TR/css-color-4/\n" BUNDLED_LICENCE;
   host_save("Paint-Licences.txt",text,sizeof text-1);
 }
