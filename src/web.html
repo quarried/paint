@@ -67,34 +67,42 @@ const read = async k => {
     t.onabort = () => reject(t.error)
   }).catch(()=>E.app_notice(1))
 }
-const give = (name,b,mode) => {
+const room=()=>E.app_limit(0)
+const give = (name,b,mode,probe=false) => {
+  if(b.length>room())return E.app_notice(5),-1
   let p=0,s=0
-  try { s=put(enc.encode(name));p=put(b); E.app_mode(mode);return E.app_file(s,p,b.length) }
-  finally { E.free(s); E.free(p) }
+  try {
+    s=put(enc.encode(name));p=put(b);E.app_mode(mode)
+    const ok=E.app_file(s,p,b.length)
+    if(!ok&&probe&&E.app_probe(p,b.length)<0)return E.app_notice(5),-1
+    return ok
+  }finally{E.free(s);E.free(p)}
 }
 const load = async (f,m) => {
   try {
-    if (f.size>1<<30) throw Error()
-    if (give(f.name,new Uint8Array(await f.arrayBuffer()),m)) return true
-    if (m==6||/\.(paint|ptm)$/i.test(f.name)||(!f.type.startsWith('image/')&&!/\.(avif|heic|heif|jxl)$/i.test(f.name))||!self.createImageBitmap) return false
+    if(f.size>room())return E.app_notice(5),false
+    const ok=give(f.name,new Uint8Array(await f.arrayBuffer()),m,true)
+    if(ok)return ok>0
+    if(m==6||/\.(paint|ptm)$/i.test(f.name)||(!f.type.startsWith('image/')&&!/\.(avif|heic|heif|jxl)$/i.test(f.name))||!self.createImageBitmap)return false
     const i=await createImageBitmap(f)
+    let o,p=0,s=0
     try {
-      if (i.width>16384 || i.height>16384 || i.width*i.height>1<<27) throw Error()
-      const o=document.createElement('canvas'); o.width=i.width; o.height=i.height
-      o.getContext('2d').drawImage(i,0,0)
-      let p=0,s=0
-      try {
-        p=put(o.getContext('2d').getImageData(0,0,o.width,o.height).data);s=put(enc.encode(f.name))
-        E.app_mode(m); E.app_rgba(s,p,o.width,o.height); return true
-      } finally { E.free(s); E.free(p); o.width=o.height=1 }
-    } finally { i.close() }
-  } catch { E.app_notice(2) }
+      const w=i.width,h=i.height
+      if(!w||!h||w>16384||h>16384||w*h*24>room())return E.app_notice(5),false
+      o=document.createElement('canvas');o.width=w;o.height=h
+      const g=o.getContext('2d')
+      g.drawImage(i,0,0)
+      p=put(g.getImageData(0,0,w,h).data);s=put(enc.encode(f.name))
+      E.app_mode(m)
+      return E.app_rgba(s,p,w,h)>0
+    }finally{E.free(s);E.free(p);if(o)o.width=o.height=1;i.close()}
+  }catch{E.app_notice(2);return false}
 }
 const files = async (a,m) => { for(const f of a) await load(f,m) }
 const paste = async f => {
   if (!f) return E.app_paste(0,0)
   let p=0
-  try { if(f.size>1<<30)throw Error();p=put(new Uint8Array(await f.arrayBuffer()));E.app_paste(p,f.size) }
+  try { if(f.size>room())return E.app_notice(5);p=put(new Uint8Array(await f.arrayBuffer()));E.app_paste(p,f.size) }
   catch { E.app_notice(2) } finally { E.free(p) }
 }
 const download=(name,data)=>{
@@ -185,20 +193,73 @@ const fontHost=(cmd,i,t)=>{
   }
   return 1
 }
+const picker=()=>isSecureContext&&self===top&&navigator.userActivation?.isActive!==false
+const openFiles=async m=>{
+  if(picker()&&self.showOpenFilePicker&&m!=6){
+    let handles
+    try{handles=await showOpenFilePicker({multiple:true})}
+    catch(e){if(e.name=='AbortError')return}
+    if(handles){
+      for(const h of handles)try{await load(await h.getFile(),m)}catch{E.app_notice(2)}
+      return
+    }
+  }
+  file.mode=m;file.accept=m==6?'.ttf,.ttc,.otf,.otc,.woff':''
+  try{file.click()}catch{E.app_notice(2)}
+}
+const destinations=new Map
+const saveFile=async(n,p,l)=>{
+  const id=E.app_saving(),previous=E.app_location()
+  let name=str(n),path=0,stream,status=-1
+  saving++
+  try{
+    const ext=name.split('.').pop().toLowerCase()
+    const type=({png:'image/png',jpg:'image/jpeg',gif:'image/gif',svg:'image/svg+xml',pdf:'application/pdf',html:'text/html'})[ext]||'application/octet-stream'
+    const data=blob(p,l,type)
+    let handle,prior=destinations.get(previous)
+    if(prior)try{
+      const f=await prior.handle.getFile()
+      if(f.size==prior.size&&f.lastModified==prior.time&&await prior.handle.queryPermission({mode:'readwrite'})=='granted')handle=prior.handle
+    }catch{}
+    if(!handle&&picker()&&self.showSaveFilePicker)try{
+      const types=/^[a-z0-9]{1,14}$/.test(ext)?[{description:ext.toUpperCase(),accept:{[type]:['.'+ext]}}]:undefined
+      handle=await showSaveFilePicker({suggestedName:name,types})
+    }catch(e){
+      if(e.name=='AbortError')return status=0
+      if(e.name!='SecurityError'&&e.name!='TypeError')throw e
+    }
+    if(handle){
+      stream=await handle.createWritable({mode:'exclusive'})
+      await stream.write(data)
+      await stream.close();stream=null
+      name=handle.name;status=1
+      if(id)try{
+        const f=await handle.getFile()
+        destinations.delete(previous)
+        if(destinations.size>=64)destinations.delete(destinations.keys().next().value)
+        destinations.set(id,{handle,size:f.size,time:f.lastModified})
+      }catch{}
+    }else{download(name,data);status=2}
+  }catch{
+    if(stream)try{await stream.abort()}catch{}
+  }finally{
+    await Promise.resolve()
+    try{
+      if(status>0&&id)try{path=put(enc.encode(name))}catch{}
+      if(!E.app_saved(id,status,path))destinations.delete(id)
+    }finally{E.free(path);saving--}
+  }
+}
 const env = {
   host_fonts:fontHost,
   host_set_text: p=>{try{navigator.clipboard.writeText(str(p)).catch(()=>E.app_notice(3))}catch{E.app_notice(3)}},
   host_get_text: async()=>{try{const v=await navigator.clipboard.readText();if(E.app_typing())type(v)}catch{E.app_notice(3)}},
-  host_open: () => { file.mode=E.app_mode(0); file.accept=file.mode==6?'.ttf,.ttc,.otf,.otc,.woff':''; file.click() },
+  host_open: ()=>openFiles(E.app_mode(0)),
   host_offline:offline,
   host_package:(p,n)=>download('Paint.zip',blob(p,n,'application/zip')),
-  host_save: (n,p,l) => {
-    const name=str(n)
-    download(name,blob(p,l,({png:'image/png',jpg:'image/jpeg',gif:'image/gif',svg:'image/svg+xml',pdf:'application/pdf',html:'text/html'})[name.split('.').pop()]||'application/octet-stream'))
-    E.app_saved()
-  },
+  host_save:saveFile,
   host_store: (k,p,l) => store(str(k),p,l),
-  host_copy: (p,n) => { try { navigator.clipboard.write([new ClipboardItem({'image/png':blob(p,n,'image/png')})]).catch(()=>{}) } catch {} },
+  host_copy: (p,n) => { try { navigator.clipboard.write([new ClipboardItem({'image/png':blob(p,n,'image/png')})]).catch(()=>E.app_notice(3)) } catch {E.app_notice(3)} },
   host_paste: async () => {
     try { for(const item of await navigator.clipboard.read()) if(item.types.includes('image/png')) return paste(await item.getType('image/png')) } catch {}
     paste()
@@ -213,6 +274,7 @@ try {
   const imports={env,wasi_snapshot_preview1:new Proxy({}, {get:()=>()=>0})}
   E = (await (WebAssembly.instantiateStreaming ? WebAssembly.instantiateStreaming(res,imports) : WebAssembly.instantiate(await res.arrayBuffer(),imports))).instance.exports
   E._initialize?.()
+  E.app_limit((navigator.deviceMemory||4)*256)
   db=storage(str(E.app_previous()))
 } catch(e) { document.body.textContent='Paint requires WebAssembly SIMD and gzip support. Try a recent browser.'; throw e }
 const size = () => {

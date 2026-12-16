@@ -6,6 +6,7 @@ static int i_ext(const char *list, const char *name) {
   return 0;
 }
 static u32 i_saving;
+static const char *i_title;
 static int i_failed;
 static const char *i_placing;
 static int as_image(void) { return i_mode >= 2 && i_mode <= 5; }
@@ -54,10 +55,9 @@ static int file_open(const char *name,const u8 *d,int n) {
 }
 static void i_save(int i) {
   const Fmt *f = fmt_at(i); Buf b = {0}; char name[128]; if (!f || !f->save) return;
-  ras_commit(), f_finish();
   int gz=A.embed && f->save==vg_zip;
   if ((gz?vg_save(&b):f->save(&b)) && b.n > 0 && b.cap >= 0 && io_ok()) {
-    snprintf(name, sizeof name, "%s.%.*s", tab_name(tab_index()), (int)strcspn(f->ext, " "), f->ext);
+    snprintf(name, sizeof name, "%s.%.*s", !i && i_title?i_title:tab_name(tab_index()), (int)strcspn(f->ext, " "), f->ext);
     for (char *p = name; *p; p++) if ((u8)*p < 32 || strchr("<>:\"/\\|?*", *p)) *p = '_';
     int ok=i_attach(&b,f,name);
     if (ok && gz) {
@@ -65,22 +65,29 @@ static void i_save(int i) {
       put(&b,"\x1f\x8b\x08\0\0\0\0\0\0\xff",10),zlib(&b,v.p,v.n,1),put32(&b,crc(v.p,v.n)),put32(&b,v.n),free(v.p);
       ok=b.cap>=0;
     }
-    if (!ok || !io_ok()) { free(b.p); return toast("Could not attach project. Try saving a Paint project"); }
-    if (!i && (j_saved!=D.rev || strcmp(A.file,D.name)))memcpy(D.name,A.file,sizeof D.name),j_store();
-    i_saving = !i ? D.rev : 0, host_save(name, b.p, b.n), i_saving = 0;
+    if(!ok || !io_ok()) {
+      free(b.p),tb_saved(i_saving,0,0);
+      return toast("Could not attach project. Try saving a Paint project");
+    }
+    if(!i && j_saved!=D.rev)j_store();
+    if(io_ok())host_save(name,b.p,b.n);
   } else {
-    if(!i)tb_saved(D.rev,0);
+    tb_saved(i_saving,0,0);
     toast("Could not export this document in that format");
   }
   free(b.p);
 }
 static void file_save(int i) {
+  ras_commit(),f_finish();
+  if(!i && !(i_saving=tb_begin_save()))return;
   if(io_begin(0))i_save(i);
   if(!io_end()) {
-    if(!i)tb_saved(D.rev,0);
+    tb_saved(i_saving,0,0);
     toast("Not enough memory to export. Try a smaller size");
   }
+  i_saving=0;
 }
+static void file_saveas(const char *name) { i_title=name,file_save(0),i_title=0; }
 static Doc i_old;
 static void doc_begin(int w, int h) {
   ras_commit(), vec_cancel(), f_finish(), i_old = D;
@@ -214,6 +221,7 @@ static void doc_end(int ok) {
   }
   Doc old=D;D=d;
   if(!i_commit(old,1))return;
+  if(tabs)tb_detach(tabs+tb_i);
   r_has=0,A.sym_c=(V){D.w*.5f,D.h*.5f},A.play=A.sym=0;
   *A.file=0,A.source_set=0,F.co=0,F.node=-1,f_gen++,i_opened=1;
 }

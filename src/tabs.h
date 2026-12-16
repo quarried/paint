@@ -3,7 +3,12 @@ typedef struct {
   TabMark m;
   Doc d,*h;
   int pos,top,sym,live,valid;
-  u32 saved,stored,closing;
+  u32 saved,stored,closing,writing,version,location;
+#ifndef __wasm__
+  char *path;
+  int64_t mtime;
+  uint64_t bytes;
+#endif
   V pivot;
 } Tab;
 static Tab *tabs,tb_closed;
@@ -81,7 +86,14 @@ static void tb_autosave(void) {
   while(j_step(1<<20)) {}
   j_store();
 }
+static void tb_detach(Tab *t) {
+  t->location=t->writing=t->closing=0;
+#ifndef __wasm__
+  free(t->path),t->path=0;
+#endif
+}
 static void tb_forget(Tab *t) {
+  tb_detach(t);
   doc_free(&t->d);
   FR(i,t->top)doc_free(t->h+i);
   free(t->h);*t=(Tab){0};
@@ -113,7 +125,7 @@ static int tb_slot(void) {
   }
 }
 static int tb_unused(void) {
-  return tb_n==1 && !D.rev && !r_top && !*A.file && !D.sel && D.ns==1 && CS.nl==1 &&
+  return tb_n==1 && (!tabs || (!tabs->writing && !tabs->location)) && !D.rev && !r_top && !*A.file && !D.sel && D.ns==1 && CS.nl==1 &&
     CS.nf==1 && LY.kind==L_RASTER && LY.nk==1 && LY.k->c && empty(r_bounds(LY.k->c));
 }
 static int tb_enter(Tab t) {
@@ -201,21 +213,50 @@ static int tab_close(int i,int discard) {
 static int tab_reopen(int run) {
   if(!tb_closed.d.s)return 0;
   if(!run)return 1;
-  tb_closed.stored=tb_closed.live=tb_closed.valid=tb_closed.closing=0;
+  tb_closed.writing=tb_closed.stored=tb_closed.live=tb_closed.valid=tb_closed.closing=0;
   if(!tb_enter(tb_closed))return 0;
   tb_closed=(Tab){0},tb_list();
   return 1;
 }
-static void tb_saved(u32 rev,int ok) {
-  if(!rev)return;
-  FR(i,tb_n) {
-    int close=tabs&&tabs[i].closing==rev;
-    if(close)tabs[i].closing=0;
-    if(!ok || rev!=(i==tb_i?D.rev:tabs[i].d.rev)) continue;
-    if(i==tb_i)r_saved=rev;else tabs[i].saved=rev;
-    if(close)tab_close(i,1);else tb_list();
-    return;
+static u32 tb_begin_save(void) {
+  static u32 seq;
+  if(!tb_room())return 0;
+  Tab *t=tabs+tb_i;
+  if(t->writing) {
+    if(t->version!=t->closing)t->closing=0;
+    return toast("A save is already in progress"),0;
   }
+  if(!++seq)seq++;
+  return t->version=D.rev,t->writing=seq;
+}
+static int tb_saved(u32 id,int ok,const char *path) {
+  if(!id)return 0;
+  FR(i,tb_n)if(tabs[i].writing==id) {
+    Tab *t=tabs+i;
+    Doc *d=i==tb_i?&D:&t->d;
+    u32 rev=t->version;
+    int close=t->closing && t->closing==rev && d->rev==rev;
+    t->writing=t->closing=0;
+    if(!ok)return 0;
+    t->location=id;
+    if(i==tb_i)r_saved=rev;else t->saved=rev;
+    if(path && *path) {
+      const char *s=path+strlen(path);
+      while(s>path && s[-1]!='/' && s[-1]!='\\')s--;
+      char name[sizeof A.file]={0};
+      i_stem(name,sizeof name,s);
+      if(strcmp(i==tb_i?A.file:d->name,name)) {
+        memcpy(d->name,name,sizeof name);
+        if(i==tb_i)memcpy(A.file,name,sizeof name),j_saved=~0u;
+        else t->stored=~0u;
+        FR(j,i==tb_i?r_top:t->top)memcpy((i==tb_i?r_h:t->h)[j].name,name,sizeof name);
+      }
+    }
+    if(close)return tab_close(i,1),0;
+    tb_list(),ui_dirty();
+    return i+1;
+  }
+  return 0;
 }
 static int tb_read(const u8 *p,int n) {
   if(n<16+(int)sizeof(TabMark)||n>1048576||memcmp(p,"PTMTAB01",8)||

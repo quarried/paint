@@ -64,6 +64,14 @@ static int h_size(const u8 *p,int n,int cost) {
   if(io.live>=io.limit || n>io.limit-io.live || (uint64_t)w*h*cost>io.limit-io.live-n)return -1;
   return w|h<<16;
 }
+API(app_limit) int app_limit(int mb) {
+#ifdef __wasm__
+  if(mb>0)io.limit=(size_t)CL(mb,256,1024)*MIB;
+#endif
+  size_t left=io.live<io.limit?io.limit-io.live:0;
+  return (int)MIN(io_input(),left);
+}
+API(app_probe) int app_probe(const u8 *p,int n) { return h_size(p,n,24); }
 API(app_rgba) int app_rgba(const char *name,const u32 *p,int w,int h) {
   int ok=0,m=i_mode;i_mode=0;
   if(!z_dim(w,h) || !p || !name)return 0;
@@ -158,7 +166,13 @@ API(app_pending) int app_pending(void) {
   FR(i,tb_n)if(tab_dirty(i)&&(i==tb_i?D.rev!=j_saved:tabs[i].stored!=tabs[i].d.rev))return 1;
   return 0;
 }
-API(app_saved) void app_saved(void) { tb_saved(i_saving,1); toast("Download requested"); }
+API(app_saving) u32 app_saving(void) { return i_saving; }
+API(app_location) u32 app_location(void) { return i_saving && !i_title?tabs[tb_i].location:0; }
+API(app_saved) int app_saved(u32 id,int status,const char *name) {
+  int tab=tb_saved(id,status>0,name);
+  if(status)toast(status==1?"Saved":status==2?"Download requested":"Save failed. Choose another location");
+  return tab;
+}
 API(app_title) const char *app_title(void) {
   static char title[128], last[96]; static int mod = -1; int diff = doc_modified();
   const char *s=tab_name(tab_index());
@@ -168,7 +182,7 @@ API(app_title) const char *app_title(void) {
 }
 API(app_pixels) int app_pixels(void) { return !VEC; }
 API(app_typing) int app_typing(void) { return ui.bind || ui.edit || u_typing(); }
-API(app_notice) void app_notice(int error) { toast(error == 1 ? "Local storage unavailable. Save a project to keep your work" : error == 3 ? "Clipboard unavailable. Try the keyboard shortcut" : error == 4 ? "Try installing from the browser menu" : "Could not read this file"); }
+API(app_notice) void app_notice(int error) { toast(error == 1 ? "Local storage unavailable. Save a project to keep your work" : error == 3 ? "Clipboard unavailable. Try the keyboard shortcut" : error == 4 ? "Try installing from the browser menu" : error == 5 ? "File too large for available memory" : "Could not read this file"); }
 API(app_flush) void app_flush(void) {
   u_flush(); if (l_due) lib_save();
   if (r_op.k || F.down) return;
@@ -291,7 +305,7 @@ static void h_fontpoll(int stop) {
   }
   if(stop)font_clear(&font_scan),font_clear(&font_book);
 }
-typedef struct { u32 rev; int n; char name[160], ext[16]; SDL_DialogFileFilter filter; u8 data[]; } Save;
+typedef struct { u32 id; int n; char name[160],ext[16],*path; SDL_DialogFileFilter filter; u8 data[]; } Save;
 static bool h_post(int code, char *p, u32 arg) {
   SDL_Event e = {.user = {.type = h_evt, .code = code, .data1 = p, .data2 = (void *)(uintptr_t)arg}};
   return SDL_PushEvent(&e);
@@ -310,14 +324,45 @@ static void SDLCALL on_open(void *u, const char *const *f, int i) {
 }
 static void SDLCALL on_save(void *u, const char *const *f, int i) {
   (void)i; Save *s = u;
-  h_post(!f ? 3 : !*f ? 2 : h_store(*f, s->data, s->n) ? 1 : 3, 0, s->rev), free(s);
+  int result=!f?3:!*f?2:h_store(*f,s->data,s->n)?1:3;
+  char *path=result==1 && s->id?SDL_strdup(*f):0;
+  if(!h_post(result,path,s->id))SDL_free(path);
+  SDL_free(s->path),free(s);
+}
+static int SDLCALL h_write(void *data) {
+  Save *s=data;
+  const char *target=s->path;
+  on_save(s,&target,0);
+  return 0;
+}
+static void h_saved(u32 id,int code,char *path) {
+  int i=tb_saved(id,code==1,path);
+  if(i) {
+    Tab *t=tabs+i-1;
+    SDL_PathInfo info;
+    m_free(t->path),t->path=0;
+    if(path && SDL_GetPathInfo(path,&info) && info.type==SDL_PATHTYPE_FILE)
+      t->path=r_dup(path,strlen(path)+1),t->mtime=info.modify_time,t->bytes=info.size;
+  }
+  SDL_free(path);
 }
 static void host_open(void) { SDL_ShowOpenFileDialog(on_open, (void *)(uintptr_t)app_mode(0), win, 0, 0, 0, true); }
 static void host_save(const char *name, const void *p, int n) {
-  Save *s = malloc(sizeof *s + n); if (!s) return tb_saved(i_saving,0),toast("Not enough memory to save");
-  s->n = n, s->rev = i_saving, memcpy(s->data, p, n), snprintf(s->name, sizeof s->name, "%s", name);
+  Save *s = malloc(sizeof *s + n); if (!s) return tb_saved(i_saving,0,0),toast("Not enough memory to save");
+  s->n=n,s->id=i_saving,s->path=0,memcpy(s->data,p,n), snprintf(s->name, sizeof s->name, "%s", name);
   const char *dot = strrchr(name, '.'); snprintf(s->ext, sizeof s->ext, "%s", dot ? dot + 1 : "*"), s->filter = (SDL_DialogFileFilter){s->ext, s->ext};
-  h_pending++, SDL_ShowSaveFileDialog(on_save, s, win, &s->filter, 1, s->name);
+  h_pending++;
+  if(app_location()) {
+    Tab *t=tabs+tb_i;
+    SDL_PathInfo info;
+    if(t->path && t->mtime && SDL_GetPathInfo(t->path,&info) && info.type==SDL_PATHTYPE_FILE &&
+       t->mtime==info.modify_time && t->bytes==info.size && (s->path=SDL_strdup(t->path))) {
+      SDL_Thread *worker=SDL_CreateThread(h_write,"Save",s);
+      if(worker)SDL_DetachThread(worker);else h_write(s);
+      return;
+    }
+  }
+  SDL_ShowSaveFileDialog(on_save,s,win,&s->filter,1,s->name);
 }
 static int h_haswork(const char *dir) {
   static const char *const keys[]={"ui","library","tabs","autosave","faces"};
@@ -732,7 +777,7 @@ int main(int argc, char **argv) {
         else if (code < 0) toast("Could not open the file picker");
         else {
           h_pending--;
-          tb_saved(arg,code==1);
+          h_saved(arg,code,e.user.data1);
           if (code == 1) toast("Saved");
           else if (code == 3) run = 1, toast("Save failed. Choose another file or location");
         }

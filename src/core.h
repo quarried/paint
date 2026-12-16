@@ -266,7 +266,7 @@ static int lib_set(int);
 static void lib_outinit(void),lib_outopts(R,const Fmt*),lib_outsave(int);
 static int i_svg(const char *,int);
 static int fmt_bundle(const Fmt *f);
-static int file_open(const char *name, const u8 *, int n); static void file_save(int fmt);
+static int file_open(const char *name, const u8 *, int n); static void file_save(int fmt),file_saveas(const char *name);
 static void autosave(double), file_pick(int), doc_crop(void);
 static int doc_modified(void), as_image(void);
 static int i_ext(const char *, const char *); static void i_stem(char *, int, const char *);

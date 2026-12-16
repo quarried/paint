@@ -42,6 +42,7 @@ Pushing a release tag builds and attaches only `index.html`. The build uses Zopf
 - **Canvas → Content-aware scale** resizes artwork within the canvas. Use a selection to protect a subject or favour removal.
 - **Filter → Layer filters** works on raster layers, vector layers and folders across frames. Add filters with **+**. They run from top to bottom. Reorder with the arrows, switch individual filters off with the eye, or set their blend mode and opacity. Right-click a step to duplicate it.
 - A selection becomes a saved mask for the new filter. Clear **Limit to selection** to remove it. Filters retain their palette, texture or source pixels in the project. Use the refresh control to capture a new reference. **Filter → Apply filters to pixels** bakes the result and rasterizes a vector layer or folder.
+- **Save** reuses a location chosen in this tab when the system supports it and the file is unchanged on disk. **Save project as** chooses a new location. Browsers without a file picker download a copy.
 - Save a `.paint` project for layers, masks, paths, symbols, selection and animation. Local recovery is best effort. Save a separate copy before clearing browser data.
 - **File → Export** writes an exchange format. The Assets tab lets you choose a brush, set, palette or pattern without changing your drawing tools. Choose **Keep Paint project** or **ZIP with project** for an editable copy including hidden content. For public sharing, export a flattened PNG or JPEG with this option off.
 

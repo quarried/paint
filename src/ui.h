@@ -3717,9 +3717,12 @@ static void u_accept(int ok) {
         int i = 0; while (i < n && (dot[1 + i] | 32) == e[i]) i++; if (i == n && (!e[i] || e[i] == ' ')) { *dot = 0; break; }
       }
     }
-    char was[sizeof A.file]; memcpy(was, A.file, sizeof was);
-    snprintf(A.file, sizeof A.file, "%s", *s ? s : "Untitled");
-    if (d == DLG_SAVE) u_save(); else lib_outsave(ui.fk), memcpy(A.file, was, sizeof was),A.embed=0;
+    if(d==DLG_SAVE)file_saveas(*s?s:"Untitled");
+    else {
+      char was[sizeof A.file];memcpy(was,A.file,sizeof was);
+      snprintf(A.file,sizeof A.file,"%s",*s?s:"Untitled");
+      lib_outsave(ui.fk),memcpy(A.file,was,sizeof was),A.embed=0;
+    }
   }
   if (d == DLG_IMPORT) { const Fmt *f=fmt_at(ui.fk); file_pick(f && (f->flags & FM_FONT) ? 6 : 1); }
 }
