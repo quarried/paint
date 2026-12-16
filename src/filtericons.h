@@ -11,7 +11,7 @@
   X(F_BALPHA,INK_ink,"*Ho)Ni(Hc)Bi(Ho *IgOgObIbIg :JfKfKdJdJf :MdNdNcMcMd") \
   X(F_KEYCOLOUR,INK_leaf,"*Fo)Jk(Fg)Bk(Fo :Fm)Hk(Fi)Dk(Fm +IiOcMbKgJgIi") \
   X(F_DEFRINGE,INK_cyan,"*BnBcNdBn :ClDeLfCl !FlOc !HkOe") \
-  X(F_AAEDGE,INK_aero,"BcBhFhFlKlKoOo !GgKgKeGeGg !LkNkNhLhLk CbOn") \
+  X(F_AAEDGE,INK_sky,"BcBhFhFlKlKoOo !GgKgKeGeGg !LkNkNhLhLk CbOn") \
   X(F_ISLANDS,INK_good,"*BeEhJkLiJdEbBe CnCn GoGo DlDl KnKn OkOk !IeLcOh !IfLdOi") \
   X(F_DUST,INK_blue,"*BnOnOcBcBn DkDk GkGk DhDh GgGg EeEe !JeMi !JiMe") \
   X(F_MINIMUM,INK_ink,"*BoOoObBbBo :CnNnNcCcCn GjJjJgGgGj") \

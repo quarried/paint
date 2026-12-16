@@ -23,7 +23,7 @@ Pushing a release tag builds and attaches only `index.html`. The build uses Zopf
 
 - The ribbon follows the current tool, selection, object or mask. Right-click a control for related actions. Double-click a slider to type an exact value.
 - Use **Window** to open panels. Drag a title to dock, group or float a panel. Double-click a floating title to roll it up. Right-click a tab for placement options. **Lock panel positions** prevents accidental drags.
-- **Window → Theme** follows the system with Aero blue in light mode and Graphite in dark mode. Choose a fixed theme, including Aero white, or open **Workspace settings** for UI scale, density and backdrop.
+- **Window → Theme** offers System, Blue, White and Black. System uses Blue in light mode and Black in dark mode. Open **Workspace settings** for UI scale, density and backdrop.
 - Open **Window → History** with **Alt+H** or **Option+H**. Click a step to revisit it. Drawing from an earlier step replaces the later edits.
 - Shift-click in **Timeline** to select a range. Copy, paste, reverse or play the selection. Duplicate or delete frames across all layers. Drag a key to move it, or hold Ctrl or Option to copy it.
 - Open **View → Input settings** and choose **Calibrate**. For Force Touch, draw a light stroke, lift, then draw one comfortably firm stroke. For a pen, vary pressure within one stroke. The graph maps raw pressure to output. Drag the ends for the range or the inner points for the response. Right-click to straighten. **More** shows both profiles. Safari and the Mac app can use trackpad force when the device supplies it.

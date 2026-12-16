@@ -376,14 +376,14 @@ static void su_preset(int n) {
   ls_stage.style=s,su_page(k);
 }
 static void su_panel(R c) {
-  static const char *const presets[]={"Presets","Aero glass","Polished gold","Neon ice","Sticker","Letterpress","Halftone"};
+  static const char *const presets[]={"Presets","Glass","Polished gold","Neon ice","Sticker","Letterpress","Halftone"};
   LayerStyle *s=&ls_stage.style,before=*s;
   R q=u_row(&c);
   float w=ui.big?39:26;
   int n,k;
   int compact=(ui.big && c.y1-c.y0<DP(344)) || c.x1-c.x0<DP(ui.big?307:282);
   if(compact) {
-    static const char *const more[]={"All effects","Aero glass","Polished gold","Neon ice","Sticker","Letterpress","Halftone","Reset section","Clear effects","Copy style","Paste style"};
+    static const char *const more[]={"All effects","Glass","Polished gold","Neon ice","Sticker","Letterpress","Halftone","Reset section","Clear effects","Copy style","Paste style"};
     static const char *const groups[]={0,"Presets","Presets","Presets","Presets","Presets","Presets",0,0,0,0};
     R b=u_cut(&q,'r',w);
     if(u_tip(u_btn(b,I_MENU,0,FLAT),"Presets and effect actions")&W_DOWN)

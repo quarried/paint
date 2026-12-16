@@ -248,6 +248,7 @@ static void u_add(R r) {
 }
 static void ui_dirty(void) { ui.wake = ui.expose = 1; }
 static void u_dropwindow(void);
+static void u_themepic(R,int);
 static void u_appearance(int n) {
   ui.o.theme=n;
   n=n?n-1:2*u_dark;
@@ -1604,10 +1605,10 @@ static void u_frepeat(void);
   X(TIME,PREVKEY,I_PREV,"Previous keyframe",',',1,1,tl_seek(-1)) \
   X(TIME,NEXTKEY,I_NEXT,"Next keyframe",'.',1,1,tl_seek(1)) \
   X(WINDOW,PFX,I_LSTYLE,"Layer style",0,0,1+dk_on(DK_FX),dk_toggle(DK_FX)) \
-  X(WINDOW,AUTO,I_INPUT,"Use system appearance",0,0,1+!ui.o.theme,u_appearance(0)) \
-  X(WINDOW,BLUE,I_PANELS,"Aero blue",0,0,1+(ui.o.theme==1),u_appearance(1)) \
-  X(WINDOW,WHITE,I_DOC,"Aero white",0,0,1+(ui.o.theme==2),u_appearance(2)) \
-  X(WINDOW,DARK,I_CANVAS,"Graphite",0,0,1+(ui.o.theme==3),u_appearance(3)) \
+  X(WINDOW,AUTO,I_INPUT,"System",0,0,1+!ui.o.theme,u_appearance(0)) \
+  X(WINDOW,BLUE,I_PANELS,"Blue",0,0,1+(ui.o.theme==1),u_appearance(1)) \
+  X(WINDOW,WHITE,I_DOC,"White",0,0,1+(ui.o.theme==2),u_appearance(2)) \
+  X(WINDOW,DARK,I_CANVAS,"Black",0,0,1+(ui.o.theme==3),u_appearance(3)) \
   X(WINDOW,FIXED,I_LOCK,"Lock panel positions",0,0,1+ui.o.fixed,ui.o.fixed^=1)
 #define X(m, id, ...) UC_##id,
 enum { U_CMDS(X) UC_N };
@@ -4290,8 +4291,10 @@ static void u_dlg(void) {
     R v = c, s = u_scroll(8, v); int n;
     static const char *const density[]={"Normal","Compact","Roomy"};
     u_workspace(u_row(&s),"Workspace");
-    static const char *const themes[]={"Use system appearance","Aero blue","Aero white","Graphite"};
+    static const char *themes[4];
+    FR(i,4)themes[i]=u_label(UC_AUTO+i);
     if((n=u_combo(u_row(&s),"Theme",themes,LEN(themes),ui.o.theme))>=0)u_appearance(n);
+    if(ui.pop==2 && ui.pl==themes)u_pic.draw=u_themepic;
     if ((n=u_combo(u_row(&s),"Density",density,3,ui.o.density))>=0) ui.o.density=n,ui.reflow=1;
     PICKS(density,I_PANELS,I_TABS,I_TOOLSET);
     q=u_row(&s);
@@ -4625,7 +4628,8 @@ static void u_popups(void) {
         if(art)u_itemart(k,a.id);
         if(ui.pl==u_fnames && (f&W_HOT) && ui.mode==M_HASH)u_tip(f,fg_tip(a.id));
       } else {
-        u_icon(k,u_cxicon(a.id),!st);
+        if(a.id>=UC_AUTO && a.id<=UC_DARK)u_themepic(k,a.id-UC_AUTO);
+        else u_icon(k,u_cxicon(a.id),!st);
         r.x1-=DP(6); const char *key=u_cxkey(a.id);
         if((f&W_HOT) && ui.mode==M_HASH) {
           int k=fg_kind(a.id);

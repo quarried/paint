@@ -1,5 +1,14 @@
 static R u_slice(R,int,int,int);
 static int dk_icon(int),dk_sep(int);
+static void u_themepic(R r,int i) {
+  if(!i)return u_icon(r,I_PANELS,0);
+  static const u32 c[][2]={{0xc4ebff,0x529ce1},{0xffffff,0xe5e7ea},{0x545960,0x222428}};
+  int w=ui.big?21:16;
+  R b=u_mid(r,w,w-2);
+  u_rawbox(b,2,HX(c[i-1][0]),HX(c[i-1][1]),HX(u_theme==2?0xadb8c4:0x52687c));
+  b=u_in(b,u_edge()),b.y1=b.y0+DP(ui.big?4:3);
+  u_rawbox(b,1,0x97979797,0x40404040,0);
+}
 static int u_menuart(void) {
   return ui.pop!=2||ui.groups||ui.pid<0||u_pic.n||u_pic.draw||ui.pl==u_spaces||
     ui.pl==u_syms||ui.pl==u_marquees||ui.pl==u_lassos||ui.pl==u_directions;
@@ -15,6 +24,7 @@ static int u_familyicon(int i) {
   }
   if(fg_kind(i)>=0)return u_cmds[i].icon;
   switch(i) {
+    case UC_AUTO:return I_PALETTE;
     case UC_GROW:case UC_MARQUEE:return T_RECTSEL;
     case UC_DUPDOC:return I_DOCS;
     case UC_LSHOW:return I_LAYERS;
