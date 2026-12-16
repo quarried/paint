@@ -43,15 +43,18 @@ static void cel_free(Cel *c) {
   FR(i, c->ns) shape_free(c->s+i);
   free(c->t - 1), free(c->s), free(c);
 }
+static Shape f_dup(const Shape *s) { Shape d=*s;
+  d.n=r_dup(s->n,sizeof(Node)*d.nn);
+  if (s->text) d.text=t_copy(s->text,(int)strlen(s->text));
+  return d; }
+static void r_shapes(Cel *c,const Cel *o) {
+  c->ns=o->ns,c->s=o->ns?malloc(sizeof(Shape)*o->ns):0;
+  FR(i,o->ns)c->s[i]=f_dup(o->s+i);
+}
 static Cel *r_clone(const Cel *o) {
   Cel *c = cel_new(); int w = GRID(o) & 65535, h = GRID(o) >> 16;
   FR(y, MIN(h, TH)) FR(x, MIN(w, TW)) c->t[y * TW + x] = r_ref(o->t[y * w + x]);
-  c->s = r_dup(o->s, sizeof(Shape) * o->ns), c->ns = o->ns;
-  FR(i,c->ns) {
-    Shape *s=c->s+i;
-    s->n=r_dup(s->n,sizeof(Node)*s->nn);
-    if(s->text)s->text=t_copy(s->text,(int)strlen(s->text));
-  }
+  r_shapes(c,o);
   return c;
 }
 static Cel *cel_ref(Cel *c) { if (c && GRID(c) != (u32)(TW | TH << 16)) return r_clone(c); if (c) c->rc++; return c; }
@@ -1234,7 +1237,15 @@ static void lay_clear(void) {
 static void r_xfkey(Key *k, M f, int syms) {
   Cel *o = k->c, *c; M fi = inv(f); k->m = mul(mul(f, k->m), fi); if (!o) return;
   k->c = c = cel_new();
-  if (o->ns) { c->s = r_dup(o->s, sizeof(Shape) * o->ns), c->ns = o->ns; FR(i, c->ns) { Shape *s = c->s + i; s->n = r_dup(s->n, sizeof(Node) * s->nn), s->m = mul(f, s->m); if (syms && s->kind == S_SYM) s->m = mul(s->m, fi); } vec_cache(c); }
+  if (o->ns) {
+    r_shapes(c,o);
+    FR(i,c->ns){
+      Shape *s=c->s+i;
+      s->m=mul(f,s->m);
+      if(syms && s->kind==S_SYM)s->m=mul(s->m,fi);
+    }
+    vec_cache(c);
+  }
   else { Surf s = r_surf(D.w, D.h); cel_draw(o, f, 1, &s), r_stamp(c, &s, 0, 0, 255, 0, 0), free(s.p); }
   cel_free(o);
 }

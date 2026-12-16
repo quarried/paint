@@ -22,9 +22,10 @@ test -n "$cc" || cc=cc
 case "$1" in
   native) native; exit ;;
   run) native; shift; "./$exe" "$@"; exit ;;
+  test) "$hostcc" $flags -O1 $CFLAGS test.c -o "$t/check" -lm $LDFLAGS; "$t/check"; exit ;;
   web|pwa) ;;
   ''|all) if pkg-config --exists sdl3; then native; elif test "$1" = all; then native; else echo 'skipping desktop build (needs SDL3 and pkg-config)'; fi ;;
-  *) echo 'sh paint.c [native | web | pwa | all | run [file...]]'; exit ;;
+  *) echo 'sh paint.c [native | web | pwa | all | test | run [file...]]'; exit ;;
 esac
 command -v zig >/dev/null || { echo "Web builds need the Zig C compiler" >&2; exit 1; }
 zig cc -target wasm32-wasi -mexec-model=reactor $flags -msimd128 -s -Wl,--export=malloc,--export=free -Wl,-z,stack-size=1048576 -o "$t/w" paint.c
@@ -545,14 +546,15 @@ API(app_flush) void app_flush(void) {
 
 API(app_suspend) void app_suspend(void) { app_key(0,0,0), ras_commit(), f_finish(), app_flush(); }
 
-#if defined(PTM_ICONS)
+#if defined(PTM_ICONS) || defined(PTM_TEST)
 static void host_open(void) {}
 static void host_store(const char *k,const void *p,int n) {}
-static void host_save(const char *k,const void *p,int n) {}
 static void host_copy(const void *p,int n) {}
 static void host_paste(void) {}
 static void host_set_text(const char *s) {}
 static void host_get_text(void) {}
+#ifdef PTM_ICONS
+static void host_save(const char *k,const void *p,int n) {}
 int main(void) {
   int size[]={48,192,512};
   FR(i,LEN(size)) {
@@ -564,6 +566,7 @@ int main(void) {
     free(b.p);
   }
 }
+#endif
 #elif !defined(__wasm__)
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>

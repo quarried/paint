@@ -34,13 +34,43 @@ static void vg_ink(Buf *b, const char *tag, const Paint *p, int id) {
   else if (id) putfmt(b, " %s=\"url(#g%d)\"",tag,id);
   else vg_color(b,tag,p->c[0]);
 }
-static void vg_path(Buf *b, const Shape *s, M k, float alpha, int *count) {
-  int text = s->kind == S_TEXT, ink = text && !s->nn; float z = text ? s->size : 1; Paint nil = {0}; const Paint *fill = ink ? &nil : &s->fill, *stroke = ink ? &s->fill : text ? &nil : &s->line;
+static void vg_geometry(Buf *b,const Shape *s) {
+  int text=s->kind==S_TEXT,ink=text && !s->nn;
+  float z=text?s->size:1;
+  if (ink) {
+    f_fl.n = 0, f_text(s,ID,T_MAX,0);
+    FR(i,f_fl.n) putfmt(b,"%c%.9g %.9g", f_fl.p[i].brk ? 'M':'L', f_fl.p[i].x,f_fl.p[i].y);
+  } else FR(i,s->nn) {
+    Node *a = s->n + i; Shape q = *s; if (text) q.closed=1; int j = f_next(&q,i);
+    if (!i || a->brk) putfmt(b,"M%.9g %.9g",a->x*z,a->y*z);
+    if (j >= 0) {
+      V c[4]; f_ctl(s,i,j,c); if (text) FR(k,4) c[k].x*=z,c[k].y*=z;
+      if (!f_flatseg(c)) putfmt(b,"C%.9g %.9g %.9g %.9g %.9g %.9g", c[1].x,c[1].y,c[2].x,c[2].y,c[3].x,c[3].y);
+      else if (j > i) putfmt(b,"L%.9g %.9g",c[3].x,c[3].y);
+      if (j < i) put8(b,'Z');
+    }
+  }
+}
+static void vg_path(Buf *b,const Shape *src,M k,float alpha,int *count) {
+  const Shape *s=src;Shape outline;
+  if(f_varies(src)) {
+    if (!f_expand(src,&outline)){b->cap=-1;return;}
+    if (src->fill.kind) {
+      Shape q=*src;q.line=(Paint){0};
+      vg_path(b,&q,k,alpha,count);
+    }
+    s=&outline;
+  }
+  int text=s->kind==S_TEXT,ink=text && !s->nn;
+  Paint nil={0};
+  const Paint *fill=ink?&nil:&s->fill,*stroke=ink?&s->fill:&s->line;
   int f = vg_gradient(b,fill,count), l = vg_gradient(b,stroke,count);
   putfmt(b,"<path"), vg_xform(b,mul(k,s->m)), vg_ink(b,"fill",fill,f);
-  if (stroke->kind) vg_ink(b,"stroke",stroke,l), putfmt(b," stroke-width=\"%.9g\"",text ? s->size*t_width(s) : s->width);
-  if (stroke->kind) {
-    const LineStyle *q=ink?&(const LineStyle){0}:&s->stroke;
+  if (stroke->kind) vg_ink(b,"stroke",stroke,l);
+  if (text && !ink && stroke->kind) putfmt(b," paint-order=\"stroke fill\"");
+  if (stroke->kind || s!=src) {
+    putfmt(b," stroke-width=\"%.9g\"",ink?s->size*t_width(s):src->width);
+    const LineStyle *q=ink?&(const LineStyle){0}:&src->stroke;
     if(q->cap!=1)putfmt(b," stroke-linecap=\"%s\"",q->cap==2?"square":"round");
     if(q->join!=1)putfmt(b," stroke-linejoin=\"%s\"",q->join==2?"bevel":"round");
     if(q->limit>0)putfmt(b," stroke-miterlimit=\"%.9g\"",q->limit);
@@ -55,18 +85,16 @@ static void vg_path(Buf *b, const Shape *s, M k, float alpha, int *count) {
   if (text) putfmt(b," data-align=\"%d\" data-font=\"%x\" data-track=\"%.9g\" data-leading=\"%.9g\"",s->align,s->font,s->track,s->leading);
   if (text) putfmt(b, " data-size=\"%.9g\" data-text=\"",s->size), j_escape(b,t_str(s)), put8(b,'"');
   putfmt(b, " d=\"");
-  if (ink) {
-    f_fl.n = 0, f_text(s,ID,T_MAX,0);
-    FR(i,f_fl.n) putfmt(b,"%c%.9g %.9g", f_fl.p[i].brk ? 'M':'L', f_fl.p[i].x,f_fl.p[i].y);
-  } else FR(i,s->nn) {
-    Node *a = s->n + i; Shape q = *s; if (text) q.closed=1; int j = f_next(&q,i);
-    if (!i || a->brk) putfmt(b,"M%.9g %.9g",a->x*z,a->y*z);
-    if (j >= 0) {
-      V c[4]; f_ctl(s,i,j,c); if (text) FR(k,4) c[k].x*=z,c[k].y*=z;
-      if (!f_flatseg(c)) putfmt(b,"C%.9g %.9g %.9g %.9g %.9g %.9g", c[1].x,c[1].y,c[2].x,c[2].y,c[3].x,c[3].y);
-      else if (j > i) putfmt(b,"L%.9g %.9g",c[3].x,c[3].y);
-      if (j < i) put8(b,'Z');
+  int pos=b->n;
+  vg_geometry(b,s);
+  if(s!=src) {
+    if(b->cap>=0) {
+      putfmt(b,"\" data-pen=\"%08x\" data-under=\"%d\" data-center=\"",crc(b->p+pos,b->n-pos),!!src->fill.kind);
+      vg_geometry(b,src);
+      putfmt(b,"\" data-widths=\"");
+      FR(i,src->nn)putfmt(b,"%s%.9g",i?" ":"",src->n[i].w);
     }
+    free(outline.n);
   }
   putfmt(b,"\"/>\n");
 }
@@ -81,7 +109,6 @@ static void vg_layers(Buf *b, int lo, int hi, int f, int *count, int depth) {
     Cel *c = 0; M k = ID; float a = 1; int path = l->kind == L_VECTOR && key_eval(l,f,&c,&k,&a);
     if (path) FR(q,c->ns) {
       Shape *s = c->s + q; if ((s->tint >> 24) || s->glow || s->blur || s->shadow) path = 0;
-      if (s->line.kind) FR(r,s->nn) if (fabsf(s->n[r].w - 1) > .01f) path = 0;
     }
     int mask=0;
     if(l->mask) {
@@ -729,6 +756,34 @@ static int vg_mask(VG *g,VGState v,int at,int ref,int clip,int depth) {
 static int vg_masks(VG *g,VGState v,int at,int clip,int mask,int depth) {
   return vg_mask(g,v,at,clip,1,depth)&&vg_mask(g,v,at,mask,0,depth);
 }
+static int vg_center(Shape *q,const char *tag) {
+  char h[16];
+  if(q->kind!=S_PATH || q->line.kind || !q->fill.kind || !xml_attr(tag,"data-pen",h,sizeof h))return 0;
+  char *d=vg_large(tag,"d");
+  int ok=d && crc((u8 *)d,(int)strlen(d))==(u32)strtoul(h,0,16);
+  free(d);
+  if(!ok)return 0;
+  char *a=vg_large(tag,"data-center"),*w=vg_large(tag,"data-widths");
+  const char *p=w;Shape s=*q;
+  s.nn=0,s.n=0,s.closed=0,s.nonzero=0;
+  ok=a && w && vg_parse(&s,a,0);
+  if (ok) FR(i,s.nn) {
+    if(!vg_value(&p,&s.n[i].w) || s.n[i].w<0 || s.n[i].w>1) {ok=0;break;}
+  }
+  if(ok && *vg_space(p))ok=0;
+  free(a),free(w);
+  if(!ok)return free(s.n),0;
+  s.line=s.fill,s.fill=(Paint){0};
+  free(q->n),*q=s;
+  return j_eq(tag,"data-under","1");
+}
+static int vg_joinfill(Shape *a,Shape *s) {
+  if(a->kind!=S_PATH || a->line.kind || a->nn!=s->nn || a->closed!=s->closed || a->alpha!=s->alpha || memcmp(&a->m,&s->m,sizeof(M)))return 0;
+  FR(i,s->nn) if(a->n[i].brk!=s->n[i].brk || memcmp(a->n+i,s->n+i,offsetof(Node,w)))return 0;
+  a->line=s->line,a->width=s->width,a->stroke=s->stroke;
+  FR(i,a->nn)a->n[i].w=s->n[i].w;
+  return free(s->n),1;
+}
 static int vg_visit(VG *g,int i,VGState v,int depth) {
   if (i < 0 || i>=g->n || depth>42 || --g->budget<0) return 0;
   VGTag t = g->t[i]; const char *s=t.tag; char a[96];
@@ -803,7 +858,8 @@ static int vg_visit(VG *g,int i,VGState v,int depth) {
   if ((g->points+=q.nn)>1<<20 || ++g->used>65535 || !vg_valid(v.m)) return shape_free(&q),0;
   Box b = f_box(&q,ID,0,0); q.m=v.m;
   q.fill = vg_paint(g,v.fill,v.fa,b,&v);
-  if (q.kind==S_PATH && q.width>0) q.line = vg_paint(g,v.ink,v.ia,b,&v);
+  if ((q.kind==S_PATH || text || q.nn) && q.width>0) q.line=vg_paint(g,v.ink,v.ia,b,&v);
+  int pair=!v.part && vg_center(&q,s);
   if (!q.fill.kind && !q.line.kind) return shape_free(&q),1;
   int l = v.layer;
   if(separate)l=vg_layer(v,s,L_VECTOR),q.alpha=1;
@@ -812,7 +868,9 @@ static int vg_visit(VG *g,int i,VGState v,int depth) {
     if (l<g->floor || CS.l[l].mask || CS.l[l].blend || CS.l[l].op!=255 || CS.l[l].depth!=v.d || CS.l[l].kind!=L_VECTOR || strcmp(CS.l[l].name,"Paths") || !CS.l[l].vis) l=vg_layer((VGState){.d=v.d,.vis=1,.alpha=1},0,L_VECTOR);
   }
   if (l<0) return shape_free(&q),0;
-  Cel *c=CS.l[l].k->c; R_PUSH(c->s,c->ns,q); return vg_masks(g,v,base,clip,mask,depth);
+  Cel *c=CS.l[l].k->c;
+  if(!pair || !c->ns || !vg_joinfill(c->s+c->ns-1,&q)) R_PUSH(c->s,c->ns,q);
+  return vg_masks(g,v,base,clip,mask,depth);
 }
 static int vg_setup(VG *g,const char *s,VGState *initial,int *width,int *height) {
   if (!vg_tags(g,s) || !vg_styles(g)) return 0;

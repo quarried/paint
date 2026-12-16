@@ -59,6 +59,14 @@ static void od_text(ODW *o,const Shape *s,M m) {
 static void od_shape(ODW *o,const Shape *shape,M m,float alpha) {
   Buf *b=&o->doc;
   Shape p=*shape; int text=p.kind==S_TEXT;
+  if(f_varies(shape) || (shape->kind==S_PATH && shape->line.kind>=P_LINEAR)) {
+    Shape line;
+    if(!f_expand(shape,&line)){b->cap=-1;return;}
+    p.line=(Paint){0};
+    if (p.fill.kind)od_shape(o,&p,m,alpha);
+    pb_even(&line),od_shape(o,&line,m,alpha);
+    free(line.n);return;
+  }
   alpha=CL(alpha*p.alpha,0.f,1.f),m=mul(m,p.m);
   if (text && (!p.nn || font_index(p.font)>=T_FACES) && m.a>0 && m.a==m.d && !m.b && !m.c && p.fill.kind==P_SOLID && !p.line.kind && alpha==1 && (p.fill.c[0]>>24)==255) { od_text(o,&p,m); return; }
   if (text && p.nn) {
@@ -125,8 +133,7 @@ static void od_layers(ODW *o,int lo,int hi,int f) {
     int path=l->kind==L_VECTOR && !l->mask && (c->ns<2 || (a==1 && op==1));
     if (path) FR(t,c->ns) {
       Shape *s=c->s+t;
-      if (s->kind==S_SYM || s->tint>>24 || s->glow || s->shadow || s->blur || s->line.kind>=P_LINEAR || pd_fade(&s->fill)) path=0;
-      if (s->line.kind) FR(k,s->nn) if (fabsf(s->n[k].w-1)>.01f) path=0;
+      if (s->kind==S_SYM || s->tint>>24 || s->glow || s->shadow || s->blur || pd_fade(&s->line) || pd_fade(&s->fill)) path=0;
     }
     putfmt(b,"<draw:g draw:name=\""),j_escape(b,l->name),putfmt(b,"\">");
     if (path) FR(t,c->ns) od_shape(o,c->s+t,m,a*op);

@@ -1241,9 +1241,9 @@ static void u_frepeat(void);
   X(MODIFY, BACK, -1, "Send to back", K_DOWN, 3, VEC, vec_order(-2)) \
   X(MODIFY, SMOOTH, -1, "-Smooth", 0, 0, VEC, vec_smooth()) \
   X(MODIFY, STRAIGHT, -1, "Straighten", 0, 0, VEC, vec_straighten()) \
-  X(MODIFY, UNION, -1, "-Union", 0, 0, VEC, vec_bool(0)) \
-  X(MODIFY, PUNCH, -1, "Punch", 0, 0, VEC, vec_bool(1)) \
-  X(MODIFY, SECT, -1, "Intersect", 0, 0, VEC, vec_bool(2)) \
+  X(MODIFY, UNION, -1, "-Union", 0, 0, VEC && f_pathstate(F_UNION), vec_path(F_UNION)) \
+  X(MODIFY, PUNCH, -1, "Punch", 0, 0, VEC && f_pathstate(F_PUNCH), vec_path(F_PUNCH)) \
+  X(MODIFY, SECT, -1, "Intersect", 0, 0, VEC && f_pathstate(F_INTERSECT), vec_path(F_INTERSECT)) \
   X(MODIFY, ALEFT, -1, "-Align left", 0, 0, VEC, vec_align(0)) \
   X(MODIFY, ACENT, -1, "Align centre", 0, 0, VEC, vec_align(1)) \
   X(MODIFY, ARIGHT, -1, "Align right", 0, 0, VEC, vec_align(2)) \
@@ -1330,7 +1330,17 @@ static void u_frepeat(void);
   X(FILE, DUPDOC, I_DUP, "-Duplicate document", 'd', 3, 1, tab_duplicate()) \
   X(FILE, SWDOC, I_LAYERS, "Switch document...", 0, 0, tab_count()>1, u_tabpick(((R){ui.cv.x0,ui.cv.y0,ui.cv.x0+DP(185),ui.cv.y0}))) \
   X(FILE, PREVDOC, I_PREV, "Previous document", K_TAB, 3, tab_count()>1, u_selectdoc((tab_index()+tab_count()-1)%tab_count())) \
-  X(FILE, NEXTDOC, I_NEXT, "Next document", K_TAB, 2, tab_count()>1, u_selectdoc((tab_index()+1)%tab_count()))
+  X(FILE, NEXTDOC, I_NEXT, "Next document", K_TAB, 2, tab_count()>1, u_selectdoc((tab_index()+1)%tab_count())) \
+  X(MODIFY, OUTLINE, T_PEN, "-Outline stroke", 0, 0, VEC && f_haspens(0), vec_inkpath(0)) \
+  X(MODIFY, UNIFORM, T_LINE, "Uniform width", 0, 0, VEC && f_haspens(1), vec_inkpath(1)) \
+  X(MODIFY, PATHXOR, -1, "Exclude overlap", 0, 0, VEC ? f_pathstate(F_XOR) : 0, vec_path(F_XOR)) \
+  X(MODIFY, PATHJOIN, -1, "Join ends", 0, 0, VEC ? f_pathstate(F_JOIN) : 0, vec_path(F_JOIN)) \
+  X(MODIFY, PATHCOMPOUND, -1, "Make compound path", 0, 0, VEC ? f_pathstate(F_COMPOUND) : 0, vec_path(F_COMPOUND)) \
+  X(MODIFY, PATHSEPARATE, -1, "Separate subpaths", 0, 0, VEC ? f_pathstate(F_SEPARATE) : 0, vec_path(F_SEPARATE)) \
+  X(MODIFY, PATHREVERSE, -1, "Reverse direction", 0, 0, VEC ? f_pathstate(F_REVERSE) : 0, vec_path(F_REVERSE)) \
+  X(MODIFY, PATHCLOSE, -1, "Close path", 0, 0, VEC ? f_pathstate(F_CLOSE) : 0, vec_path(F_CLOSE)) \
+  X(MODIFY, PATHOPEN, -1, "Open path", 0, 0, VEC ? f_pathstate(F_OPEN) : 0, vec_path(F_OPEN)) \
+  X(MODIFY, PATHWIND, -1, "Nonzero fill", 0, 0, VEC ? f_pathstate(F_WIND) : 0, vec_path(F_WIND))
 #define X(m, id, ...) UC_##id,
 enum { U_CMDS(X) UC_N };
 #undef X
@@ -1494,7 +1504,7 @@ static void u_actionmenu(int i) {
 }
 static void u_canvasmenu(void) {
   int focus=UC_N+A.tool;
-  if (VEC) U_MENU(focus,CX_PICK,UC_XFORM,UC_CUT,UC_COPY,UC_PASTE,UC_DELETE,UC_GROUP,UC_BREAK,UC_SYM,UC_FRONT,UC_BACK,UC_NONE,CX_OPTIONS,UC_ZFIT,UC_VZERO);
+  if (VEC) U_MENU(focus,CX_PICK,UC_XFORM,UC_CUT,UC_COPY,UC_PASTE,UC_DELETE,UC_GROUP,UC_BREAK,f_pathstate(F_JOIN)?UC_PATHJOIN:-1,f_pathstate(F_SEPARATE)?UC_PATHSEPARATE:-1,f_pathstate(F_INTERSECT)?UC_UNION:-1,f_haspens(0)?UC_OUTLINE:-1,UC_SYM,UC_FRONT,UC_BACK,UC_NONE,CX_OPTIONS,UC_ZFIT,UC_VZERO);
   else if (D.sel || (A.tool>=T_WAND && A.tool<=T_MOVE) || A.tool==T_SELPEN || A.tool==T_SELERASE)
     U_MENU(focus,CX_PICK,UC_XFORM,UC_CUT,UC_COPY,UC_MERGED,UC_PASTE,UC_DELETE,UC_ALL,UC_NONE,UC_INVERT,UC_GROW,UC_SHRINK,UC_CROP,UC_MSET,UC_ZFIT);
   else U_MENU(focus,CX_PICK,CX_OPTIONS,u_sampling(A.tool)?CX_SOURCE:-1,UC_LBRUSH,UC_LNEW,UC_LVEC,UC_PASTE,UC_ZFIT,UC_Z100,UC_VZERO,UC_VFLIP,UC_GRID,UC_RULER,UC_LAYOUT);
@@ -2075,6 +2085,9 @@ static void u_nodes(R *r) {
   Node n = s->n[j]; M m = mul(k->m, s->m);
   V p = app(m,(V){n.x,n.y}), in = app(m,(V){n.x+n.ix,n.y+n.iy}), out = app(m,(V){n.x+n.ox,n.y+n.oy});
   int moved = u_xy(u_row(r), &p, "X", "Y", -65536), handle = 0;
+  float amount=100*n.w;
+  int pen=s->line.kind?u_slide(u_row(r),"Width here",&amount,0,100,"%.0f%%",1):0;
+  if (pen&W_DOWN)F.co=0;
   q = u_row(r);
   if (u_tip(u_btn(u_col(q, 0, 3, 3), I_PLUS, 0, f_next(s, j) < 0 ? OFF : 0), "Add a node halfway along the next segment") & W_CLICK) action = 1;
   if (u_tip(u_btn(u_col(q, 1, 3, 3), I_MINUS, 0, s->nn <= 2 ? OFF : 0), "Delete this node") & W_CLICK) action = 2;
@@ -2083,13 +2096,14 @@ static void u_nodes(R *r) {
     handle |= u_xy(u_row(r), &in, "X1", "Y1", -65536);
     handle |= u_xy(u_row(r), &out, "X2", "Y2", -65536);
   }
-  if (!(moved || handle || action) || !(k = f_edit()) || i >= k->c->ns || j >= k->c->s[i].nn) return;
+  if (!(moved || handle || action || pen) || !(k=pen?f_again(4):f_edit()) || i >= k->c->ns || j >= k->c->s[i].nn) return;
   s = k->c->s + i; R old = f_area(s, ID, 0); F.i = i, F.node = j;
   if (action == 1 && f_next(s,j) >= 0) F.node = f_split(s,j,.5f);
   else if (action == 2 && s->nn > 2) f_delnode(s,j), F.node = MIN(j,s->nn-1);
   else if (action == 3) f_corner(s,j);
   else {
     Node *a = s->n + j; M x = inv(k->m);
+    if (pen)a->w=amount*.01f;
     if (moved) p = app(x,p), a->x = p.x, a->y = p.y;
     if (handle) in = app(x,in), out = app(x,out), a->ix = in.x - a->x, a->iy = in.y - a->y, a->ox = out.x - a->x, a->oy = out.y - a->y;
   }
@@ -3713,7 +3727,9 @@ static const char *u_group(int i) {
   static const struct { int lo, hi; const char *name; } g[] = {
     {UC_DUPDOC,UC_NEXTDOC,"Documents"},{UC_GROW,UC_SELLAY,"Selection"},{UC_CFLIPH,UC_CROTL,"Flip and rotate"},
     {UC_LSHOW,UC_LCLIP,"Layer options"},{UC_LFLIPH,UC_LFLIPV,"Flip"},{UC_MSET,UC_MDROP,"Layer mask"},
-    {UC_FRONT,UC_BACK,"Arrange"},{UC_UNION,UC_SECT,"Combine paths"},
+    {UC_FRONT,UC_BACK,"Arrange"},{UC_UNION,UC_SECT,"Combine paths"},{UC_PATHXOR,UC_PATHXOR,"Combine paths"},
+    {UC_PATHJOIN,UC_PATHSEPARATE,"Combine paths"},{UC_SMOOTH,UC_STRAIGHT,"Edit paths"},{UC_OUTLINE,UC_UNIFORM,"Edit paths"},
+    {UC_PATHREVERSE,UC_PATHWIND,"Edit paths"},
     {UC_ALEFT,UC_DISTV,"Align and distribute"},{UC_PPREV,UC_PMAP,"Palette tools"},
     {UC_MOTION,UC_UNTWEEN,"Tween"},{UC_FCUT,UC_FREV,"Frames"},{UC_FIRST,UC_LAST,"Go to frame"},
     {UC_VLEFT,UC_VZERO,"Rotate view"},{UC_PLEFT,UC_PDOCK,"Panels"},{UC_LBRUSH,UC_LSTYLE,"Libraries"}
@@ -4867,7 +4883,10 @@ static Pref u_pref(void) { Pref p; memset(&p, 0, sizeof p), p.o = ui.o, p.press 
 static int u_restore(const u8 *d, int n) {
   Pref p;
   if (n==sizeof p) memcpy(&p,d,n);
-  else {
+  else if ((int)sizeof p-n>0 && (int)sizeof p-n<=(UC_N-UC_OUTLINE)*2 && !(n&3)) {
+    int skip=(int)sizeof p-n,off=(int)offsetof(Pref,keys)+UC_N*2;
+    p=u_pref(),memcpy(&p,d,off-skip),memcpy((u8 *)&p+off,d+off-skip,n+skip-off);
+  } else {
     int base=(int)offsetof(Pref,keys),skip=UC_FEDIT-UC_F_POSTER,files=UC_N-UC_CLOSE;
     if (n<base) return 0;
     int deficit=(int)offsetof(Pref,depth)-n;

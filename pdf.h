@@ -89,6 +89,14 @@ static void pd_pen(Buf *b,LineStyle pen) {
 }
 static void pd_shape(PDW *o,const Shape *s,M m,M base,float alpha,int mode) {
   Buf *b=&o->cmd; int text=s->kind==S_TEXT,ink=text && !s->nn;
+  if(f_varies(s) || (o->eps && s->kind==S_PATH && s->line.kind>=P_LINEAR)) {
+    Shape line,basefill=*s;
+    if(!f_expand(s,&line)){b->cap=-1;return;}
+    basefill.line=(Paint){0};
+    if(s->fill.kind)pd_shape(o,&basefill,m,base,alpha,mode);
+    pd_shape(o,&line,m,base,alpha,mode);
+    free(line.n);return;
+  }
   float z=text?s->size:1; Paint nil={0}; const Paint *fill=ink?&nil:&s->fill,*line=ink?&s->fill:text?&nil:&s->line;
   int gradient=o->eps && fill->kind>=P_LINEAR;
   if (gradient && line->kind) {
@@ -165,7 +173,6 @@ static void pd_layers(PDW *o,int lo,int hi,int f,M k,M base,int level) {
     if (path) FR(t,c->ns) {
       Shape *s=c->s+t;
       if ((s->tint>>24) || s->glow || s->shadow || s->blur || pd_fade(&s->fill) || pd_fade(&s->line)) path=0;
-      if (s->line.kind) FR(p,s->nn) if (fabsf(s->n[p].w-1)>.01f) path=0;
       if (s->kind==S_SYM && (s->alpha!=1 || l->op!=255 || l->blend)) path=0;
     }
     if (l->kind==L_FOLDER) {

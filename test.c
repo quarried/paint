@@ -1,0 +1,161 @@
+#define PTM_TEST
+#undef NDEBUG
+#include <assert.h>
+#include "paint.c"
+
+static Buf file;
+static char filename[128];
+static void host_save(const char *k,const void *p,int n) {
+  snprintf(filename,sizeof filename,"%s",k);
+  file.n=0,put(&file,p,n);
+}
+static void input(void) {
+  assert(A.force.phi==.5f);
+  u_cal.active=A.sensor=DEV_FORCE,u_cal.mode=2,u_cal.lo=1;
+  A.raw=.03f,u_record(0),A.raw=.22f,u_record(1),u_record(2);
+  assert(!u_cal.active && !u_cal.mode && !pen_press(.03f) && pen_press(.22f)==1);
+  assert(fabsf(pen_press(.125f)-.5f)<.001f);
+  A.sensor=DEV_PEN;
+  assert(pen_press(.22f)==.22f);
+  A.sensor=0;
+  Pref p=u_pref();
+  int key='m'|(MOD_SHIFT|MOD_CTRL)<<9;
+  p.keys[UC_N+T_PENCIL]=key,p.depth=7,p.side=1,p.alpha=108,p.zoom=135;
+  for(int i=0;i<=UC_N-UC_OUTLINE;i+=2) {
+    int off=offsetof(Pref,keys)+(UC_N-i)*2;
+    Pref q=p;
+    memmove((u8 *)&q+off,(u8 *)&p+off+i*2,sizeof p-off-i*2);
+    u_defaults(),u_pressure(1,(Pressure){1,0,1});
+    assert(u_restore((u8 *)&q,sizeof p-i*2));
+    assert(A.force.phi==.22f && A.phi==1 && u_keys[UC_N+T_PENCIL]==key);
+    assert(u_anim.depth==7 && A.onion_alpha==108 && A.onion_side==1 && fabsf(u_anim.zoom-1.35f)<.001f);
+  }
+  u_defaults();
+  Turn t={0};
+  assert(!u_detent(&t,.1f,1));
+  ui.rot=u_detent(&t,.1f,1);
+  assert(ui.rot>.15f);
+  ui.rot+=u_detent(&t,-.16f,1);
+  assert(!ui.rot);
+  puts("Input and preferences passed");
+}
+static u32 pixel(int x,int y) {
+  Tile *t=key_cur()->c->t[y/TS*TW+x/TS];
+  return t?t->px[y%TS*TS+x%TS]:0;
+}
+static void pixels(void) {
+  doc_new(120,80);
+  A.tool=T_PENCIL,A.col[0]=HX(0x125aa6),A.snap=A.stab=0;
+  Brush *b=tool_brush(A.tool),old=*b;
+  *b=(Brush){.size=1,.minsize=1,.dens=1,.space=.05f,.hard=1,.pixel=1};
+  FR(i,120) {
+    int x=119-i,y=i*7%80;
+    A.pixelperfect=i&1;
+    ras_down(i+.2f,79-y+.2f,1),ras_move(x+.8f,y+.8f,1),ras_up();
+    assert(pixel(i,79-y)==A.col[0] && pixel(x,y)==A.col[0]);
+    undo();
+    assert(!pixel(x,y));
+  }
+  A.wrap=3,ras_down(-2,-2,1),ras_move(2,2,1),ras_up(),A.wrap=0;
+  assert(pixel(119,79) && pixel(0,0) && pixel(2,2));
+  undo(),*b=old,A.pixelperfect=0;
+  puts("Pixel endpoints, wrapping and undo passed");
+}
+static void stamps(void) {
+  doc_new(96,96),u_tool(T_STAMP);
+  FR(i,LEN(sg_names))FR(j,12) {
+    sg.page=i,sg.item=j,sg.opacity=48,sg.size=72;
+    Img a={0};
+    FR(k,2) {
+      if(k)lay_add(L_VECTOR);
+      vec_down(48,48,1),vec_up();
+      Img b=i2_flat();
+      if(!k)a=b;
+      else {
+        assert(!memcmp(a.p,b.p,4*96*96));
+        free(a.p),free(b.p);
+      }
+      assert(!empty(r_bounds(key_cur()->c)));
+      undo();
+      assert(empty(r_bounds(key_cur()->c)));
+      if(k)undo();
+    }
+  }
+  printf("%d raster and vector stamps matched\n",12*LEN(sg_names));
+}
+static Shape square(int x) {
+  Shape s={.sel=1,.closed=1,.m=ID,.alpha=1,.fill=f_solid(HX(0x0e70b1))};
+  FR(i,4)f_node(&s,(Node){.x=x+(i==1||i==2)*40,.y=8+(i>1)*40,.w=1,.brk=!i});
+  return s;
+}
+static void paths(void) {
+  doc_new(96,64),lay_add(L_VECTOR);
+  Cel *c=key_cur()->c;
+  f_put(c,0,square(8)),f_put(c,1,square(32)),vec_cache(c);
+  int inside[]={7,1,2,5};
+  FR(i,4) {
+    vec_path(i);
+    assert(f_cel()->ns==1);
+    FR(j,3)assert(f_inside(f_cel()->s,(V){16+22*j,22})==((inside[i]>>j)&1));
+    undo();
+    assert(f_cel()->ns==2);
+  }
+  u_do(UC_PATHCOMPOUND),u_do(UC_PATHREVERSE);
+  assert(f_cel()->ns==1 && f_end(f_cel()->s,0)==4 && !f_inside(f_cel()->s,(V){37,20}));
+  u_do(UC_PATHWIND);
+  assert(f_inside(f_cel()->s,(V){37,20}));
+  u_do(UC_PATHSEPARATE),u_do(UC_PATHOPEN),u_do(UC_PATHJOIN);
+  assert(f_cel()->ns==1 && f_cel()->s->nn==8 && !f_cel()->s->closed);
+  undo(),redo(),u_do(UC_PATHCLOSE);
+  assert(f_cel()->s->closed);
+  FR(i,4) {
+    Shape s=square(0),q=square(40);
+    s.nn=q.nn=2,s.closed=q.closed=0;
+    s.n[0].w=.1f,s.n[1].w=.6f,q.n[0].w=.6f,q.n[0].ox=5;
+    if(i&1)f_rev(&s);
+    if(i&2)f_rev(&q);
+    f_joinpaths(&s,&q);
+    assert(s.nn==3 && s.n->w==.1f && s.n[1].ox==5 && f_end(&s,0)==3);
+    shape_free(&s),shape_free(&q);
+  }
+  puts("Path geometry and history passed");
+}
+static void exchange(void) {
+  doc_begin(96,64);
+  j_lay(L_RASTER,"Background",0,0,255,1);
+  Cel *c=j_lay(L_VECTOR,"Paths",0,0,255,1)->k->c;
+  Shape s=square(4);
+  s.n->w=.25f,s.line=f_solid(HX(0x183747)),s.width=5,s.n[2].ix=10;
+  f_put(c,0,s);
+  Shape t={.kind=S_TEXT,.m=ID,.size=12,.alpha=1,.fill=f_solid(HX(0xfaac00))};
+  t.m.f=25;
+  const char *msg="Hello\nCafé ★ 漢字\nA line longer than the old field for text, with enough characters to check that it survives a round trip through every project attachment.";
+  t_assign(&t,msg),t_bake(&t),f_put(c,1,t),vec_cache(c);
+  D.lay=1,CS.nf=2,D.sel=r_mask(0),D.sel[3]=255,doc_end(1);
+  doc_flip(1),doc_rot90(1),doc_resize(128,90,1),undo(),redo();
+  assert(!strcmp(t_str(f_cel()->s+1),msg));
+  FR(i,3)undo();
+  int count=0;
+  for(int i=0;fmt_at(i);i++) {
+    const Fmt *f=fmt_at(i);
+    if(i && !fmt_bundle(f))continue;
+    A.embed=1,file.n=0;
+    file_save(i);
+    if(!file.n)fprintf(stderr,"Export failed for %s\n",f->name);
+    assert(file.n);
+    doc_new(16,16),app_mode(1);
+    assert(app_file(filename,file.p,file.n));
+    assert(CS.nl==2 && D.w==96 && D.h==64 && CS.nf==2 && D.sel && D.sel[3]);
+    c=CS.l[1].k->c;
+    assert(c->ns==2 && c->s->n->w==.25f && !strcmp(t_str(c->s+1),msg));
+    count++;
+  }
+  free(file.p);
+  printf("%d editable exports reopened\n",count);
+}
+int main(void) {
+  app_boot(1280,800,1,0);
+  FR(i,3)app_frame(16*i);
+  input(),pixels(),stamps(),paths(),exchange();
+  return 0;
+}
