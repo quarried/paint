@@ -378,7 +378,10 @@ static void r_warp(const u32 *s, int w, int h, const float *hm, float sx, float 
   free(own);
 }
 static struct { const Layer *layer; int n,failed,on,at; u32 rev; Adjust fx[FX_LIMIT]; } fx_stage;
+static Layer fx_prior;
+static const Layer *fx_compare;
 static const Adjust *fx_view(const Layer *l,int *n) {
+  if(fx_compare==l)return *n=fx_prior.nfx,fx_prior.fx;
   if(fx_stage.layer==l)return *n=fx_stage.n,fx_stage.fx;
   return *n=l->nfx,l->fx;
 }
@@ -1283,10 +1286,10 @@ static void r_pour(Fill f,const u8 *mask,u32 key,R box) {
   r_applyfill(mask,&p,key,box,f);
 }
 
-typedef struct { _Alignas(16) float m[TS * TS]; float *g; F4 *c; R d; int pool; } Sk;
+typedef struct { _Alignas(16) float m[TS * TS]; float *g; F4 *c; R d; int pool,next; } Sk;
 enum { SYM_MAX = 64 };
 typedef struct {
-  const Brush *b; const Tip *grain; Surf *out; R box; int tool, gw, gh, mix, buf, lock, n, nlog, nhand, nsnap, ncopy, redo, dx, dy; u32 seed, rng;
+  const Brush *b; const Tip *grain; Surf *out; R box; int tool, gw, gh, mix, buf, lock, n, nlog, nhand, nsnap, ncopy, redo, dx, dy, pending, failed; u32 seed, rng;
   Sk **t; Pen raw, sm, last, mid, pos, start, wait, *log, *hand, *snap; F4 ink, load[SYM_MAX]; M copy[SYM_MAX]; float k, ia, dist, len, ang, rest; V still, anchor, grab, cell, held, origin; u8 *sel, *mask;
 } Stroke;
 static Stroke sk; static Pen r_end0;
@@ -1303,15 +1306,24 @@ static F4 r_hsl(F4 v, F4 k, float sat, float light) {
 
 typedef struct { int id, sh, n, w[12], h[12], tw, th; float cx[12], cy[12]; u32 *p[12]; } Pyr;
 static const Pyr *r_tip(int id, float size) {
-  static Pyr cache[16]; static int next; const Tip *t = tip_get(id); int sh = 0; if (!t) return 0;
-  while (MAX(t->w, t->h) >> (sh + 1) >= size) sh++;
+  static Pyr cache[16]; static int next; const Tip *t = tip_get(id); int sh = 0; if (!t || !io_ok()) return 0;
+  while (MAX(t->w, t->h) >> (sh + 1) >= MAX(size,1)) sh++;
   FR(i, LEN(cache)) if (cache[i].n && cache[i].id == id && cache[i].sh == sh) return cache + i;
   Pyr *y = cache + next++ % LEN(cache); FR(i, y->n) free(y->p[i]);
   int w = ((t->w - 1) >> sh) + 3, h = ((t->h - 1) >> sh) + 3; F4 *a = calloc((size_t)w * h, sizeof *a); float k = 1.f / (1 << sh);
   *y = (Pyr){id, sh, 1, {w}, {h}, t->w, t->h, {t->w * k / 2 + 1}, {t->h * k / 2 + 1}, {malloc((size_t)w * h * 4)}};
+  if(!a || !y->p[0])return free(a),free(y->p[0]),y->n=0,(Pyr *)0;
   FR(j, t->h) FR(i, t->w) a[(size_t)((j >> sh) + 1) * w + (i >> sh) + 1] += t->c ? r_in(t->c[(size_t)j * t->w + i]) : r_all(t->a[(size_t)j * t->w + i]);
   FR(i, w * h) y->p[0][i] = r_out(a[i] * (k * k));
-  for (free(a); y->n < 12 && MAX(w, h) > 6; y->n++) y->p[y->n] = r_halve(y->p[y->n - 1], &w, &h, 1, 1), y->w[y->n] = w, y->h[y->n] = h, y->cx[y->n] = y->cx[y->n - 1] / 2 + 1, y->cy[y->n] = y->cy[y->n - 1] / 2 + 1;
+  free(a);
+  while (y->n < LEN(y->p) && MAX(w,h)>6) {
+    int n=y->n;
+    if(!(y->p[n]=r_halve(y->p[n-1],&w,&h,1,1))) {
+      FR(i,n)free(y->p[i]);
+      y->n=0;return 0;
+    }
+    y->w[n]=w,y->h[n]=h,y->cx[n]=y->cx[n-1]/2+1,y->cy[n]=y->cy[n-1]/2+1,y->n++;
+  }
   return y;
 }
 
@@ -1321,25 +1333,44 @@ static Sk *r_sk(int tx, int ty) {
   if (r_nspare[id]) s = r_spare[id][--r_nspare[id]];
   else {
     s = malloc(sizeof *s + TS*TS*((sk.buf ? sizeof(F4) : 0) + (sk.grain ? sizeof(float) : 0)));
+    if(!s)return sk.failed=1,(Sk *)0;
     s->pool = id, s->c = sk.buf ? (F4 *)(s+1) : 0, s->g = sk.grain ? (float *)(s+1) + (sk.buf ? TS*TS*4 : 0) : 0;
   }
-  *p = s, memset(s->m,0,sizeof s->m), s->d = (R){0}; if (s->c) memset(s->c,0,TS*TS*sizeof *s->c);
+  *p = s, memset(s->m,0,sizeof s->m), s->d = (R){0};
   if (sk.mix) {
     const Tile *t = sk.out ? 0 : r_op.src->t[ty * sk.gw + tx]; if (t) FR(i, TS * TS) s->c[i] = r_in(t->px[i]);
+    else if (!sk.out) memset(s->c,0,TS*TS*sizeof *s->c);
     if (sk.out) FR(y, MIN(TS, sk.out->h - ty * TS)) FR(x, MIN(TS, sk.out->w - tx * TS)) s->c[y * TS + x] = r_in(sk.out->p[(ty * TS + y) * sk.out->w + tx * TS + x]);
-  }
+  } else if(s->c) memset(s->c,0,TS*TS*sizeof *s->c);
   if (sk.grain) {
     const Tip *g = sk.grain;
     float z = 1 / (b->gscale > 0 ? b->gscale : 1);
-    FR(y, TS) FR(x, TS) {
-      float u = (tx * TS + x + sk.origin.x)*z, v = (ty * TS + y + sk.origin.y)*z;
-      if (u<0) u-=floorf(u/g->w)*g->w;
-      if (v<0) v-=floorf(v/g->h)*g->h;
-      int i = (int)u, j = (int)v, i1 = (i + 1) % g->w, j1 = (j + 1) % g->h; u -= i, v -= j, i %= g->w, j %= g->h;
-      if (b->pixel) u=v=0;
-      s->g[y * TS + x] = 1 - b->tex / 255 * ((g->a[j * g->w + i] * (1 - u) + g->a[j * g->w + i1] * u) * (1 - v) + (g->a[j1 * g->w + i] * (1 - u) + g->a[j1 * g->w + i1] * u) * v);
+    int I[TS],J[TS];float U[TS];
+    FR(x,TS) {
+      float u=(tx*TS+x+sk.origin.x)*z;
+      if(u<0)u-=floorf(u/g->w)*g->w;
+      int i=(int)u;
+      I[x]=i%g->w,J[x]=(i+1)%g->w,U[x]=b->pixel?0:u-i;
+    }
+    FR(y,TS) {
+      float v=(ty*TS+y+sk.origin.y)*z;
+      if(v<0)v-=floorf(v/g->h)*g->h;
+      int j=(int)v;
+      const u8 *a=g->a+j%g->h*g->w,*d=g->a+(j+1)%g->h*g->w;
+      v=b->pixel?0:v-j;
+      FR(x,TS) {
+        float u=U[x];
+        s->g[y*TS+x]=1-b->tex/255*((a[I[x]]*(1-u)+a[J[x]]*u)*(1-v)+(d[I[x]]*(1-u)+d[J[x]]*u)*v);
+      }
     }
   }
+  return s;
+}
+static Sk *r_touch(int tx,int ty,R d) {
+  Sk *s=r_sk(tx,ty);
+  if(!s)return 0;
+  if(empty(s->d))s->next=sk.pending,sk.pending=ty*sk.gw+tx+1;
+  s->d=join(s->d,d);
   return s;
 }
 static float r_rad(Pen p) {
@@ -1351,9 +1382,26 @@ static float r_rad(Pen p) {
 static V r_cell(V c, float r) { float h = (int)(2 * r) & 1 ? .5f : 0; return (V){floorf(c.x + .5f - h) + h, floorf(c.y + .5f - h) + h}; }
 static F4 r_under(float cx, float cy, float r) {
   F4 s = r_all(0); float n = 1e-6f, st = MAX(1, r / 8);
-  for (float y = -r; y <= r; y += st) for (float x = -r; x <= r; x += st) {
-    int X = (int)floorf(cx + x), Y = (int)floorf(cy + y); float w = 1 - (x * x + y * y) / (r * r + .01f);
-    if (w > 0 && X >= sk.box.x0 && Y >= sk.box.y0 && X < sk.box.x1 && Y < sk.box.y1) s += r_sk(X / TS, Y / TS)->c[Y % TS * TS + X % TS] * w, n += w;
+  int at[18],count=0;float xx[18];
+  for(float x=-r;x<=r;x+=st) {
+    int i=(int)floorf(cx+x);
+    if(i>=sk.box.x0 && i<sk.box.x1)at[count]=i,xx[count++]=x*x;
+  }
+  for(float y=-r;y<=r;y+=st) {
+    int Y=(int)floorf(cy+y);
+    if(Y<sk.box.y0 || Y>=sk.box.y1)continue;
+    int tile=-1;
+    const F4 *row=0;
+    FR(i,count) {
+      float w=1-(xx[i]+y*y)/(r*r+.01f);
+      if(w<=0)continue;
+      int X=at[i];
+      if(X/TS!=tile) {
+        Sk *t=r_sk(X/TS,Y/TS);if(!t)return s;
+        row=t->c+Y%TS*TS,tile=X/TS;
+      }
+      s+=row[X%TS]*w,n+=w;
+    }
   }
   return s * (1 / n);
 }
@@ -1369,6 +1417,7 @@ static void r_dab1(Pen p, float e, int copy) {
   float co = sym.a * c0 + sym.c * s0, si = sym.b * c0 + sym.d * s0, ox = sym.c * c0 - sym.a * s0, oy = sym.d * c0 - sym.b * s0;
   int tip = b->tip ? tip_pick(b->tip,sk.n-1,p[PEN_P],sk.ang,p[PEN_TILT],p[PEN_LEAN],sk.seed) : 0;
   const Pyr *T = tip ? r_tip(tip, b->size * sk.k) : 0; const u32 *tp = 0; float g = 1 / asp, ux = 0, uy = 0, vx = 0, vy = 0, tx0 = 0, ty0 = 0; int tw = 0, thh = 0;
+  if(tip && !T){ sk.failed=1;return; }
   if (!b->pixel && !T && asp*r < .5f) cap *= 2*asp*r,g=2*r;
   if (T) {
     int l = 0, d = MAX(T->tw, T->th); while (l < T->n - 1 && d / (2 * r) / (1 << (T->sh + l)) > 1.5f) l++;
@@ -1396,11 +1445,22 @@ static void r_dab1(Pen p, float e, int copy) {
   R q = isect((R){(int)floorf(cx - R0), (int)floorf(cy - R0), (int)ceilf(cx + R0) + 1, (int)ceilf(cy + R0) + 1}, sk.box), B = {0};
   if (empty(q)) continue;
   if (tool == T_BLUR) {
-    float k = MAX(1, r * .12f); B = isect(RR(q, (int)k + 2), sk.box); int w = B.x1 - B.x0, h = B.y1 - B.y0; static F4 *wet; static int cap; if (w * h > cap) free(wet), wet = malloc(sizeof(F4) * 2 * (cap = w * h)); bl = wet;
-    FR(y, h) for (int x = B.x0, n; x < B.x1; x += n) n = MIN(B.x1 - x, TS - x % TS), memcpy(bl + (size_t)y * w + x - B.x0, r_sk(x / TS, (y + B.y0) / TS)->c + (y + B.y0) % TS * TS + x % TS, sizeof(F4) * n);
+    float k = MAX(1, r * .12f); B = isect(RR(q, (int)k + 2), sk.box); int w = B.x1 - B.x0, h = B.y1 - B.y0; static F4 *wet; static size_t cap;
+    size_t size=(size_t)w*h;
+    if(size>cap) {
+      if(!resize_array(&wet,size,2*sizeof(F4))){ sk.failed=1;return; }
+      cap=size;
+    }
+    bl=wet;
+    FR(y,h)for(int x=B.x0,n;x<B.x1;x+=n) {
+      int Y=y+B.y0;
+      Sk *t=r_sk(x/TS,Y/TS);if(!t)return;
+      n=MIN(B.x1-x,TS-x%TS);
+      memcpy(bl+(size_t)y*w+x-B.x0,t->c+Y%TS*TS+x%TS,sizeof(F4)*n);
+    }
     r_gauss(bl, bl + w * h, w, h, k, 1);
-  } else if (sk.mix) {
-    F4 s = r_under(cx, cy, r); int wat = tool == T_WATER; float dil = wat ? 1 : b->dilute;
+  } else if (sk.mix && (tool==T_WATER || b->blend)) {
+    F4 s = r_under(cx, cy, r);if(sk.failed)return; int wat = tool == T_WATER; float dil = wat ? 1 : b->dilute;
     F4 *load = sk.load + copy;
     *load = sk.n > 1 ? s + (*load - s) * powf(b->persist * .98f, e * 4) : s;
     float a = (*load)[3] / 255; F4 full = a > .004f ? *load / a : ink;
@@ -1408,22 +1468,37 @@ static void r_dab1(Pen p, float e, int copy) {
   }
   F4 col = ink * (1 - bd) + mixc;
   for (int ty = q.y0 / TS; ty <= (q.y1 - 1) / TS; ty++) for (int tx = q.x0 / TS; tx <= (q.x1 - 1) / TS; tx++) {
-    R c = isect(q, (R){tx * TS, ty * TS, tx * TS + TS, ty * TS + TS}); Sk *s = r_sk(tx, ty); s->d = join(s->d, c);
+    R c = isect(q, (R){tx * TS, ty * TS, tx * TS + TS, ty * TS + TS}); Sk *s=r_touch(tx,ty,c);if(!s)return;
     for (int y = c.y0; y < c.y1; y++) {
       float dy = y + .5f - cy, v[TS], inc[TS], kb = qb * dy, hh = T ? R0 * R0 - dy * dy : kb * kb - qa * (qc * dy * dy - R0 * R0); F4 line[TS], *l = bl ? bl + (size_t)(y - B.y0) * (B.x1 - B.x0) - B.x0 : 0; if (hh <= 0) continue;
       hh = sqrtf(hh); int x0 = MAX(c.x0, (int)floorf(cx + (T ? -hh : (-kb - hh) / qa))), n = MIN(c.x1, (int)ceilf(cx + (T ? hh : (hh - kb) / qa))) - x0, o = y % TS * TS + x0 - tx * TS; if (n <= 0) continue;
       float *m = s->m + o, dx0 = x0 + .5f - cx; F4 *w = sk.buf ? s->c + o : 0; if (l) l += x0;
       if (T) {
-        if (stamp) l = line;
-        FR(i, n) {
-          float dx = dx0 + i, u = tx0 + ux * dx + uy * dy, t = ty0 + vx * dx + vy * dy; v[i] = 0; if (stamp) line[i] = r_all(0);
-          if (!(u >= 0 && t >= 0 && u < tw - 1 && t < thh - 1)) continue;
-          F4 a = r_texel(tp, tw, u, t); v[i] = a[3] / 255 * cap;
-          if (stamp) a = a * (255 / MAX(a[3], 1)), a = jc ? r_hsl(a, hue, MIN(sat, sat / 3), lit) : a, a[3] = 255, line[i] = a * (1 - bd) + mixc;
+        if(!stamp)FR(i,n) {
+          float dx=dx0+i,u=tx0+ux*dx+uy*dy,t=ty0+vx*dx+vy*dy;
+          v[i]=0;
+          if(!(u>=0 && t>=0 && u<tw-1 && t<thh-1))continue;
+          int X=(int)u,Y=(int)t;
+          const u32 *a=tp+Y*tw+X;
+          u-=X,t-=Y;
+          float z=((a[0]>>24)*(1-u)+(a[1]>>24)*u)*(1-t)+((a[tw]>>24)*(1-u)+(a[tw+1]>>24)*u)*t;
+          v[i]=z/255*cap;
+        } else {
+          l=line;
+          FR(i, n) {
+            float dx = dx0 + i, u = tx0 + ux * dx + uy * dy, t = ty0 + vx * dx + vy * dy; v[i] = 0; line[i] = r_all(0);
+            if (!(u >= 0 && t >= 0 && u < tw - 1 && t < thh - 1)) continue;
+            F4 a = r_texel(tp, tw, u, t); v[i] = a[3] / 255 * cap;
+            a = a * (255 / MAX(a[3], 1)), a = jc ? r_hsl(a, hue, MIN(sat, sat / 3), lit) : a, a[3] = 255, line[i] = a * (1 - bd) + mixc;
+          }
         }
       } else { float k1 = 2 * kb, k2 = qc * dy * dy; FR(i, n) { float dx = dx0 + i, u = (R0 - sqrtf((qa * dx + k1) * dx + k2)) * iw; u = CL(u, 0.f, 1.f), v[i] = u * u * (3 - 2 * u) * cap; } }
       if (sk.grain) { const float *G = s->g + o; FR(i, n) v[i] *= G[i]; }
       if (b->pixel) FR(i, n) v[i] = v[i] >= .4999f * cap ? cap : 0;
+      if(!sk.buf && tool!=T_AIR) {
+        FR(i,n)m[i]+=MAX(v[i]-m[i],0)*f;
+        continue;
+      }
       if (!sk.mix || b->wet || b->mode) {
         if (tool == T_AIR) FR(i, n) inc[i] = (1 - m[i]) * v[i] * f; else FR(i, n) { float d = v[i] - m[i]; inc[i] = MAX(d, 0) * f; }
         FR(i, n) m[i] += inc[i];
@@ -1435,7 +1510,21 @@ static void r_dab1(Pen p, float e, int copy) {
   }
 }
 static void r_dab(Pen p, float e) {
-  u32 r = sk.rng; sk.n++; FR(i, sk.ncopy) sk.rng = r, r_dab1(p, e, i);
+  if(sk.failed)return;
+  u32 r=sk.rng;sk.n++;
+  const Brush *b=sk.b;
+  if(b->pixel && sk.tool==T_PENCIL && !sk.out && !sk.buf && !sk.grain && !b->tip && !b->scatter &&
+     b->dens==1 && !b->pdens && !b->tdens && !b->jdens && !b->jsize && !b->jangle && !b->jround &&
+     !A.wrap && sk.ncopy==1 && !memcmp(sk.copy,&ID,sizeof(M)) && r_rad(p)==.5f && e>0) {
+    V c=r_cell((V){p[0],p[1]},.5f);
+    int x=(int)floorf(c.x),y=(int)floorf(c.y);
+    if((u32)x<(u32)D.w && (u32)y<(u32)D.h) {
+      Sk *s=r_touch(x/TS,y/TS,(R){x,y,x+1,y+1});
+      if(s)s->m[y%TS*TS+x%TS]=1;
+    }
+    return;
+  }
+  for(int i=0;i<sk.ncopy && !sk.failed;i++)sk.rng=r,r_dab1(p,e,i);
 }
 static void r_place(Pen p, float e) {
   if (!sk.b->pixel || sk.b->scatter > 0) { r_dab(p,e); return; }
@@ -1451,6 +1540,7 @@ static void r_place(Pen p, float e) {
 }
 static void r_settle(void) { if (sk.held.x != sk.cell.x || sk.held.y != sk.cell.y) r_dab(sk.wait, 1), sk.cell = sk.held; }
 static void r_walk(Pen p) {
+  if(sk.failed)return;
   const Brush *b = sk.b; if (p[PEN_DWELL] > 0) { Pen q = sk.pos; q[PEN_P] = p[PEN_P], r_place(q, p[PEN_DWELL]); return; }
   if (b->pixel && !b->scatter && b->space <= 1 && r_rad(p) <= .5f) {
     Pen a = sk.pos; float x = floorf(a[0]), y = floorf(a[1]), dx = floorf(p[0])-x, dy = floorf(p[1])-y;
@@ -1458,14 +1548,14 @@ static void r_walk(Pen p) {
     if (n) {
       sk.ang = atan2f(dy,dx)/6.2831853f;
       float st = hypotf(dx,dy)/n;
-      for (int i = 1; i <= n; i++) {
+      for (int i = 1; i <= n && !sk.failed; i++) {
         float u = i/(float)n; Pen q = a+(p-a)*u;
         q[0] = x+floorf(dx*u+.5f)+.5f, q[1] = y+floorf(dy*u+.5f)+.5f, sk.dist += st, r_place(q,1);
       }
     }
     sk.pos = p; return;
   }
-  for (;;) {
+  while(!sk.failed) {
     float r = r_rad(b->pixel?p:sk.pos), st = MAX(b->pixel ? 1 : .5f, 2 * r * MAX(b->space, sk.tool == T_BLUR ? .15f : .02f)), e = MIN(1, st / MAX(1, 2 * r)), x = p[0] - sk.pos[0], y = p[1] - sk.pos[1], d = hypotf(x, y);
     if (d < st) return;
     sk.ang = atan2f(y, x) / 6.2831853f; if (!sk.n && b->taperi <= 0) r_place(sk.pos, e);
@@ -1474,7 +1564,11 @@ static void r_walk(Pen p) {
     FR(i, MAX(1, b->count)) r_place(sk.pos, e);
   }
 }
-static void r_step(Pen p) { if (sk.b->tapero > 0) R_PUSH(sk.log, sk.nlog, p); r_walk(p); }
+static void r_step(Pen p) {
+  if(sk.failed)return;
+  if(sk.b->tapero>0 && !R_PUSH(sk.log,sk.nlog,p))sk.failed=1;
+  else r_walk(p);
+}
 static void r_feed(Pen p) {
   Pen a = sk.mid, b = sk.last, c = (b + p) * .5f; int n = 1 + (int)((hypotf(b[0] - a[0], b[1] - a[1]) + hypotf(c[0] - b[0], c[1] - b[1])) / 2);
   FR(i, n) { float t = (i + 1.f) / n, s = 1 - t; r_step(a * (s * s) + b * (2 * s * t) + c * (t * t)); }
@@ -1490,7 +1584,13 @@ static void r_skdrop(Sk **p) {
   *p = 0;
 }
 static void r_replay(const Pen *path, int n, float len) {
-  FR(i, sk.gw * sk.gh) if (sk.t[i]) r_skdrop(sk.t + i), r_sk(i % sk.gw, i / sk.gw)->d = isect(sk.box, (R){i % sk.gw * TS, i / sk.gw * TS, i % sk.gw * TS + TS, i / sk.gw * TS + TS});
+  if(sk.failed)return;
+  sk.pending=0;
+  FR(i,sk.gw*sk.gh)if(sk.t[i]) {
+    int x=i%sk.gw,y=i/sk.gw;
+    r_skdrop(sk.t+i);
+    if(!r_touch(x,y,isect(sk.box,(R){x*TS,y*TS,x*TS+TS,y*TS+TS})))return;
+  }
   sk.len = len, sk.dist = sk.n = 0, sk.pos = path[0], sk.rng = sk.seed; sk.cell = sk.held = (V){0, 0}; FR(i, n) r_walk(path[i]);
   if (!sk.n) r_place(sk.pos, 1);
   r_settle();
@@ -1511,13 +1611,13 @@ static void r_skstart(const Brush *b, int tool, Surf *out, Pen s, float k, u32 c
   sk.gw = out ? (out->w + TS - 1) / TS : TW, sk.gh = out ? (out->h + TS - 1) / TS : TH, sk.t = calloc(sk.gw * sk.gh, sizeof *sk.t), sk.rng = sk.seed |= 1, sk.lock = !out && !sel && LY.alock, sk.grain = b->grain && b->tex > 0 ? grain_get(b->grain) : 0;
   sk.mix = tool == T_BRUSH || tool == T_WATER || tool == T_BLUR, sk.buf = sk.mix || (!sel && !er && (b->jhue > 0 || b->jsat > 0 || b->jval > 0 || (b->tip && tip_get(b->tip) && tip_get(b->tip)->c)));
   sk.ink = er ? r_all(0) : r_in(col | 0xff000000), sk.ia = er || tool == T_WATER || tool == T_BLUR ? 1 : (col >> 24) / 255.f, sk.raw = sk.sm = sk.last = sk.mid = sk.pos = sk.start = s;
-  if (b->tapero > 0) R_PUSH(sk.log, sk.nlog, s);
+  if(!sk.t || !io_ok() || (b->tapero>0 && !R_PUSH(sk.log,sk.nlog,s))) { sk.failed=1;return; }
   if (!out) r_symmetry();
   if (!b->follow && b->taperi <= 0) r_place(s, CL(b->space, .1f, 1.f));
 }
 static void r_skinit(const Brush *b, int tool, Surf *out, Pen s, float k, u32 col) { r_skstart(b,tool,out,s,k,col,(V){0},r_seed(s[0],s[1])); }
 static void r_skdone(void) {
-  if (sk.nsnap) return;
+  if (sk.nsnap || sk.failed) return;
   if (sk.out || (A.stab && !sk.b->pixel)) r_feed(sk.raw), r_feed(sk.raw);
   if (sk.b->tapero > 0 && sk.dist > 0) {
     if (sk.n < 2 || sk.dist<=1) r_replay(&sk.start,1,0); else r_replay(sk.log,sk.nlog,sk.dist);
@@ -1532,7 +1632,7 @@ static void r_skdone(void) {
   }
   r_settle();
 }
-static void r_skfree(void) { FR(i, sk.gw * sk.gh) r_skdrop(sk.t + i); free(sk.t), free(sk.log), free(sk.hand), free(sk.snap), r_unmask(sk.sel), sk = (Stroke){0}; }
+static void r_skfree(void) { if(sk.t)FR(i, sk.gw * sk.gh) r_skdrop(sk.t + i); free(sk.t), free(sk.log), free(sk.hand), free(sk.snap), r_unmask(sk.sel), sk = (Stroke){0}; }
 static F4 r_source(int x,int y) {
   if ((unsigned)x >= (u32)D.w || (unsigned)y >= (u32)D.h) return r_all(0);
   Tile *t = r_op.src->t[y/TS*TW+x/TS];
@@ -1561,14 +1661,17 @@ static F4 r_retouch(int op,int x,int y,F4 a) {
   return b+a*(1-b[3]/255.f);
 }
 static void r_skflush(void) {
+  if(sk.failed)goto fail;
   if (sk.redo) {
     V a = sk.anchor, g = {sk.grab.x - a.x, sk.grab.y - a.y}, h = {sk.raw[0] - a.x, sk.raw[1] - a.y}; float q = MAX(g.x * g.x + g.y * g.y, 1e-3f), c = (g.x * h.x + g.y * h.y) / q, s = (g.x * h.y - g.y * h.x) / q, len = 0;
-    Pen *path = malloc(sizeof(Pen) * sk.nsnap);
+    Pen *path = malloc(sizeof(Pen) * sk.nsnap);if(!path)goto fail;
     FR(i, sk.nsnap) { Pen v = sk.snap[i]; float x = v[0] - a.x, y = v[1] - a.y; v[0] = a.x + c * x - s * y, v[1] = a.y + s * x + c * y, path[i] = v; if (i) len += hypotf(v[0] - path[i - 1][0], v[1] - path[i - 1][1]); }
     r_replay(path, sk.nsnap, len), free(path), sk.redo = 0;
   }
-  FR(i, sk.gw * sk.gh) {
-    Sk *s = sk.t[i]; if (!s || empty(s->d)) continue;
+  if(sk.failed)goto fail;
+  while(sk.pending) {
+    int i=sk.pending-1;
+    Sk *s=sk.t[i];sk.pending=s->next;
     R d = s->d; int tx = i % sk.gw, ty = i / sk.gw, er = sk.tool == T_ERASER, mode = er ? 0 : sk.b->mode, pitch = sk.out ? sk.out->w : TS; s->d = (R){0}; float W = sk.b->wet / 255.f; u8 buf[TS]; u32 row[TS];
     if (!sk.out) dirty(r_bbox(r_op.m, d));
     if (sk.sel) {
@@ -1581,9 +1684,16 @@ static void r_skflush(void) {
       continue;
     }
     u32 *out = sk.out ? sk.out->p + (size_t)ty * TS * pitch + tx * TS : tile_own(r_op.c, tx, ty); const u32 *in = sk.out ? out : r_op.src->t[i] ? r_op.src->t[i]->px : r_none;
+    if(!out)goto fail;
+    int opaque=sk.out || (!D.sel && r_int(r_op.m) && !r_op.m.e && !r_op.m.f);
+    if(opaque)memset(buf,255,TS);
     for (int y = d.y0; y < d.y1; y++) {
-      const u8 *cv = sk.out ? memset(buf, 255, TS) : r_cov(D.sel, d.x0, y, d.x1 - d.x0, buf); int a0 = d.x0 - tx * TS, n = d.x1 - d.x0; const float *m = s->m + y % TS * TS + a0; const F4 *w = sk.buf ? s->c + y % TS * TS + a0 : 0;
+      const u8 *cv = opaque ? buf : r_cov(D.sel, d.x0, y, d.x1 - d.x0, buf); int a0 = d.x0 - tx * TS, n = d.x1 - d.x0; const float *m = s->m + y % TS * TS + a0; const F4 *w = sk.buf ? s->c + y % TS * TS + a0 : 0;
       const u32 *src = in + y % TS * pitch + a0; u32 *dst = out + y % TS * pitch + a0;
+      if(opaque && sk.mix && !mode && !sk.lock && !W) {
+        FR(x,n){ F4 a=r_in(src[x]);dst[x]=r_out(a+(w[x]-a)); }
+        continue;
+      }
       FR(x, n) {
         float k = cv[x] / 255.f, q = m[x]; F4 a = r_in(src[x]), t = sk.buf ? w[x] : sk.ink;
         if (!sk.out && r_op.tool >= T_CLONE && q > 0) t = r_retouch(r_op.tool,d.x0+x,y,a);
@@ -1599,6 +1709,9 @@ static void r_skflush(void) {
       if (mode) { if (dst != src) memcpy(dst, src, 4 * n); r_blend(dst, row, n, 255, mode, sk.lock); }
     }
   }
+  return;
+fail:
+  if(!sk.out)ras_cancel(),toast("Not enough memory. Stroke cancelled");
 }
 static float pen_knot(Response r,int j) { return j==0?0:j==4?1:j*.25f+r.y[j-1]; }
 static float pen_curve(Pressure q,float p,int force) {
@@ -1644,6 +1757,7 @@ static int snap_fit(const V *in, int n, V **out, int *closed) {
   }
   int far = 0; FR(i, N) if (r_dist(p[i], p[0]) > size) size = r_dist(p[far = i], p[0]);
   *closed = r_dist(p[0], p[N - 1]) < .12f * len, *out = o = malloc(sizeof(V) * N);
+  if(!o)return *closed=-1,0;
   if (!*closed) {
     FR(i, N) err = MAX(err, r_off(p[i], p[0], p[N - 1]));
     if (err < .06f * size && r_dist(p[0], p[N - 1]) > .85f * len) return o[0] = p[0], o[1] = p[N - 1], 2;
@@ -1695,22 +1809,27 @@ static int snap_fit(const V *in, int n, V **out, int *closed) {
   return N;
 }
 static void r_snap(void) {
-  V *in = malloc(sizeof(V) * sk.nhand), *fit = 0, c = {0, 0}; float len = 0, fl = 0, at = 0, done = 0; int closed, n; FR(i, sk.nhand) in[i] = (V){sk.hand[i][0], sk.hand[i][1]}; for (int i = 1; i < sk.nhand; i++) len += r_dist(in[i], in[i - 1]);
+  if(sk.failed)return;
+  V *in = malloc(sizeof(V) * sk.nhand), *fit = 0, c = {0, 0}; float len = 0, fl = 0, at = 0, done = 0; int closed=0,n;
+  if(!in){sk.failed=1;return;}
+  FR(i, sk.nhand) in[i] = (V){sk.hand[i][0], sk.hand[i][1]}; for (int i = 1; i < sk.nhand; i++) len += r_dist(in[i], in[i - 1]);
   if (len > 30 * ov_px().x * sk.k && (n = snap_fit(in, sk.nhand, &fit, &closed))) {
     FR(i, n - !closed) fl += r_dist(fit[(i + 1) % n], fit[i]);
     for (int i = 0, j = 1; i < n - !closed; i++) {
       V a = fit[i], b = fit[(i + 1) % n]; float d = r_dist(a, b); int steps = 1 + (int)(d / 2); c.x += a.x / n, c.y += a.y / n;
       FR(s, steps + 1) {
         float t = (float)s / steps, want = (done + d * t) / fl * len; while (j < sk.nhand - 1 && at + r_dist(in[j], in[j - 1]) < want) at += r_dist(in[j], in[j - 1]), j++;
-        float u = r_dist(in[j], in[j - 1]); u = u > 0 ? CL((want - at) / u, 0.f, 1.f) : 0; Pen q = sk.hand[j - 1] * (1 - u) + sk.hand[j] * u; q[0] = a.x + (b.x - a.x) * t, q[1] = a.y + (b.y - a.y) * t; R_PUSH(sk.snap, sk.nsnap, q);
+        float u = r_dist(in[j], in[j - 1]); u = u > 0 ? CL((want - at) / u, 0.f, 1.f) : 0; Pen q = sk.hand[j - 1] * (1 - u) + sk.hand[j] * u; q[0] = a.x + (b.x - a.x) * t, q[1] = a.y + (b.y - a.y) * t; if(!R_PUSH(sk.snap,sk.nsnap,q)){sk.failed=1;free(in);free(fit);return;}
       }
       done += d;
     }
     sk.anchor = closed ? c : fit[0], sk.grab = (V){sk.raw[0], sk.raw[1]}, sk.redo = 1;
   }
+  if(closed<0)sk.failed=1;
   free(in), free(fit);
 }
 static void r_skmove(Pen q) {
+  if(sk.failed)return;
   float px = ov_px().x * sk.k, d = hypotf(q[0] - sk.raw[0], q[1] - sk.raw[1]); V v = {q[0], q[1]};
   if (r_dist(v, sk.still) > 3 * px) sk.still = v, sk.rest = 0;
   if (!sk.dist && q[PEN_P]>=sk.start[PEN_P] && hypotf(q[0]-sk.start[0],q[1]-sk.start[1]) < .5f) {
@@ -1726,7 +1845,7 @@ static void r_skmove(Pen q) {
     return;
   }
   if (sk.nsnap) { sk.raw = q, sk.redo = 1; return; }
-  if (A.snap) R_PUSH(sk.hand, sk.nhand, q);
+  if (A.snap && !R_PUSH(sk.hand, sk.nhand, q))sk.failed=1;
   if (A.stab && !sk.b->pixel) r_follow(q,d/(2*px)); else sk.raw = sk.sm = q, r_step(q);
 }
 static void r_skdown(float x, float y, float p) {
@@ -1738,9 +1857,11 @@ static void r_skdown(float x, float y, float p) {
   }
   if (!mask && (t < T_SELPEN || t >= T_CLONE)) { if (!r_begin(O_STROKE, 0)) return; } else {
     r_op.back=r_snapshot();
+    if(!r_op.back.s)return toast("Not enough memory to edit");
     if (mask) sk.sel = LY.mask, LY.mask = r_mask(sk.sel), LY.mhide = 0;
-    else sk.sel = D.sel ? D.sel : r_mask(0), D.sel = r_mask(sk.sel);
+    else sk.sel = D.sel ? D.sel : r_mask(0), D.sel = sk.sel?r_mask(sk.sel):0;
     r_op.k = O_STROKE, r_op.m = r_op.mi = ID, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f;
+    if(!(mask?LY.mask:D.sel))return ras_cancel(),toast("Not enough memory to edit");
   }
   Pen q = r_pen(x, y, p), s = A.mods & MOD_SHIFT && r_has ? r_end0 : q; s[PEN_P] = q[PEN_P];
   r_skinit(tool_brush(t), t >= T_CLONE ? T_PENCIL : mask ? t == T_ERASER ? T_SELERASE : T_SELPEN : t, 0, s, sqrtf(fabsf(r_op.mi.a * r_op.mi.d - r_op.mi.b * r_op.mi.c)), t >= T_CLONE ? ~0u : A.col[0]);
@@ -1749,7 +1870,7 @@ static void r_skdown(float x, float y, float p) {
     sk.dx = floorf(u.x)-floorf(q[0]), sk.dy = floorf(u.y)-floorf(q[1]);
   }
   if (mask) sk.mask = LY.mask;
-  if (s[0] != q[0] || s[1] != q[1]) sk.mid = sk.last = sk.raw = sk.sm = q, r_step(q); else if (A.snap) R_PUSH(sk.hand, sk.nhand, q);
+  if (s[0] != q[0] || s[1] != q[1]) sk.mid = sk.last = sk.raw = sk.sm = q, r_step(q); else if (A.snap && !R_PUSH(sk.hand, sk.nhand, q))sk.failed=1;
 }
 static void brush_stroke(Surf *o, const Brush *b, const V *pts, const float *pressure, int n, u32 col) {
   Stroke keep = sk; Brush t = *b; t.size = MIN(t.size, o->h * .4f); if (n < 1) return;
@@ -1903,8 +2024,11 @@ static void r_seldone(void) {
 static void ras_commit(void) {
   if (!r_op.k) return;
   if(r_op.k==O_SEL)return r_seldone();
-  if (r_op.k == O_STROKE) r_skdone(), r_end0 = sk.raw, r_has = 1;
-  r_flush();
+  if(r_op.k==O_STROKE) {
+    r_skdone(),r_skflush();
+    if(!r_op.k)return;
+    r_end0=sk.raw,r_has=1;
+  } else r_flush();
   if (sk.sel && !sk.mask) {
     if(!r_any(D.sel,D.w*D.h))r_unmask(D.sel),D.sel=0;
     else SELH(D.sel)[1]=++r_serial;
