@@ -85,7 +85,7 @@ static int k_gimp(const char *name,const u8 *d,int n) { return k_gread(name,d,n,
 static int k_gsave(Buf *o,int grain,Brush b) {
   u8 *a=0; Tip t=grain?*grain_get(b.grain):b_tip(b,&a);
   if (!t.a) return free(a),0;
-  const char *name=grain?b_surface(b.grain):*b.name?b.name:"PaintTM"; int len=strlen(name)+1;
+  const char *name=grain?b_surface(b.grain):*b.name?b.name:"Paint"; int len=strlen(name)+1;
   if (!z_room(o,(grain?24:28)+len+t.w*t.h*(t.c?4:1))) return free(a),0;
   put32b(o,(grain?24:28)+len), put32b(o,grain?1:2), put32b(o,t.w), put32b(o,t.h), put32b(o,t.c?4:1), put(o,grain?"GPAT":"GIMP",4);
   if (!grain) put32b(o,MAX(1,(int)(b.space*100+.5f)));
@@ -262,7 +262,7 @@ static int k_gtool(Buf *o) {
   Brush b=b_current();
   int t=b.tool==T_ERASER?1:b.tool==T_BLUR?2:b.tool==T_AIR?3:b.pixel?4:0;
   static const char *const id[]={"paintbrush","eraser","smudge","airbrush","pencil"},*const type[]={"Paint","Eraser","Smudge","Airbrush","Pencil"};
-  const char *name=*b.name?b.name:"PaintTM";
+  const char *name=*b.name?b.name:"Paint";
   const char *tip=b.tip==1?"2. Block 01":b.tip==57?"2. Star":b.tip?name:b.hard<.375f?"2. Hardness 025":b.hard<.625f?"2. Hardness 050":b.hard<.875f?"2. Hardness 075":"2. Hardness 100";
   const char *dyn=b.psize && b.pdens?"Pen Generic":b.pdens?"Pressure Opacity":"Pressure Size";
   putfmt(o,"# GIMP tool preset file\n(icon-name \"gimp-tool-%s\")\n(name ",id[t]),k_gquote(o,name);
@@ -480,8 +480,8 @@ typedef struct { char file[64],md5[33]; } KLink;
 static void k_link(KBundle *pack,Buf *res,Buf *data,KLink *link,const char *kind,const char *ext,int index) {
   if(data->cap<0 || !data->n) { res->cap=-1;return; }
   b_digest(link->md5,data->p,data->n,0);
-  if(index>=0)snprintf(link->file,sizeof link->file,"PaintTM_%04d_%.16s.kpp",index,link->md5);
-  else snprintf(link->file,sizeof link->file,"PaintTM_%s.%s",link->md5,ext);
+  if(index>=0)snprintf(link->file,sizeof link->file,"Paint_%04d_%.16s.kpp",index,link->md5);
+  else snprintf(link->file,sizeof link->file,"Paint_%s.%s",link->md5,ext);
   if(pack) {
     Buf *m=&pack->manifest;
     char path[96];
@@ -576,7 +576,7 @@ static int k_bundle(Buf *o) {
   Set t=L.set[s];KBundle k={0};Buf p={0};KLink link;
   const char *mime="application/x-krita-resourcebundle";
   zip_add(&k.z,"mimetype",mime,strlen(mime),1);
-  putfmt(&p,"<?xml version=\"1.0\" encoding=\"UTF-8\"?><meta:meta xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><meta:generator>PaintTM</meta:generator><meta:bundle-version>1</meta:bundle-version><dc:title>");
+  putfmt(&p,"<?xml version=\"1.0\" encoding=\"UTF-8\"?><meta:meta xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><meta:generator>Paint</meta:generator><meta:bundle-version>1</meta:bundle-version><dc:title>");
   j_escape(&p,t.name),putfmt(&p,"</dc:title></meta:meta>"),zip_add(&k.z,"meta.xml",p.p,p.n,0);
   putfmt(&k.manifest,"<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:media-type=\"%s\" manifest:full-path=\"/\"/>",mime);
   FR(i,t.n) {

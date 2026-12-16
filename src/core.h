@@ -12,6 +12,8 @@ enum { PX = 6 };
 typedef struct { u8 kind; u32 c[2]; M g; u8 n, at[PX]; u32 cx[PX]; } Paint;
 enum { P_NONE, P_SOLID, P_LINEAR, P_RADIAL };
 
+#define PREVIOUS_NAME "PaintTM"
+#define PROJECT_PATH "Paint/project.paint"
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define CL(x, a, b) MIN(MAX(x, a), b)
@@ -234,6 +236,7 @@ static int xml_attr(const char *tag, const char *name, char *out, int cap);
 enum { FM_OPEN = 1, FM_SAVE = 2, FM_PROJECT = 4, FM_IMAGE = 8, FM_ANIM = 16, FM_VECTOR = 32, FM_BRUSH = 64, FM_PALETTE = 128, FM_FONT = 256, FM_HOST = 512 };
 typedef struct { const char *ext, *name; int flags; int (*load)(const char *name, const u8 *, int n); int (*save)(Buf *); } Fmt;
 
+static int (*host_alpha)(const char *);
 static int (*host_codec)(const char *, Buf *, const Img *, int);
 static const Fmt *fmt_at(int i);
 static const char *fmt_info(const Fmt *f);

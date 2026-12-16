@@ -160,7 +160,7 @@ static void tab_duplicate(void) {
   if(j>5 && !memcmp(base+j-5," copy",5))base[j-5]=0;
   for(int k=1;;k++) {
     const char *tail=k==1?" copy":u_f(" copy %d",k);
-    i_stem(t.d.name,sizeof t.d.name-strlen(tail),u_f("%s.ptm",base));strcat(t.d.name,tail);
+    i_stem(t.d.name,sizeof t.d.name-strlen(tail),u_f("%s.paint",base));strcat(t.d.name,tail);
     int i=0;while(i<tb_n && strcmp(t.d.name,tab_name(i)))i++;
     if(i==tb_n)break;
   }

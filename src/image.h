@@ -474,7 +474,7 @@ static int i2_tread(const u8 *p, int n, u32 off, Img *m, I2page *info) {
       if (id == 254-256 && type==4) info->sub = at;
       if (l>4 && l<=(u32)n && at<=n-l) {
         if (id==37724-256 && (type==7 || type==1)) info->layers = (Rd){p+at,l};
-        if (id==270-256 && type==2 && l>9 && !memcmp(p+at,"PaintTM ",8)) {
+        if (id==270-256 && type==2 && l>9 && (!memcmp(p+at,"Paint/1 ",8) || !memcmp(p+at,PREVIOUS_NAME " ",8))) {
           Rd r = {p+at,l,8}; int d = i2_num(&r);
           if (d>0 && d<=1000000000) info->us = d, info->repeat = i2_num(&r)==0 ? -1 : 1;
         }
@@ -581,7 +581,7 @@ static int i2_twrite(Buf *b, Img *m, int prev, int mode) {
   if (!io_ok() || b->cap<0 || !m->p || !z_dim(m->w,m->h)) return b->cap=-1,0;
   if (!b->n) put(b,"MM\0*\0\0\0",8);
   int w = m->w, h = m->h, aux = mode==1 ? 8 : b->n;
-  if (mode>=2) putfmt(b,"PaintTM %d %d",mode-2,!!A.loop), put8(b,0);
+  if (mode>=2) putfmt(b,"Paint/1 %d %d",mode-2,!!A.loop), put8(b,0);
   int len = b->n-aux, nt = 15+!!mode;
   if (b->n&1) put8(b,0);
   int at = b->n, val = at+6+12*nt, first = val+16;

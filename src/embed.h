@@ -41,11 +41,11 @@ static int i_blob(const u8 *p,int n,const u8 *left,int l,const u8 *right,int r) 
       crc(right,r)!=i2_word(p+8,4,0) || crc(p+16,n-16)!=i2_word(p+12,4,0)) return 0;
   return j_take(p+16,n-16,0);
 }
-static const char i_tag[]="<metadata id=\"PaintTM\">";
+static const char i_tag[]="<metadata id=\"PaintV1\">";
 static int i_svg(const char *s,int n) {
   if (as_image() || n<140 || memcmp(s,"<svg ",5)) return 0;
   const char *p=memchr(s,'\n',MIN(n,2048));
-  if (!p || s+n-(++p)<120 || memcmp(p,i_tag,sizeof i_tag-1)) return 0;
+  if (!p || s+n-(++p)<120 || (memcmp(p,i_tag,sizeof i_tag-1) && memcmp(p,"<metadata id=\"" PREVIOUS_NAME "\">",sizeof i_tag-1))) return 0;
   const char *a=p+sizeof i_tag-1,*e=memchr(a,'<',s+n-a);
   if (!e || s+n-e<12 || memcmp(e,"</metadata>\n",12)) return 0;
   int l=(int)(e-a);
@@ -91,20 +91,20 @@ static int i_embedded(const u8 *p,int n) {
     u32 l=i2_word(q+4,4,1),off=i2_word(q+8,4,1);
     if (off>=8 && off<=i && l<=i-off && off+l+(l&1)==i)
       return i_blob(p+off,l,p+8,off-8,p+i,m-10);
-  } else if (!memcmp(p,"PK\3\4",4) && !memcmp(p+n-12,"PaintTM1",8) &&
+  } else if (!memcmp(p,"PK\3\4",4) && (!memcmp(p+n-12,"Paint/v1",8)||!memcmp(p+n-12,PREVIOUS_NAME "1",8)) &&
       i2_word(p+n-14,2,0)==12 && !memcmp(p+n-34,"PK\5\6",4) && crc(p,n-14)==i2_word(p+n-4,4,0)) {
     Rd d=z_dir(p,n-12),r;char name[256];int m;
-    while (z_entry(&d,n-12,name,&r,&m)) if (!m && r.p && i_ext("ptm",name)) return j_take(r.p,r.n,0);
+    while (z_entry(&d,n-12,name,&r,&m)) if (!m && r.p && i_ext("paint ptm",name)) return j_take(r.p,r.n,0);
   } else if (!memcmp(p,"\xff\xd8",2) || !memcmp(p,"GIF89a",6)) {
     int gif=*p=='G',at=gif?i_gif(p):i_jpeg(p,n);
     if (at>n-18) return 0;
     Rd r={p,n,at};Buf b={0};
     if (gif) {
-      if (memcmp(p+at,"\x21\xff\x0bPAINTTM1001",14)) return 0;
+      if (memcmp(p+at,"\x21\xff\x0bPAINTAPP001",14) && memcmp(p+at,"\x21\xff\x0bPAINTTM1001",14)) return 0;
       r.i+=14;
       for(int l;(l=rd8(&r));) { const u8 *d=rdn(&r,l); if (!d)break; put(&b,d,l); }
     } else {
-      for(int j=0;r.i<=n-16 && !memcmp(p+r.i,"\xff\xef",2) && !memcmp(p+r.i+4,"PaintTM\0",8);j++){
+      for(int j=0;r.i<=n-16 && !memcmp(p+r.i,"\xff\xef",2) && (!memcmp(p+r.i+4,"Paint/1",8)||!memcmp(p+r.i+4,PREVIOUS_NAME,8));j++){
         r.i+=2;int l=rd16b(&r)-14;
         r.i+=8;
         if (rd32(&r)!=(u32)j || l<1) { r.err=1;break; }
@@ -123,9 +123,9 @@ static int i_package(Buf *b,const Buf *src,char *name,int zip) {
     if (!d.p || d.n>b->n-22) return 0;
     z.n=i2_word(b->p+d.n+10,2,0);
     put(&z.dir,b->p+d.i,d.n-d.i),z.b=*b,z.b.n=d.i;
-    zip_add(&z,"PaintTM/project.ptm",src->p,src->n,1);
+    zip_add(&z,PROJECT_PATH,src->p,src->n,1);
   } else {
-    char key[128]; i_stem(key,119,name);strcat(key,".ptm");
+    char key[128]; i_stem(key,119,name);strcat(key,".paint");
     zip_add(&z,name,b->p,b->n,1),zip_add(&z,key,src->p,src->n,1);
     strcpy(strrchr(name,'.'),".zip");
     free(b->p);
@@ -135,7 +135,7 @@ static int i_package(Buf *b,const Buf *src,char *name,int zip) {
   if (b->cap<0 || b->n<22) return 0;
   b->n-=2;
   u32 sum=crc(b->p,b->n);
-  put16(b,12),put(b,"PaintTM1",8),put32(b,sum);
+  put16(b,12),put(b,"Paint/v1",8),put32(b,sum);
   return b->cap>=0;
 }
 static int i_attach(Buf *b,const Fmt *f,char *name) {
@@ -182,13 +182,13 @@ static int i_attach(Buf *b,const Fmt *f,char *name) {
   } else {
     if (kind==ID_PNG) z_png(&part,"ptMP",data.p,len);
     if (kind==ID_GIF) {
-      put(&part,"\x21\xff\x0bPAINTTM1001",14);
+      put(&part,"\x21\xff\x0bPAINTAPP001",14);
       for (int i=0;i<len;i+=255) { int k=MIN(255,len-i);put8(&part,k),put(&part,data.p+i,k); }
       put8(&part,0);
     }
     if (kind==ID_JPEG) for(int i=0;i<len;i+=65521) {
       int k=MIN(65521,len-i);
-      put16b(&part,0xffef),put16b(&part,k+14),put(&part,"PaintTM\0",8),put32(&part,i/65521),put(&part,data.p+i,k);
+      put16b(&part,0xffef),put16b(&part,k+14),put(&part,"Paint/1",8),put32(&part,i/65521),put(&part,data.p+i,k);
     }
     if (kind==ID_PSD) {
       put(&part,"8BIM\23\170\5Paint",12),put32b(&part,len),put(&part,data.p,len);

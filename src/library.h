@@ -508,7 +508,7 @@ static int l_setsave(Buf *b) {
   if(s<0)return 0;
   return l_write(b,s),b->cap>=0;
 }
-static const Fmt library_fmts[] = {{"ptset", "PaintTM preset set", FM_OPEN | FM_SAVE | FM_BRUSH | FM_PALETTE, l_import, l_setsave}, {0}};
+static const Fmt library_fmts[] = {{"ptset", "Paint preset set", FM_OPEN | FM_SAVE | FM_BRUSH | FM_PALETTE, l_import, l_setsave}, {0}};
 static int l_budget;
 static void lib_tick(void) {
   l_budget = ui.grab <= IN_UI && !A.play ? 6 : 0;

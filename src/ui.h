@@ -1391,7 +1391,7 @@ static void u_frepeat(void);
   X(HELP, KEYS, I_KBD, "Keyboard shortcuts", K_F1, 0, 1, u_dialog(DLG_KEYS, 0)) \
   X(HELP, OFFLINE, I_DOWNLOAD, "Install or download...", 0, 0, !!offline_copy, u_dialog(DLG_OFFLINE,0)) \
   X(HELP, LICENCE, I_LICENCE, "Open source licences", 0, 0, 1, app_licence()) \
-  X(HELP, ABOUT, I_ABOUT, "About PaintTM", 0, 0, 1, u_dialog(DLG_ABOUT, 0)) \
+  X(HELP, ABOUT, I_ABOUT, "About Paint", 0, 0, 1, u_dialog(DLG_ABOUT, 0)) \
   X(N, SWAP, I_SWAP, "Swap colours", 'x', 0, 1, u_swap()) \
   X(N, SMALLER, I_SMALLER, "Smaller brush", '[', 0, 1, u_resize(-1)) \
   X(N, LARGER, I_LARGER, "Larger brush", ']', 0, 1, u_resize(1)) \
@@ -1929,7 +1929,7 @@ static int u_lineable(int t) { return (BL&TB(t)) && !u_istext(t); }
 static int u_lineonly(int t) { return t==T_WIDTH || t==T_LINE || t==T_VPENCIL || t==T_VBRUSH || t==T_INK; }
 static int u_needsline(void) { return u_lineonly(u_choice(A.tool)) && !u_selected(); }
 static LineStyle u_dash(int i,float width,LineStyle style) {
-  static const u8 p[][7]={{0},{2,3,2},{2,0,2},{2,6,2},{4,4,2,0,2},{6,4,2,0,2,0,2}};
+  static const u8 p[][9]={{0},{2,3,2},{2,0,2},{2,6,2},{4,4,2,0,2},{6,4,2,0,2,0,2}};
   style.n=p[i][0],style.offset=0;
   FR(j,8) style.dash[j]=j>=style.n?0:p[i][j+1]?MAX(1,width)*p[i][j+1]:.1f;
   if (i==2) style.cap=0;
@@ -2493,7 +2493,8 @@ static void u_settings(R *r) {
     else {
       u_text(u_cut(&q, 'l', ui.big ? 96 : 70), u_opts[i].name, 0, TXT), f = 0;
       if (ty == 'o') { static const char *const fo[] = {"Nothing", "Stroke", "Pen lean", "Pen barrel"}; int z=ui.o.input || A.devices&DEV_TWIST ? 4 : A.devices&DEV_TILT ? 3:2;
-        if ((n=u_combo(q,0,fo,MAX(z,b->follow+1),b->follow))>=0) b->follow=n; PICKS(fo,I_CLOSE,T_VPENCIL,I_INPUT,T_ROTATE); }
+        if ((n=u_combo(q,0,fo,MAX(z,b->follow+1),b->follow))>=0) b->follow=n;
+        PICKS(fo,I_CLOSE,T_VPENCIL,I_INPUT,T_ROTATE); }
       else if (ty == 't') { int z; const char *const *tips = lib_tips(&z); if ((n = u_groupcombo(q, tips, lib_tip_groups(0), z, b->tip)) >= 0) b->tip = n; if(ui.pop==2&&ui.pl==tips)u_pic.draw=u_tipart; }
       else if (ty == 'm') { if ((n = u_groupcombo(q, u_blends, u_mixgroups, B_PASS, b->mode)) >= 0) b->mode = n; }
       else if (ty == 'p') { R z = u_cut(&q, 'l', (q.x1 - q.x0) / ui.k * .43f); if (u_check(z, "Size", b->psize)) b->psize ^= 1; if (u_check(q, "Density", b->pdens)) b->pdens ^= 1; }
@@ -3510,7 +3511,9 @@ static int u_formats(R r, int save, R find) {
   static const Fmt **formats; static int *group,*list,total;
   if (!formats) {
     while (fmt_at(total)) total++;
-    formats=malloc(total*sizeof *formats),group=malloc((total*2+LEN(groups))*sizeof *group),list=group+total;
+    formats=malloc(total*sizeof *formats),group=malloc((total*2+LEN(groups))*sizeof *group);
+    if(!formats || !group) { free(formats),free(group),formats=0,group=0,total=0;return 0; }
+    list=group+total;
     FR(i,total) formats[i]=fmt_at(i),group[i]=u_fmtgroup(formats[i]);
   }
   const Fmt *m=fmt_at(ui.fk);
@@ -3541,7 +3544,7 @@ static int u_formats(R r, int save, R find) {
       ui.id++;
       if (out) {
         int w,h,x,y,ok=u_output(&w,&h,&x,&y);
-        const char *label=!ok?"Output too large":!strcmp(m->ext,"fli")?"320 x 200 px   Centred on white":u_f("%d x %d px   %dx",w,h,MAX(1,*u_outscale(m)));
+        const char *label=!ok?"Output too large":!strcmp(m->ext,"fli")?"320 x 200 px   Centred on white":u_f("%d x %d px   %s",w,h,(m->flags&FM_HOST)&&host_alpha&&!host_alpha(m->ext)?"On white":u_f("%dx",MAX(1,*u_outscale(m))));
         u_text(row,label,0,ok?DIM:0x9d301d);
       } else if (m) u_text(row,fmt_info(m),0,DIM);
     }
@@ -4051,7 +4054,7 @@ static void u_linedlg(R r) {
 #include "fontpicker.h"
 static void u_dlg(void) {
   R find={0};
-  static const struct { const char *title, *ok; short w, h; } t[] = {{0}, {"New canvas", "Create", 592, 432}, {"Canvas size", "Apply", 318, 214}, {"Filter", "Apply", 334, 184}, {"Export", "Export", 564, 510}, {"Import", "Choose files...", 564, 510}, {"Input settings", 0, 414, 366}, {"Keyboard shortcuts", 0, 664, 510}, {"About PaintTM", 0, 340, 196}, {"Save project as", "Save", 386, 146}, {"Workspace settings", 0, 372, 376}, {"Grid and tiling",0,384,386}, {"Map layer to palette","Apply",354,282}, {"Slice into frames","Slice",426,380}, {"Output size","Done",406,348},{"Rename layer","Rename",326,126},{"Frame duration","Apply",360,210},{"Frame tags","Apply",398,310},{"Onion skin settings",0,324,173},{"Close document",0,358,144},{"Line settings",0,358,326},{"Refine selection","Apply",334,246},{"Fill","Apply",334,298},{"Install or download",0,334,201},{"Fonts","Use font",526,492}};
+  static const struct { const char *title, *ok; short w, h; } t[] = {{0}, {"New canvas", "Create", 592, 432}, {"Canvas size", "Apply", 318, 214}, {"Filter", "Apply", 334, 184}, {"Export", "Export", 564, 510}, {"Import", "Choose files...", 564, 510}, {"Input settings", 0, 414, 366}, {"Keyboard shortcuts", 0, 664, 510}, {"About Paint", 0, 340, 196}, {"Save project as", "Save", 386, 146}, {"Workspace settings", 0, 372, 376}, {"Grid and tiling",0,384,386}, {"Map layer to palette","Apply",354,282}, {"Slice into frames","Slice",426,380}, {"Output size","Done",406,348},{"Rename layer","Rename",326,126},{"Frame duration","Apply",360,210},{"Frame tags","Apply",398,310},{"Onion skin settings",0,324,173},{"Close document",0,358,144},{"Line settings",0,358,326},{"Refine selection","Apply",334,246},{"Fill","Apply",334,298},{"Install or download",0,334,201},{"Fonts","Use font",526,492}};
   int d = ui.dlg, f, ok = 0, brief=u_brief(),preview=u_previewing(); Sym *doc = D.s; if (!d) return;
   R scr = {0, 0, ui.w, ui.h}, w = u_mid(scr, MIN((d == DLG_NEW && ui.fk ? 346 : t[d].w) * (ui.big && d == DLG_NEW ? 1.28f : ui.big && d == DLG_SIZE ? 1.1f : 1), ui.w / ui.k - 12), MIN(d==DLG_PEN?u_inputheight():d==DLG_LINE?u_lineheight():preview ? u_fheight() : (d == DLG_NEW && ui.fk ? 322 : d == DLG_SHEET && !u_sheetfmt(fmt_at(ui.fk)) ? 196 : t[d].h) * (ui.big ? d == DLG_LAYOUT ? 1.72f : 1.4f : 1), ui.h / ui.k - 12)), c, q, old = ui.clip;
   if ((u_wid(scr)&W_HOT) && preview && u_has(ui.cv,ui.x,ui.y)) ui.cur=CUR_HAND;
@@ -4309,7 +4312,7 @@ static void u_dlg(void) {
       else toast("Could not prepare Paint. Try again");
     }
   } else if (d == DLG_ABOUT) {
-    q=u_cut(&c,'t',38), u_iconx(u_cut(&q,'l',34),T_BRUSH,HX(0x1f4d7a),HX(0xb3d6f2)), u_textx(q,"PaintTM",0,HX(0x1f4d7a),24*ui.k);
+    q=u_cut(&c,'t',38), u_iconx(u_cut(&q,'l',34),T_BRUSH,HX(0x1f4d7a),HX(0xb3d6f2)), u_textx(q,"Paint",0,HX(0x1f4d7a),24*ui.k);
     u_text(u_cut(&c,'t',22),"Paint, draw and animate.",0,TXT);
     u_text(u_cut(&c,'t',22),ui.big ? "Hold a tool for more options." : "Right-click a tool for more options.",0,DIM);
     q=u_cut(&c,'b',ui.big ? 40:25);
@@ -4873,7 +4876,7 @@ static void u_menubar(R r) {
     }
   }
   r.x1 -= DP(9);
-  if (r.x1 - r.x0 > DP(216)) { u_text(u_cut(&r, 'r', 66), "PaintTM", 2, 0x235b94), u_cut(&r, 'r', 7); R e = u_cut(&r, 'r', 1); e.y0 += DP(5), e.y1 -= DP(5), u_box(e, 0, HX(LINE), HX(LINE), 0); }
+  if (r.x1 - r.x0 > DP(216)) { u_text(u_cut(&r, 'r', 47), "Paint", 2, 0x235b94), u_cut(&r, 'r', 7); R e = u_cut(&r, 'r', 1); e.y0 += DP(5), e.y1 -= DP(5), u_box(e, 0, HX(LINE), HX(LINE), 0); }
   r.x0 += DP(8), r.x1 -= DP(10), u_text(r, u_f("%s%s%s",tab_name(tab_index()),doc_modified()?" *":"",D.cur?u_f("   >   %s",CS.name):""), 2, DIM);
 }
 static int u_live(R r) {

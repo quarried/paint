@@ -8,10 +8,12 @@ ifeq ($(system),Darwin)
 native := -x objective-c -fblocks -DPTM_APPLE -Wl,-headerpad_max_install_names -framework AppKit -framework CoreText -framework ImageIO -framework CoreFoundation -framework CoreGraphics
 else ifneq ($(filter MSYS% MINGW% CYGWIN%,$(system)),)
 bin := paint.exe
-native := -mwindows -static-libgcc -DPTM_DWRITE
+native := -mwindows -static-libgcc -DPTM_DWRITE -DPTM_WIC
+image := -lole32
 else
 pkg = $(shell pkg-config --exists $(1) && echo -DPTM_$(2) && pkg-config --cflags --libs $(1))
-image = $(call pkg,fontconfig,FC) $(call pkg,freetype2 harfbuzz,FT) $(call pkg,fribidi,BIDI) $(call pkg,sdl3-image,IMG)
+image = $(call pkg,fontconfig,FC) $(call pkg,freetype2 harfbuzz,FT) $(call pkg,fribidi,BIDI) $(call pkg,sdl3-image,IMG) \
+  $(call pkg,'libheif >= 1.12',HEIF) $(call pkg,'libjxl >= 0.7',JXL) $(call pkg,'libopenjp2 >= 2.3',JP2) $(call pkg,lcms2,LCMS)
 endif
 
 .PHONY: all install uninstall pwa clean

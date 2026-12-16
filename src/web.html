@@ -1,9 +1,9 @@
-<!doctype html><html lang=en><meta charset=utf-8><title>PaintTM</title>
+<!doctype html><html lang=en><meta charset=utf-8><title>Paint</title>
 <meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,interactive-widget=resizes-content">
 <meta name=theme-color content="#c8def2"><meta name=mobile-web-app-capable content=yes>
 <link rel=icon href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='a' x2='0' y2='1'><stop stop-color='%237cdaff'/><stop offset='1' stop-color='%230e59b0'/></linearGradient></defs><rect width='32' height='32' rx='7' fill='url(%23a)'/><path d='M3 14a13 9 0 0 1 26 0z' fill='%23fff' opacity='.35'/><path fill='%23fff' d='M10 19 24 5q4-2 2 2L15 22zm4 5q-3 5-10 2 3-1 3-4t7 2'/></svg>">
 <style>html,body{margin:0;height:100%;overflow:hidden;background:#c8def2;overscroll-behavior:none;font:14px system-ui}canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;outline:0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}#k{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;border:0;font-size:16px;pointer-events:none}</style>
-<canvas id=c aria-label="PaintTM drawing canvas. F1 for shortcuts."></canvas><input id=k aria-label="Text input" autocapitalize=off autocomplete=off autocorrect=off spellcheck=false tabindex=-1><input id=f type=file multiple hidden>
+<canvas id=c aria-label="Paint drawing canvas. F1 for shortcuts."></canvas><input id=k aria-label="Text input" autocapitalize=off autocomplete=off autocorrect=off spellcheck=false tabindex=-1><input id=f type=file multiple hidden>
 <script type=module id=boot>
 const $ = id => document.getElementById(id), c = $('c'), kb = $('k'), file = $('f'), g = c.getContext('2d',{alpha:false,willReadFrequently:true})
 const enc = new TextEncoder, dec = new TextDecoder, pts = new Map, cur = ['default','grab','crosshair','none','text','move','ew-resize','ns-resize']
@@ -12,12 +12,23 @@ const mem = () => E.memory.buffer
 const str = p => { const m = new Uint8Array(mem()); return dec.decode(m.subarray(p,m.indexOf(0,p))) }
 const put = b => { const p = E.malloc(b.length + 1); if (!p) throw Error('Out of memory'); const m = new Uint8Array(mem()); m.set(b,p); m[p+b.length] = 0; return p }
 const blob = (p,n,type) => new Blob([new Uint8Array(mem(),p,n)],{type})
-const db = new Promise(resolve => {
-  const q = indexedDB.open('PaintTM',1)
-  q.onupgradeneeded = () => q.result.createObjectStore('f')
-  q.onsuccess = () => resolve(q.result)
-  q.onerror = q.onblocked = () => resolve()
+const connect=(name,existing)=>new Promise(resolve=>{
+  const q=indexedDB.open(name,1)
+  q.onupgradeneeded=()=>existing?q.transaction.abort():q.result.createObjectStore('f')
+  q.onsuccess=()=>{const d=q.result;d.onversionchange=()=>d.close();resolve(d.objectStoreNames.contains('f')?d:void 0)}
+  q.onerror=q.onblocked=()=>resolve()
 }).catch(()=>{})
+const storage=async old=>{
+  try{
+    const all=await indexedDB.databases()
+    if(all.some(v=>v.name==old)&&!all.some(v=>v.name=='Paint'))return await connect(old,true)||connect('Paint')
+  }catch{
+    const d=await connect(old,true)
+    if(d)return d
+  }
+  return connect('Paint')
+}
+let db
 const pending=new Map, failed=new Set
 let saving=0
 const done=(k,b,ok)=>{
@@ -65,7 +76,7 @@ const load = async (f,m) => {
   try {
     if (f.size>1<<30) throw Error()
     if (give(f.name,new Uint8Array(await f.arrayBuffer()),m)) return true
-    if (m==6||/\.ptm$/i.test(f.name)||(!f.type.startsWith('image/')&&!/\.(avif|heic|heif|jxl)$/i.test(f.name))||!self.createImageBitmap) return false
+    if (m==6||/\.(paint|ptm)$/i.test(f.name)||(!f.type.startsWith('image/')&&!/\.(avif|heic|heif|jxl)$/i.test(f.name))||!self.createImageBitmap) return false
     const i=await createImageBitmap(f)
     try {
       if (i.width>16384 || i.height>16384 || i.width*i.height>1<<27) throw Error()
@@ -106,7 +117,7 @@ const offline=mode=>{
     return /Mac/.test(navigator.platform)&&/Version\/.*Safari/.test(navigator.userAgent)?5:0
   }
   try{
-    if(mode==1)download('PaintTM.html',new Blob(shell,{type:'text/html'}))
+    if(mode==1)download('Paint.html',new Blob(shell,{type:'text/html'}))
     if(mode==2){
       const a=enc.encode(shell.join('')),p=put(a)
       try{return E.app_site(p,a.length)}finally{E.free(p)}
@@ -180,7 +191,7 @@ const env = {
   host_get_text: async()=>{try{const v=await navigator.clipboard.readText();if(E.app_typing())type(v)}catch{E.app_notice(3)}},
   host_open: () => { file.mode=E.app_mode(0); file.accept=file.mode==6?'.ttf,.ttc,.otf,.otc,.woff':''; file.click() },
   host_offline:offline,
-  host_package:(p,n)=>download('PaintTM.zip',blob(p,n,'application/zip')),
+  host_package:(p,n)=>download('Paint.zip',blob(p,n,'application/zip')),
   host_save: (n,p,l) => {
     const name=str(n)
     download(name,blob(p,l,({png:'image/png',jpg:'image/jpeg',gif:'image/gif',svg:'image/svg+xml',pdf:'application/pdf',html:'text/html'})[name.split('.').pop()]||'application/octet-stream'))
@@ -202,7 +213,8 @@ try {
   const imports={env,wasi_snapshot_preview1:new Proxy({}, {get:()=>()=>0})}
   E = (await (WebAssembly.instantiateStreaming ? WebAssembly.instantiateStreaming(res,imports) : WebAssembly.instantiate(await res.arrayBuffer(),imports))).instance.exports
   E._initialize?.()
-} catch(e) { document.body.textContent='PaintTM requires WebAssembly SIMD and gzip support. Try a recent browser.'; throw e }
+  db=storage(str(E.app_previous()))
+} catch(e) { document.body.textContent='Paint requires WebAssembly SIMD and gzip support. Try a recent browser.'; throw e }
 const size = () => {
   dpr=devicePixelRatio||1
   const w=Math.max(c.clientWidth,1), h=Math.max(c.clientHeight,1)
@@ -409,7 +421,7 @@ if(isSecureContext && location.protocol!='file:' && !document.querySelector('lin
     })
     const start_url=location.origin+location.pathname
     link('apple-touch-icon',icons[0].src)
-    link('manifest','data:application/manifest+json,'+encodeURIComponent(JSON.stringify({id:start_url,start_url,scope:new URL('.',location).href,name:'PaintTM',short_name:'PaintTM',icons,display:'standalone',background_color:'#c8def2',theme_color:'#c8def2'})))
+    link('manifest','data:application/manifest+json,'+encodeURIComponent(JSON.stringify({id:start_url,start_url,scope:new URL('.',location).href,name:'Paint',short_name:'Paint',icons,display:'standalone',background_color:'#c8def2',theme_color:'#c8def2'})))
   })
 }
 </script>

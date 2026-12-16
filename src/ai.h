@@ -101,7 +101,7 @@ static void ai_begin(Buf *b,const Layer *l) {
 static void ai_end(Buf *b) { putfmt(b,"LB\n%%AI5_EndLayer--\n"); }
 static void ai_head(Buf *b,int layers,int grad) {
   double w=D.w*.75,h=D.h*.75;
-  putfmt(b,"%%!PS-Adobe-3.0\n%%%%Creator: PaintTM (Illustrator 7.0 format)\n%%%%LanguageLevel: 3\n"
+  putfmt(b,"%%!PS-Adobe-3.0\n%%%%Creator: Paint (Illustrator 7.0 format)\n%%%%LanguageLevel: 3\n"
     "%%%%BoundingBox: 0 0 %d %d\n%%%%HiResBoundingBox: 0 0 %.2f %.2f\n%%AI5_FileFormat 3.0\n%%AI3_ColorUsage: Color\n"
     "%%AI3_DocumentPreview: None\n%%AI5_ArtSize: %.2f %.2f\n%%AI5_RulerUnits: 2\n%%AI5_NumLayers: %d\n"
     "%%%%EndComments\n%%%%BeginProlog\n%d dict begin\n",(int)ceil(w),(int)ceil(h),w,h,w,h,layers,grad+80);

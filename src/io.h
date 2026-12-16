@@ -23,7 +23,7 @@ static int i_load(const char *name, const u8 *d, int n) {
   if (*name == 1) return !strcmp(name+1,"faces") ? fo_restore(d,n) : !strcmp(name+1,"tabs") ? tb_read(d,n) : !strcmp(name + 1, "autosave") ? tb_load(d, n) : !strcmp(name + 1, "library") && lib_load(d, n);
   const char *b = name + strlen(name); while (b > name && b[-1] != '/' && b[-1] != '\\') b--;
   i_failed = j_lost = 0;
-  int project = i_ext("ptm", b) || (n >= 41 && !memcmp(d, "\211PNG\r\n\032\n", 8) && !memcmp(d + 37, "ptMD", 4));
+  int project = i_ext("paint ptm", b) || (n >= 41 && !memcmp(d, "\211PNG\r\n\032\n", 8) && !memcmp(d + 37, "ptMD", 4));
   i_placing=i_mode==7?b:0;
   int embedded=!project && i_embedded(d,n);
   i_placing=0;
@@ -65,7 +65,7 @@ static void i_save(int i) {
       put(&b,"\x1f\x8b\x08\0\0\0\0\0\0\xff",10),zlib(&b,v.p,v.n,1),put32(&b,crc(v.p,v.n)),put32(&b,v.n),free(v.p);
       ok=b.cap>=0;
     }
-    if (!ok || !io_ok()) { free(b.p); return toast("Could not attach project. Try saving as PaintTM"); }
+    if (!ok || !io_ok()) { free(b.p); return toast("Could not attach project. Try saving a Paint project"); }
     if (!i && (j_saved!=D.rev || strcmp(A.file,D.name)))memcpy(D.name,A.file,sizeof D.name),j_store();
     i_saving = !i ? D.rev : 0, host_save(name, b.p, b.n), i_saving = 0;
   } else {
@@ -286,7 +286,7 @@ static void app_licence(void) {
   static const char text[] =
     "MIT License\n"
     "\n"
-    "PaintTM\n"
+    "Paint\n"
     "Copyright (c) 2026 computatorium\n"
     "\n"
     "SAI 1 file format constants documented by Wunkolo\n"
@@ -320,5 +320,5 @@ static void app_licence(void) {
     "\n"
     "SVG colors follow CSS Color Module Level 4\n"
     "https://www.w3.org/TR/css-color-4/\n";
-  host_save("PaintTM-Licences.txt",text,sizeof text-1);
+  host_save("Paint-Licences.txt",text,sizeof text-1);
 }

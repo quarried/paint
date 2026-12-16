@@ -22,6 +22,7 @@
 #include "odg.h"
 #include "stamp.h"
 #include "io.h"
+#include "dimensions.h"
 #ifdef __wasm__
 #pragma clang attribute pop
 #endif
@@ -34,6 +35,7 @@ static void send_clip(Cel *c, M m) {
   R r = isect(CANVAS, r_bbox(m, r_bounds(c)));
   if (empty(r)) return toast("There is nothing to copy");
   Surf s = r_surf(r.x1 - r.x0, r.y1 - r.y0);
+  if(!s.p)return toast("Not enough memory to copy");
   m.e -= r.x0, m.f -= r.y0, r_draw(c,m,1,&s,r_cb.fx,r_cb.nfx);
   FR(i, s.w * s.h) s.p[i] = unpremul(s.p[i]);
   Buf b = {0}; png_write(&b, &(Img){s.p, s.w, s.h}), free(s.p);
@@ -44,14 +46,30 @@ API(app_paste) void app_paste(const u8 *p, int n) {
   if (!p || n <= 0 || n > MEM_MAX || (r_cb.c && crc(p, n) == clip_crc)) return r_paste();
   i_mode = 2, app_file("Clipboard.png", p, n), i_mode = 0;
 }
-API(app_rgba) void app_rgba(const char *name, const u32 *p, int w, int h) {
-  if (!z_dim(w, h) || !p) return;
-  Img m = {r_dup(p, (size_t)w * h * 4), w, h};
-  if (img_place(name, &m)) {
-    if (i_opened) i_stem(A.file, sizeof A.file, name), r_saved = D.rev, u_zoom(0);
-    toast(name);
+static int h_place(const char *name,Img m,int mode) {
+  i_mode=mode;
+  const char *b=name+strlen(name);while(b>name&&b[-1]!='/'&&b[-1]!='\\')b--;
+  int ok=img_place(b,&m);
+  if(ok) {
+    if(i_opened)i_stem(A.file,sizeof A.file,b),r_saved=D.rev,u_zoom(0);
+    if(i_mode==1)tb_list();
+    toast(b),ui_dirty();
   }
-  i_mode = 0;
+  return i_mode=0,ok;
+}
+static int h_size(const u8 *p,int n,int cost) {
+  int w,h,ok=image_dimensions(p,n,&w,&h);
+  if(ok<=0)return ok;
+  if(io.live>=io.limit || n>io.limit-io.live || (uint64_t)w*h*cost>io.limit-io.live-n)return -1;
+  return w|h<<16;
+}
+API(app_rgba) int app_rgba(const char *name,const u32 *p,int w,int h) {
+  int ok=0,m=i_mode;i_mode=0;
+  if(!z_dim(w,h) || !p || !name)return 0;
+  size_t bytes=(size_t)w*h*4;
+  if(io_begin(bytes))ok=h_place(name,(Img){r_dup(p,bytes),w,h},m);
+  if(!io_end())return toast("Not enough memory to open image"),-1;
+  return ok;
 }
 API(app_finger) int app_finger(void) { return A.finger; }
 API(app_device) void app_device(u32 id) {
@@ -118,6 +136,7 @@ API(app_nav) void app_nav(int pad,float x,float y,float dx,float dy,float zoom,f
 HOST(host_offline) int host_offline(int);
 HOST(host_fonts) int host_fonts(int,int,int);
 static int web_fonts(int cmd,int row,int ticket) { return host_fonts(cmd,cmd==FO_READ?font_book.v[row].ref:0,ticket); }
+API(app_previous) const char *app_previous(void) { return PREVIOUS_NAME; }
 API(app_release) void app_release(void *p) { m_free(p); }
 API(app_icon) u32 *app_icon(int n) {
   if (n!=192 && n!=512) return 0;
@@ -143,7 +162,7 @@ API(app_title) const char *app_title(void) {
   const char *s=tab_name(tab_index());
   if (mod == diff && !strcmp(last,s)) return 0;
   mod = diff, snprintf(last,sizeof last,"%s",s);
-  snprintf(title, sizeof title, "%s%s - PaintTM", last, diff ? " *" : ""); return title;
+  snprintf(title, sizeof title, "%s%s - Paint", last, diff ? " *" : ""); return title;
 }
 API(app_pixels) int app_pixels(void) { return LY.kind != L_VECTOR; }
 API(app_typing) int app_typing(void) { return ui.bind || ui.edit || u_typing(); }
@@ -216,6 +235,9 @@ static void h_trackpad(void) {
 #include "fontlinux.h"
 #elif defined(PTM_DWRITE)
 #include "fontwin.h"
+#endif
+#if defined(PTM_WIC)
+#include "winimage.h"
 #endif
 static u8 *h_readfile(const char *path,int limit,int *n) {
   *n=0;
@@ -293,9 +315,31 @@ static void host_save(const char *name, const void *p, int n) {
   const char *dot = strrchr(name, '.'); snprintf(s->ext, sizeof s->ext, "%s", dot ? dot + 1 : "*"), s->filter = (SDL_DialogFileFilter){s->ext, s->ext};
   h_pending++, SDL_ShowSaveFileDialog(on_save, s, win, &s->filter, 1, s->name);
 }
+static int h_haswork(const char *dir) {
+  static const char *const keys[]={"ui","library","tabs","autosave","faces"};
+  FR(i,LEN(keys)) {
+    char *p;
+    if(SDL_asprintf(&p,"%s%s",dir,keys[i])<0)continue;
+    int ok=SDL_GetPathInfo(p,0);SDL_free(p);
+    if(ok)return 1;
+  }
+  return 0;
+}
+static char *h_profile(void) {
+  static const char id[]="click.thunk.paint";
+  char *dir=SDL_GetPrefPath(0,id),*old;
+  if(!dir || h_haswork(dir))return dir;
+  size_t n=strlen(dir);
+  if(n>=sizeof id && !memcmp(dir+n-sizeof id,id,sizeof id-1) &&
+     SDL_asprintf(&old,"%.*s%s%c",(int)(n-sizeof id),dir,PREVIOUS_NAME,dir[n-1])>=0) {
+    if(h_haswork(old))return SDL_free(dir),old;
+    SDL_free(old);
+  }
+  return dir;
+}
 static char *pref(const char *k) {
-  static char *dir, *path;
-  if (!dir) dir = SDL_GetPrefPath(0, "PaintTM");
+  static char *dir,*path;
+  if(!dir)dir=h_profile();
   SDL_free(path), path = 0;
   if (dir && SDL_asprintf(&path, "%s%s", dir, k) < 0) path = 0;
   return path;
@@ -342,33 +386,65 @@ static int h_codec(const char *ext, Buf *out, const Img *m, int quality) {
   if (space) CGColorSpaceRelease(space);
   return ok;
 }
-static Img h_decode(const u8 *data, int n) {
-  Img a = {0};
-  CFDataRef d = CFDataCreateWithBytesNoCopy(0, data, n, kCFAllocatorNull);
-  CGImageSourceRef src = d ? CGImageSourceCreateWithData(d, 0) : 0;
-  CGImageRef img = src ? CGImageSourceCreateImageAtIndex(src, 0, 0) : 0;
-  if (img) {
-    int w = CGImageGetWidth(img), h = CGImageGetHeight(img); a = i2_img(w,h);
+static int h_prop(CFDictionaryRef d,CFStringRef key) {
+  CFTypeRef v=d?CFDictionaryGetValue(d,key):0;int n=0;
+  if(v&&CFGetTypeID(v)==CFNumberGetTypeID())CFNumberGetValue(v,kCFNumberIntType,&n);
+  return n;
+}
+static Img h_decode(const u8 *data,int n,int mw,int mh) {
+  Img a={0};
+  CFDataRef d=CFDataCreateWithBytesNoCopy(0,data,n,kCFAllocatorNull);
+  const void *key=kCGImageSourceShouldCache,*val=kCFBooleanFalse;
+  CFDictionaryRef opts=CFDictionaryCreate(0,&key,&val,1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
+  CGImageSourceRef src=d?CGImageSourceCreateWithData(d,opts):0;
+  int icon=n>=8 && (!memcmp(data,"icns",4) || z_word(data)==65536 || z_word(data)==131072);
+  int count=src?(int)MIN(CGImageSourceGetCount(src),icon?1024:1):0,idx=-1,top=0,o=0;
+  FR(i,count) {
+    CFDictionaryRef info=CGImageSourceCopyPropertiesAtIndex(src,i,opts);
+    int w=h_prop(info,kCGImagePropertyPixelWidth),h=h_prop(info,kCGImagePropertyPixelHeight);
+    if(z_dim(w,h) && (uint64_t)w*h*12<=io_left() && (!mw || w*h<=mw*mh) && w*h>top)
+      top=w*h,idx=i,o=h_prop(info,kCGImagePropertyOrientation);
+    if(info)CFRelease(info);
+  }
+  CGImageRef img=idx>=0?CGImageSourceCreateImageAtIndex(src,idx,opts):0;
+  if(img) {
+    size_t x=CGImageGetWidth(img),y=CGImageGetHeight(img);
+    if(x<=IMG_MAX && y<=IMG_MAX && x*y<=top)a=i2_img(x,y);
+    int w=a.w,h=a.h;
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef g = a.p && cs ? CGBitmapContextCreate(a.p,w,h,8,4*w,cs,kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : 0;
     if (g) { CGContextDrawImage(g, CGRectMake(0,0,w,h), img), CGContextRelease(g); FR(i, w*h) a.p[i] = unpremul(a.p[i]); }
     else m_free(a.p), a.p = 0;
     if (cs) CGColorSpaceRelease(cs);
     CGImageRelease(img);
+    if(a.p && o>1 && o<=8) {
+      Img b=i2_turn(&a,o);m_free(a.p),a=b;
+    }
   }
+  if(opts)CFRelease(opts);
   if (src) CFRelease(src);
   if (d) CFRelease(d);
   return a;
 }
-#elif defined(PTM_IMG)
+#elif defined(PTM_WIC)
+#define h_decode h_windecode
+#else
+#include "unixcodec.h"
+#if defined(PTM_IMG)
 #include <SDL3_image/SDL_image.h>
-static Img h_decode(const u8 *data, int n) {
-  Img a = {0}; SDL_Surface *s = IMG_Load_IO(SDL_IOFromConstMem(data, n), true);
+#endif
+static Img h_decode(const u8 *data,int n,int w,int h) {
+  Img a=h_unixdecode(data,n,w,h);
+#ifdef PTM_IMG
+  if(a.p || !io_ok() || !z_dim(w,h))return a;
+  SDL_IOStream *f=SDL_IOFromConstMem(data,n);
+  SDL_Surface *s=f?IMG_Load_IO(f,true):0;
   if (s) {
-    a = i2_img(s->w,s->h);
+    if(z_dim(s->w,s->h) && s->w*s->h<=w*h)a=i2_img(s->w,s->h);
     if (a.p && !SDL_ConvertPixels(s->w,s->h,s->format,s->pixels,s->pitch,SDL_PIXELFORMAT_RGBA32,a.p,4*s->w)) m_free(a.p), a.p = 0;
     SDL_DestroySurface(s);
   }
+#endif
   return a;
 }
 #endif
@@ -376,16 +452,18 @@ static void load(const char *f, const char *as, int m) {
   int n;u8 *d=h_readfile(f,m==6?FONT_BYTES:(int)io_input(),&n);
   if (d && n && n <= MEM_MAX) {
     i_mode = m; int ok = app_file(as, d, (int)n);
-#if defined(PTM_APPLE) || defined(PTM_IMG)
-    if (!ok && m != 6 && *as != 1 && i_ext("png jpg jpeg tif tiff heic heif avif jxl jp2 jpf icns webp gif",as)) {
-      Img a = h_decode(d,n); if (a.p) {
-        const char *b = as + strlen(as); while (b > as && b[-1] != '/' && b[-1] != '\\') b--;
-        i_mode = m;
-        if (img_place(b, &a)) { if (i_opened) i_stem(A.file,sizeof A.file,b), r_saved = D.rev, u_zoom(0); toast(b); }
+    if(!ok && m!=6 && *as!=1 && i_ext("png jpg jpeg tif tiff heic heif hif avif avifs jxl jp2 jpf j2k j2c jpc icns ico cur bmp webp gif dng cr2 cr3 raf arw nef rw2 orf",as)) {
+      int dim=h_size(d,n,12);
+      if(dim<0)toast("Image too large for available memory");
+      else {
+        if(io_begin(n)) {
+          Img a=h_decode(d,n,dim&65535,dim>>16);
+          if(a.p)h_place(as,a,m);
+        }
+        if(!io_end())toast("Not enough memory to open image");
       }
     }
-#endif
-    (void)ok; i_mode = 0;
+    i_mode=0;
   }
   else if (*as != 1) app_notice(2);
   SDL_free(d);
@@ -445,20 +523,20 @@ static int h_quit(void) {
   app_suspend();
   if(!app_unsaved()||(!h_manifest&&!app_pending()))return 1;
   const SDL_MessageBoxButtonData buttons[]={{0,1,"Quit anyway"},{SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT|SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,0,"Keep open"}};
-  SDL_MessageBoxData m={SDL_MESSAGEBOX_WARNING,win,"PaintTM","Recovery failed. Save your work before quitting.",2,buttons,0};
+  SDL_MessageBoxData m={SDL_MESSAGEBOX_WARNING,win,"Paint","Recovery failed. Save your work before quitting.",2,buttons,0};
   int id=0;
   if(SDL_ShowMessageBox(&m,&id)&&id==1)return 1;
   FR(i,tb_n)if(i!=tb_i&&tab_dirty(i)&&tabs[i].stored!=tabs[i].d.rev){tab_select(i);break;}
   return toast("Save the project to keep your work"),0;
 }
 int main(int argc, char **argv) {
-  SDL_SetAppMetadata("PaintTM", "0.1.0", "org.painttm.PaintTM");
+  SDL_SetAppMetadata("Paint", "0.1.0", "click.thunk.paint");
   SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS, "0"), SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0"), SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0"), SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
   SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1"), SDL_SetHint(SDL_HINT_MAC_SCROLL_MOMENTUM, "1");
   if (!SDL_Init(SDL_INIT_VIDEO)) return SDL_Log("%s", SDL_GetError()), 1;
   h_evt = SDL_RegisterEvents(4);
   SDL_Renderer *ren = 0;
-  if (!SDL_CreateWindowAndRenderer("PaintTM", 1280, 800, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY, &win, &ren)) return SDL_Log("%s", SDL_GetError()), SDL_Quit(), 1;
+  if (!SDL_CreateWindowAndRenderer("Paint", 1280, 800, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY, &win, &ren)) return SDL_Log("%s", SDL_GetError()), SDL_Quit(), 1;
   Surf icon = sg_icon(128,1);
   if (icon.p) {
     FR(i,128*128) icon.p[i]=unpremul(icon.p[i]);
@@ -472,6 +550,10 @@ int main(int argc, char **argv) {
 #if defined(PTM_APPLE) && defined(__OBJC__)
   host_codec = h_codec;
   @autoreleasepool { h_trackpad(); }
+#elif defined(PTM_WIC)
+  host_codec=h_wincodec,host_alpha=h_winalpha;
+#else
+  host_codec=h_unixcodec;
 #endif
   static const SDL_SystemCursor sc[] = {SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_CROSSHAIR, SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_EW_RESIZE, SDL_SYSTEM_CURSOR_NS_RESIZE};
   FR(i, LEN(cur)) cur[i] = SDL_CreateSystemCursor(sc[i]);

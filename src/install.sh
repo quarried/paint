@@ -1,28 +1,28 @@
 set -efu
 
-fail() { printf 'PaintTM: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'Paint: %s\n' "$*" >&2; exit 1; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 keep() { fail "Leaving unrecognised or modified files in place: $1"; }
 
 case ${1-} in install|uninstall) action=$1;; *) fail "Use make install or make uninstall";; esac
-id=org.painttm.PaintTM
+id=click.thunk.paint
 dirs=
 case $(uname -s) in
   Darwin)
     os=mac
     dir=${HOME:?}/Applications
-    name=PaintTM.app
+    name=Paint.app
     dirs='Contents Contents/MacOS Contents/Resources Contents/Frameworks Contents/_CodeSignature'
-    files='Contents/Info.plist Contents/MacOS/PaintTM Contents/Resources/PaintTM.icns Contents/Frameworks/libSDL3.dylib Contents/_CodeSignature/CodeResources'
+    files='Contents/Info.plist Contents/MacOS/Paint Contents/Resources/Paint.icns Contents/Frameworks/libSDL3.dylib Contents/_CodeSignature/CodeResources'
     extras=
     ;;
   MSYS*|MINGW*|CYGWIN*)
     os=win
     dir=$(cygpath -u "${LOCALAPPDATA:?}")/Programs
-    link=$(cygpath -u "${APPDATA:?}")/Microsoft/Windows/Start\ Menu/Programs/PaintTM.lnk
-    name=PaintTM
-    files='PaintTM.exe PaintTM.ico SDL3.dll .install'
-    extras=PaintTM.lnk
+    link=$(cygpath -u "${APPDATA:?}")/Microsoft/Windows/Start\ Menu/Programs/Paint.lnk
+    name=Paint
+    files='Paint.exe Paint.ico SDL3.dll .install'
+    extras=Paint.lnk
     ;;
   *)
     os=unix
@@ -46,17 +46,17 @@ receipt() {
   for path do cksum < "$path"; done
 }
 shortcut() {
-  PTM_DIR=$(cygpath -w "$app") PTM_LINK=$(cygpath -w "$1") MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -Command '
+  PAINT_DIR=$(cygpath -w "$app") PAINT_LINK=$(cygpath -w "$1") MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -Command '
     $ErrorActionPreference = "Stop"
-    $path = Join-Path $env:PTM_DIR "PaintTM.exe"
-    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($env:PTM_LINK)
-    if (Test-Path -LiteralPath $env:PTM_LINK) {
+    $path = Join-Path $env:PAINT_DIR "Paint.exe"
+    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($env:PAINT_LINK)
+    if (Test-Path -LiteralPath $env:PAINT_LINK) {
       if ($lnk.TargetPath -ne $path -or $lnk.Arguments) { exit 1 }
     } else {
       $lnk.TargetPath = $path
-      $lnk.WorkingDirectory = $env:PTM_DIR
-      $lnk.IconLocation = (Join-Path $env:PTM_DIR "PaintTM.ico") + ",0"
-      $lnk.Description = "PaintTM"
+      $lnk.WorkingDirectory = $env:PAINT_DIR
+      $lnk.IconLocation = (Join-Path $env:PAINT_DIR "Paint.ico") + ",0"
+      $lnk.Description = "Paint"
       $lnk.Save()
     }'
 }
@@ -72,10 +72,10 @@ owned() {
   done
   case $os in
     mac)
-      [ "$(plutil -extract PaintTMInstall raw "$app/Contents/Info.plist")" = "$id" ] &&
+      [ "$(plutil -extract PaintInstall raw "$app/Contents/Info.plist")" = "$id" ] &&
       codesign --verify --deep --strict "$app";;
     win)
-      [ "$(receipt "$app/PaintTM.exe" "$app/PaintTM.ico" "$app/SDL3.dll")" = "$(cat "$app/.install")" ] &&
+      [ "$(receipt "$app/Paint.exe" "$app/Paint.ico" "$app/SDL3.dll")" = "$(cat "$app/.install")" ] &&
       { ! exists "$link" || shortcut "$link"; };;
     unix)
       [ "$(receipt "$app/paint")" = "$(head -n 2 "$app/.install")" ] &&
@@ -112,10 +112,10 @@ if [ "$action" = install ]; then
     mac)
       for p in $dirs; do mkdir "$new/$p"; done
       c=$new/Contents
-      bin=$c/MacOS/PaintTM
+      bin=$c/MacOS/Paint
       lib=$c/Frameworks/libSDL3.dylib
       install -m 755 paint "$bin"
-      "$2" "$c/Resources/PaintTM.icns"
+      "$2" "$c/Resources/Paint.icns"
       dep=$(otool -L "$bin" | sed -n 's/^[[:space:]]*\(.*libSDL3[.0-9]*\.dylib\) (compatibility.*/\1/p' | head -n 1)
       [ -n "$dep" ] || fail "Could not identify the SDL3 dylib"
       src=$dep
@@ -130,27 +130,27 @@ if [ "$action" = install ]; then
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>PaintTM</string>
-<key>CFBundleExecutable</key><string>PaintTM</string>
+<key>CFBundleName</key><string>Paint</string>
+<key>CFBundleExecutable</key><string>Paint</string>
 <key>CFBundleIdentifier</key><string>$id</string>
-<key>PaintTMInstall</key><string>$id</string>
+<key>PaintInstall</key><string>$id</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
-<key>CFBundleIconFile</key><string>PaintTM.icns</string>
+<key>CFBundleIconFile</key><string>Paint.icns</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleDocumentTypes</key><array>
-<dict><key>CFBundleTypeName</key><string>PaintTM project</string><key>CFBundleTypeRole</key><string>Editor</string>
+<dict><key>CFBundleTypeName</key><string>Paint project</string><key>CFBundleTypeRole</key><string>Editor</string>
 <key>LSHandlerRank</key><string>Owner</string><key>LSItemContentTypes</key><array><string>$id.project</string></array></dict>
 <dict><key>CFBundleTypeName</key><string>Image</string><key>CFBundleTypeRole</key><string>Editor</string>
 <key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.image</string><string>com.adobe.pdf</string></array></dict>
 </array>
 <key>UTExportedTypeDeclarations</key><array><dict>
-<key>UTTypeIdentifier</key><string>$id.project</string><key>UTTypeDescription</key><string>PaintTM project</string>
+<key>UTTypeIdentifier</key><string>$id.project</string><key>UTTypeDescription</key><string>Paint project</string>
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
-<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ptm</string></array>
-<key>public.mime-type</key><string>application/x-painttm</string></dict></dict></array>
+<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>paint</string></array>
+<key>public.mime-type</key><string>application/x-paint</string></dict></dict></array>
 </dict></plist>
 EOF
       codesign --force --sign - --timestamp=none "$lib"
@@ -161,11 +161,11 @@ EOF
       mkdir -p "${link%/*}"
       dll=$(pkg-config --variable=prefix sdl3)/bin/SDL3.dll
       if [ ! -f "$dll" ]; then dll=$(command -v SDL3.dll) || fail "Could not find SDL3.dll"; fi
-      install -m 755 paint.exe "$new/PaintTM.exe"
+      install -m 755 paint.exe "$new/Paint.exe"
       install -m 755 "$dll" "$new/SDL3.dll"
-      "$2" "$new/PaintTM.ico"
-      shortcut "$stage/PaintTM.lnk"
-      receipt "$new/PaintTM.exe" "$new/PaintTM.ico" "$new/SDL3.dll" > "$new/.install"
+      "$2" "$new/Paint.ico"
+      shortcut "$stage/Paint.lnk"
+      receipt "$new/Paint.exe" "$new/Paint.ico" "$new/SDL3.dll" > "$new/.install"
       ;;
     unix)
       mkdir -p "${link%/*}" "${icon%/*}"
@@ -176,7 +176,7 @@ EOF
       cat > "$stage/$id.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=PaintTM
+Name=Paint
 GenericName=Paint and animation editor
 Comment=Draw, edit images and animate
 Exec=$exe %F
@@ -184,7 +184,7 @@ Icon=$id
 Terminal=false
 Categories=Graphics;2DGraphics;RasterGraphics;VectorGraphics;
 Keywords=Draw;Paint;Sketch;Animation;Pixel art;
-MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;image/tiff;image/svg+xml;image/x-icon;image/vnd.adobe.photoshop;image/x-tga;image/x-xbitmap;application/pdf;application/x-painttm;
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;image/tiff;image/svg+xml;image/x-icon;image/vnd.adobe.photoshop;image/x-tga;image/x-xbitmap;application/pdf;application/x-paint;
 EOF
       receipt "$new/paint" "$stage/$id.png" "$stage/$id.desktop" > "$new/.install"
       ;;
@@ -197,4 +197,4 @@ for p in $name $extras; do
   if [ "$action" = install ]; then mv "$stage/$p" "$dest"; fi
 done
 moving=no
-printf 'PaintTM %sed at %s\n' "$action" "$app"
+printf 'Paint %sed at %s\n' "$action" "$app"

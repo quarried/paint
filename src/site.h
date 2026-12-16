@@ -10,9 +10,9 @@ static int site_file(Zip *z,const char *name,const void *p,int n) {
 #endif
 }
 static int site_build(Zip *z,const char *page,int n) {
-  static const char manifest[]="{\"id\":\"./\",\"name\":\"PaintTM\",\"short_name\":\"PaintTM\",\"start_url\":\"./index.html\",\"scope\":\"./\",\"display\":\"standalone\",\"background_color\":\"#c8def2\",\"theme_color\":\"#c8def2\",\"lang\":\"en\",\"categories\":[\"graphics\",\"productivity\"],\"icons\":[{\"src\":\"paint-192.png\",\"type\":\"image/png\",\"sizes\":\"192x192\",\"purpose\":\"any maskable\"},{\"src\":\"paint-512.png\",\"type\":\"image/png\",\"sizes\":\"512x512\",\"purpose\":\"any maskable\"}]}\n";
+  static const char manifest[]="{\"id\":\"./\",\"name\":\"Paint\",\"short_name\":\"Paint\",\"start_url\":\"./index.html\",\"scope\":\"./\",\"display\":\"standalone\",\"background_color\":\"#c8def2\",\"theme_color\":\"#c8def2\",\"lang\":\"en\",\"categories\":[\"graphics\",\"productivity\"],\"icons\":[{\"src\":\"paint-192.png\",\"type\":\"image/png\",\"sizes\":\"192x192\",\"purpose\":\"any maskable\"},{\"src\":\"paint-512.png\",\"type\":\"image/png\",\"sizes\":\"512x512\",\"purpose\":\"any maskable\"}]}\n";
   static const char worker[]=
-    "const base=self.registration.scope,prefix='PaintTM '+base+' ',key=prefix+version\n"
+    "const base=self.registration.scope,prefix='Paint '+base+' ',key=prefix+version\n"
     "const files=['index.html','paint.webmanifest','paint-48.png','paint-192.png','paint-512.png'].map(t=>new URL(t,base).href)\n"
     "self.oninstall=e=>e.waitUntil((async()=>{\n"
     "  const c=await caches.open(key)\n"

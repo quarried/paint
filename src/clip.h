@@ -375,7 +375,7 @@ static void cl_project(ClWriter *s) {
   };
   ClDB *d=&s->db;
   if(!s->canvas.p)FR(i,LEN(external))CL_ROW(d,CL_EXTERNAL,CL_T(external[i][0]),CL_T(external[i][1]));
-  CL_ROW(d,CL_PROJECT,CL_NULL,CL_T("1.1.0"),CL_T("PaintTM"),CL_I(1),CL_I(1),CL_I(2),CL_I(3),
+  CL_ROW(d,CL_PROJECT,CL_NULL,CL_T("1.1.0"),CL_T("Paint"),CL_I(1),CL_I(1),CL_I(2),CL_I(3),
     [9]=CL_D(s->canvas.w),CL_D(s->canvas.h),CL_D(72),CL_I(1),CL_I(33),CL_I(0),CL_I(1),CL_I(1),CL_D(60),CL_I(s->canvas.p?0:-J_LO),
     CL_I(~0u),CL_I(~0u),CL_I(~0u),[23]=CL_T(""),CL_T(""),CL_T(""),[28]=CL_T(""),[30]=CL_NULL,CL_NULL,
     [33]=CL_T(""),CL_T(""),CL_T(""),CL_T(""),[39]=CL_T(""),[41]=CL_T("Illust"));

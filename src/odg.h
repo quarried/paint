@@ -166,7 +166,7 @@ static int od_write(Buf *b,int flat,int pres) {
     zip_add(z,"mimetype",mime,strlen(mime),1);
     putfmt(e,"%s<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\">",xml);
     od_entry(&d,"/",mime),od_entry(&d,"content.xml","text/xml"),od_entry(&d,"styles.xml","text/xml");
-    if (A.embed) od_entry(&d,"PaintTM/project.ptm","application/x-painttm");
+    if (A.embed) od_entry(&d,PROJECT_PATH,"application/x-paint");
     putfmt(s,"%s<office:document-styles%s>",xml,od_ns);
   } else putfmt(s,"%s<office:document office:mimetype=\"%s\"%s>",xml,mime,od_ns);
   putfmt(s,"<office:styles>"),putfmt(q,"<style:style style:family=\"graphic\" style:name=\"text\"><style:graphic-properties draw:fill=\"none\" draw:stroke=\"none\" draw:auto-grow-width=\"true\" fo:wrap-option=\"no-wrap\" draw:textarea-horizontal-align=\"left\" draw:auto-grow-height=\"true\" fo:padding-left=\"0mm\" fo:padding-top=\"0mm\" fo:padding-right=\"0mm\" fo:padding-bottom=\"0mm\"/></style:style>");

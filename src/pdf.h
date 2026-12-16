@@ -272,19 +272,19 @@ static int pd_write(Buf *b,int pages) {
   if (A.embed) {
     Buf ptm={0}; if (!j_ptm_save(&ptm) || ptm.cap<0 || !ptm.n || !io_ok()) { free(ptm.p); goto fail; }
     int id=pd_obj(&o,0); size=ptm.n;
-    putfmt(b,"<< /Type /EmbeddedFile /Subtype /application#2Fx-painttm /Length %d >>\nstream\n",size),raw=b->n,put(b,ptm.p,size),free(ptm.p);
+    putfmt(b,"<< /Type /EmbeddedFile /Subtype /application#2Fx-paint /Length %d >>\nstream\n",size),raw=b->n,put(b,ptm.p,size),free(ptm.p);
     putfmt(b,"\nendstream\nendobj\n"),attachment=pd_obj(&o,0);
-    putfmt(b,"<< /Type /Filespec /F (Drawing.ptm) /EF << /F %d 0 R >> >>\nendobj\n",id);
+    putfmt(b,"<< /Type /Filespec /F (Drawing.paint) /EF << /F %d 0 R >> >>\nendobj\n",id);
   }
-  pd_obj(&o,1),putfmt(b,"<< /Type /Catalog /Pages 2 0 R /PaintTMCanvas true ");
-  if (attachment) putfmt(b,"/Names << /EmbeddedFiles << /Names [(Drawing.ptm) %d 0 R] >> >> ",attachment);
+  pd_obj(&o,1),putfmt(b,"<< /Type /Catalog /Pages 2 0 R /PaintCanvas true ");
+  if (attachment) putfmt(b,"/Names << /EmbeddedFiles << /Names [(Drawing.paint) %d 0 R] >> >> ",attachment);
   putfmt(b,">>\nendobj\n");
   if (!pd_ready(&o)) goto fail;
   int xref=b->n,nobj=o.off.n/4;
   putfmt(b,"xref\n0 %d\n0000000000 65535 f \n",nobj);
   for (int i=1;i<nobj;i++) putfmt(b,"%010u 00000 n \n",i2_word(o.off.p+i*4,4,0));
   putfmt(b,"trailer\n<< /Size %d /Root 1 0 R ",nobj);
-  if (attachment) putfmt(b,"/PaintTM [%010d %010d ",raw,size),mark=b->n,putfmt(b,"0000000000] ");
+  if (attachment) putfmt(b,"/PaintV1 [%010d %010d ",raw,size),mark=b->n,putfmt(b,"0000000000] ");
   putfmt(b,">>\nstartxref\n%d\n%%%%EOF\n",xref);
   if (mark && b->cap>=0) { char num[12]; snprintf(num,sizeof num,"%010u",pd_sign(b->p,b->n,mark)),memcpy(b->p+mark,num,10); }
   goto done;
@@ -1212,7 +1212,7 @@ static int pd_page(PDraw *d,PPage p) {
 }
 static int pd_source(const char *name,const u8 *p,int n) {
   if (as_image()) return 0;
-  for (int i=n-44;i>=MAX(0,n-256);i--) if (!memcmp(p+i,"/PaintTM [",10)) {
+  for (int i=n-44;i>=MAX(0,n-256);i--) if (!memcmp(p+i,"/PaintV1 [",10) || !memcmp(p+i,"/" PREVIOUS_NAME " [",10)) {
     u64 a[3]={0};
     FR(k,3) FR(j,10) {
       int c=p[i+10+k*11+j]; if (!pd_digit(c)) return 0;
@@ -1234,7 +1234,7 @@ static int pd_load(const char *name,const u8 *p,int n) {
       D.bg=0,D.fps=1,CS.nf=as_image()?1:f.pages;
       FR(i,CS.nf) { d.page=i; if (!pd_page(&d,f.page[i])) { ok=0; break; } }
       if (ok && !CS.nl && !f.lost) ok=!!lay_new(L_VECTOR,"Page");
-      ok=j_end(ok && io_ok(),pd_is(pd_get(f.root,"/PaintTMCanvas"),"true")?0:~0u) && io_ok();
+      ok=j_end(ok && io_ok(),(pd_is(pd_get(f.root,"/PaintCanvas"),"true") || pd_is(pd_get(f.root,"/" PREVIOUS_NAME "Canvas"),"true"))?0:~0u) && io_ok();
     }
     if (ok && f.lost && !as_image()) toast("Some PDF paints or images were unavailable"),j_lost=1;
   }
@@ -1266,7 +1266,7 @@ static void eps_photo(Buf *b,Img m,int x,int y,M k) {
 static int eps_write(Buf *b,int eps) {
   int pages=eps?1:CS.nf; double w=.75*D.w,h=.75*D.h;
   if (!pd_pagesize(pages)) return 0;
-  putfmt(b,"%%!PS-Adobe-3.0%s\n%%%%Creator: PaintTM\n%%%%LanguageLevel: 3\n%%%%Pages: %d\n%%%%BoundingBox: 0 0 %d %d\n%%%%HiResBoundingBox: 0 0 %.2f %.2f\n%%%%EndComments\n%%%%BeginProlog\n",eps?" EPSF-3.0":"",pages,(int)ceil(w),(int)ceil(h),w,h);
+  putfmt(b,"%%!PS-Adobe-3.0%s\n%%%%Creator: Paint\n%%%%LanguageLevel: 3\n%%%%Pages: %d\n%%%%BoundingBox: 0 0 %d %d\n%%%%HiResBoundingBox: 0 0 %.2f %.2f\n%%%%EndComments\n%%%%BeginProlog\n",eps?" EPSF-3.0":"",pages,(int)ceil(w),(int)ceil(h),w,h);
   putfmt(b,"48 dict begin\n/q /gsave load def /Q /grestore load def /cm {6 array astore concat} bind def\n"
     "/m /moveto load def /l /lineto load def /c /curveto load def /h /closepath load def /w /setlinewidth load def\n"
     "/J /setlinecap load def /j /setlinejoin load def /M /setmiterlimit load def /d /setdash load def\n"
@@ -1393,7 +1393,7 @@ static int eps_load(const char *name,const u8 *p,int n) {
     PD line={p+a,i-a}; if (i<n) i++;
     if(eps_prefix(line,"%AI5_FileFormat") || eps_prefix(line,"%%Creator: Adobe Illustrator") || eps_prefix(line,"%AI5_BeginLayer"))ai=1;
     if (!eps_prefix(line,"%%")) continue;
-    if (eps_prefix(line,"%%Creator: PaintTM")) own=1;
+    if (eps_prefix(line,"%%Creator: Paint")) own=1;
     else if (eps_prefix(line,"%%HiResBoundingBox:") || (!box && eps_prefix(line,"%%BoundingBox:"))) {
       Rd r=pd_rd(line); while (r.i<r.n && rd8(&r)!=':') {}
       float z[4]; FR(j,4) z[j]=pd_f(pd_tok(&r,0),0);

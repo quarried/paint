@@ -520,7 +520,7 @@ static int v_zip(Buf *b) {
   zip_end(&z), *b = z.b;
   if (b->n<22) return 0;
   if (b->cap >= 0) {
-    int at = b->n; putfmt(b, "PaintTM %d %d", (int)roundf(1e6f / D.fps), !!A.loop);
+    int at = b->n; putfmt(b, "Paint/1 %d %d", (int)roundf(1e6f / D.fps), !!A.loop);
     if (b->cap>=0) b->p[at-2]=b->n-at;
   }
   return b->cap>=0 && io_ok();
@@ -534,7 +534,7 @@ static int v_rz(const char *name, const u8 *p, int n) {
   if (n<22 || memcmp(p,"PK\3\4",4)) return 0;
   Rd d = z_dir(p,n), raw; int us = 41667, method, count = 0, ok = 0; char s[256]; const u8 *e; VSeq v = {0};
   if (!d.p) return 0;
-  if (d.n+30<n && !memcmp(p+d.n+22,"PaintTM ",8)) {
+  if (d.n+30<n && (!memcmp(p+d.n+22,"Paint/1 ",8) || !memcmp(p+d.n+22,PREVIOUS_NAME " ",8))) {
     Rd r = {p,n,d.n+30}; int t = i2_num(&r); if (t>0) us = t;
     if (r.i+1<n && p[r.i]==' ') v.repeat = p[r.i+1]=='1' ? 1 : -1;
   }
@@ -542,7 +542,7 @@ static int v_rz(const char *name, const u8 *p, int n) {
   while (d.i<d.n) {
     e = z_entry(&d,n,s,&raw,&method); if (!e || !raw.p) goto done;
     int k = strlen(s);
-    if (!k || !strcmp(s,"PaintTM/project.ptm") || s[k-1]=='/' || *s=='.' || !strncmp(s,"__MACOSX/",9) || strstr(s,"/.")) continue;
+    if (!k || !strcmp(s,PROJECT_PATH) || !strcmp(s,PREVIOUS_NAME "/project.ptm") || s[k-1]=='/' || *s=='.' || !strncmp(s,"__MACOSX/",9) || strstr(s,"/.")) continue;
     if (k<5 || s[k-4]!='.' || (s[k-3]|32)!='p' || (s[k-2]|32)!='n' || (s[k-1]|32)!='g' || count>=65535) goto done;
     if (!(count&(count-1))) {
       VEntry *tmp = realloc(items,(count ? 2*count : 1)*sizeof *tmp); if (!tmp) goto done;

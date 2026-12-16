@@ -1,4 +1,4 @@
-# PaintTM
+# Paint
 
 Draw, paint, edit paths and animate in the same document. Start in Essentials and switch workspaces from the toolbar. Press F1 to find or change a shortcut.
 
@@ -10,10 +10,10 @@ Open the release `index.html` locally or upload it to a static host. It contains
 
 Run `make` to build the desktop app and `index.html`. Run `make clean` to remove generated files.
 
-- `make install` builds and installs just the desktop app for your account. Find PaintTM in `~/Applications` on macOS, the apps menu on Linux, or Start on Windows. `make uninstall` removes it and leaves drawings and preferences alone.
+- `make install` builds and installs just the desktop app for your account. Find Paint in `~/Applications` on macOS, the apps menu on Linux, or Start on Windows. `make uninstall` removes it and leaves drawings and preferences alone.
 - `make index.html` builds just the portable web app. `make pwa` also creates the offline site in `pwa/`.
 
-Use GNU Make on macOS, Linux or MSYS2 on Windows. Desktop builds need Clang or GCC, pkg-config and SDL3. macOS uses Core Text and ImageIO. Windows uses DirectWrite. On Linux, install the development packages for Fontconfig, FreeType, HarfBuzz, FriBidi and SDL3_image for full system integration. Web builds need Zig 0.16.0, gzip and base64. The offline site also needs a host C compiler.
+Use GNU Make on macOS, Linux or MSYS2 on Windows. Desktop builds need Clang or GCC, pkg-config and SDL3. macOS uses Core Text and ImageIO. Windows uses DirectWrite and WIC. Linux detects the development packages for Fontconfig, FreeType, HarfBuzz, FriBidi, SDL3_image, libheif, libjxl, OpenJPEG and Little CMS. Web builds need Zig 0.16.0, gzip and base64. The offline site also needs a host C compiler.
 
 Pushing a release tag builds and attaches only `index.html`. The build uses Zopfli for tighter compression when available.
 
@@ -32,7 +32,7 @@ Pushing a release tag builds and attaches only `index.html`. The build uses Zopf
 - Double-click text to edit it on a vector layer. Drag to select, double-click a word, or use Shift and the arrow keys. Press Ctrl or Command with Enter to finish.
 - Search the font picker by family or style, edit the sample or star a favourite. Desktop builds find installed faces automatically. In a browser, use **Local fonts** when available, choose a folder or open individual TTF, OTF, TTC, OTC or WOFF files. Keep the original fonts to edit text on another device.
 - Choose **Filter → Layer adjustments** to change a raster layer across all frames. Add steps with **+**, reorder them with the arrows and toggle each with the eye. Use **fx** on the layer to edit the stack. Ordinary filters can target a selection.
-- Save a `.ptm` project for layers, masks, paths, symbols, selection and animation. Local recovery is best effort. Save a separate copy before clearing browser data.
+- Save a `.paint` project for layers, masks, paths, symbols, selection and animation. Local recovery is best effort. Save a separate copy before clearing browser data.
 - **File → Export** writes an exchange format. The Assets tab lets you choose a brush, set, palette or pattern without changing your drawing tools. Choose **Keep Paint project** or **ZIP with project** for an editable copy including hidden content. For public sharing, export a flattened PNG or JPEG with this option off.
 
 ## Exchange

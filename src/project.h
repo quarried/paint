@@ -514,7 +514,7 @@ static int j_preview(Zip *z, const char *name) {
 static int j_ora_save(Buf *b) {
   Zip z = {0}; Buf a = {0}; int depth = 0, ok = 1;
   zip_add(&z, "mimetype", "image/openraster", 16, 1);
-  putfmt(&a, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<image version=\"0.0.6\" w=\"%d\" h=\"%d\" xmlns:pt=\"urn:painttm\"><stack>\n", D.w, D.h);
+  putfmt(&a, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<image version=\"0.0.6\" w=\"%d\" h=\"%d\" xmlns:pt=\"urn:click.thunk.paint\"><stack>\n", D.w, D.h);
   for (int i = CS.nl - 1; ok && i >= J_LO; i--) {
     const Layer *l = J_LAY(i); int dir = l->kind == L_FOLDER;
     while (depth > l->depth) put(&a, "</stack>\n", 9), depth--;
@@ -772,7 +772,7 @@ static int j_kout(Zip *z, const char *file, int i, int f, const u8 *mask) {
   }
   free(m.p); if (a.cap < 0) return free(a.p), 0;
   FR(j, 6) a.p[at+5-j] = '0' + count % 10, count /= 10;
-  snprintf(path, sizeof path, "PaintTM/layers/%s", file), zip_add(z, path, a.p, a.n, 0), free(a.p);
+  snprintf(path, sizeof path, "Paint/layers/%s", file), zip_add(z, path, a.p, a.n, 0), free(a.p);
   u8 bg[4] = {CH(D.bg,2),CH(D.bg,1),D.bg,D.bg>>24};
   if (mask || i >= 0) memset(bg, 0, 4);
   strcat(path, ".defaultpixel"), zip_add(z, path, bg, size, 1);
@@ -786,7 +786,7 @@ static int j_kmask(Zip *z, Buf *xml, int i, const u8 *m, int hide) {
 static int j_kra_save(Buf *b) {
   Zip z = {0}; Buf a = {0}; int depth = 0, ok = 1;
   zip_add(&z, "mimetype", "application/x-krita", 19, 1);
-  putfmt(&a, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE DOC PUBLIC '-//KDE//DTD krita 2.0//EN' 'http://www.calligra.org/DTD/krita-2.0.dtd'>\n<DOC xmlns=\"http://www.calligra.org/DTD/krita\" syntaxVersion=\"2.0\" editor=\"Krita\"><IMAGE name=\"PaintTM\" mime=\"application/x-kra\" width=\"%d\" height=\"%d\" colorspacename=\"RGBA\" x-res=\"96\" y-res=\"96\"><layers>\n", D.w, D.h);
+  putfmt(&a, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE DOC PUBLIC '-//KDE//DTD krita 2.0//EN' 'http://www.calligra.org/DTD/krita-2.0.dtd'>\n<DOC xmlns=\"http://www.calligra.org/DTD/krita\" syntaxVersion=\"2.0\" editor=\"Krita\"><IMAGE name=\"Paint\" mime=\"application/x-kra\" width=\"%d\" height=\"%d\" colorspacename=\"RGBA\" x-res=\"96\" y-res=\"96\"><layers>\n", D.w, D.h);
   if (D.sel) ok = j_kmask(&z, &a, -1, D.sel, 0);
   for (int i = CS.nl - 1; ok && i >= J_LO; i--) {
     const Layer *l = J_LAY(i); int dir = l->kind == L_FOLDER, num = i + 2;
@@ -805,7 +805,7 @@ static int j_kra_save(Buf *b) {
       }
       if (count > 1) {
         putfmt(&a, " keyframes=\"layer%d.keyframes.xml\" intimeline=\"1\"", num), putfmt(&seq, "</channel></keyframes>");
-        snprintf(name, sizeof name, "PaintTM/layers/layer%d.keyframes.xml", num), zip_add(&z, name, seq.p, seq.n, 0);
+        snprintf(name, sizeof name, "Paint/layers/layer%d.keyframes.xml", num), zip_add(&z, name, seq.p, seq.n, 0);
       }
       free(seq.p); if (seq.cap < 0) ok = 0;
     }
@@ -825,6 +825,6 @@ static int j_kra_save(Buf *b) {
   return free(a.p), zip_end(&z), *b = z.b, ok && a.cap >= 0 && b->cap >= 0;
 }
 static const Fmt project_fmts[] = {
-  {"ptm", "PaintTM project", FM_PROJECT | FM_OPEN | FM_SAVE, j_ptm_load, j_ptm_save},
+  {"paint", "Paint project", FM_PROJECT | FM_OPEN | FM_SAVE, j_ptm_load, j_ptm_save},
   {"ora", "OpenRaster", FM_PROJECT | FM_OPEN | FM_SAVE, j_archive, j_ora_save},
   {"kra", "Krita", FM_PROJECT | FM_OPEN | FM_SAVE, j_archive, j_kra_save}, {0}};
