@@ -65,6 +65,7 @@ static void path_mask(int op) {
   ras_commit(),f_finish();
   if(!path_can(op))return;
   F.node=-1,F.co=0;
+  if(op==PM_APPLY)return r_applymask(1);
   if(op==PM_NEW || op==PM_SET || op==PM_BELOW) {
     Cel *c=cel_new();
     if(!c)return;
@@ -105,6 +106,5 @@ static void path_mask(int op) {
   if(op==PM_INVERT)LY.pinvert^=1;
   if(op==PM_TOGGLE)LY.phide^=1,LY.pedit=0;
   if(op==PM_DROP)cel_free(LY.path.c),LY.path=(Key){0},LY.pedit=LY.phide=LY.pinvert=LY.pdensity=LY.pfeather=0;
-  if(op==PM_APPLY)r_applymask(1);
   dirty_all(),ui_dirty();
 }

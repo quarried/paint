@@ -12,49 +12,83 @@ static int rb_cmd(R q,int c,const char *label) {
   int state=u_state(c);
   int f=u_btn(q,u_cmds[c].icon,label,FLAT|(!state?OFF:state==2?ON:0));
   if(f&W_CLICK)ui.cmd=c+1;
-  if(f&W_RIGHT)u_actionmenu(c);
   return u_tip(f,u_f(u_keys[c]?"%s    %s":"%s",u_label(c),u_chord(c)));
 }
 static int rb_label(const char *s) { return (int)ceilf(u_tw(s,ui.em)/ui.k)+(ui.big?45:32); }
 static void rb_actions(R r,const int *a,int n,const char *const *labels,int m) {
-  int w=ui.big?42:27,cap=rb_room(r)/w;
+  int w=ui.big?(rb_room(r)<126?38:42):27,cap=MIN(10,rb_room(r)/w);
   if(!cap)return;
   int count=MIN(n,cap);
   if(ui.big && count<n && count>=5 && m && labels[0] && rb_room(r)-count*w<rb_label(labels[0])-w)count--;
   int more=count<n,pad=rb_room(r)-count*w;
   FR(i,count-more) {
     int extra=i<m && labels[i]?rb_label(labels[i])-w:0;
-    if(extra>pad)extra=0;
-    rb_cmd(u_cut(&r,'l',w+extra),a[i],extra?labels[i]:0),pad-=extra;
+    if(extra>pad)extra=pad=0;
+    R q=u_cut(&r,'l',w+extra);
+    if(rb_cmd(q,a[i],extra?labels[i]:0)&W_RIGHT)u_custom(a[i],a,n),ui.pr=q;
+    pad-=extra;
   }
   if(more) {
     R q=u_cut(&r,'l',w);
     if(u_tip(u_btn(q,I_MENU,0,FLAT),"More actions")&(W_DOWN|W_RIGHT))
-      u_custom(a[count-1],a+count-1,n-count+1),ui.pr=q;
+      u_custom(a[0],a,n),ui.pr=q;
   }
 }
 #define RB_ACT(r,list,...) do{const char *l_[]={__VA_ARGS__};rb_actions(r,list,LEN(list),l_,LEN(l_));}while(0)
-static void rb_type(R r) {
-  int live=F.live==T_TEXT,w=rb_room(r);
-  if(live) {
-    if(w<82)return;
-    if(u_tip(u_btn(rb_cut(&r,w<230?ui.big?43:27:72),I_CHECK,w<230?0:"Done",ON),"Finish text    Ctrl+Enter")&W_CLICK)f_finish();
+static int rb_back(R *r) {
+  const char *name=CS.name;
+  int w=rb_label(name),button=ui.big?42:27;
+  int show=w<MIN(160,rb_room(*r)-255);
+  R q=rb_cut(r,show?w:button);
+  if(ui.big)q=u_in(q,DP(3));
+  if(u_tip(u_btn(q,I_LIB,show?name:0,FLAT),u_f("Leave %s and return to %s",name,D.s->name))&(W_CLICK|W_RIGHT)) {
+    sym_edit(0);return 1;
   }
-  w=rb_room(r);
-  if(w>=65)u_fontbtn(rb_cut(&r,CL(w-100,65,ui.big?156:133)));
-  if(rb_room(r)>=64)u_typeline(rb_cut(&r,MIN(84,rb_room(r))));
-  if(rb_room(r)>=(ui.big?136:104))u_typestrip(rb_cut(&r,ui.big?136:104));
-  if(rb_room(r)>=(ui.big?114:79) && u_alignbtn(rb_cut(&r,ui.big?114:79)))F.co=0,u_restyle(FS_ALIGN);
-  if(live && rb_room(r)>=(ui.big?168:108)) {
-    static const int cmds[]={UC_ALL,UC_CUT,UC_COPY,UC_PASTE};
-    FR(i,4)rb_cmd(u_cut(&r,'l',ui.big?42:27),cmds[i],0);
-  } else if(rb_room(r)>=(ui.big?41:27)) {
-    R a=u_cut(&r,'l',ui.big?41:27);
-    if(ui.big) {
-      if(u_tip(u_btn(a,I_SLIDERS,0,FLAT),"Text settings")&W_CLICK)ui.sheet=SH_BRUSH,ui.o.tab[1]=0;
-    } else u_cbtn(a,UC_EFFECTS,FLAT);
+  return 0;
+}
+static void rb_settings(R q,int id,const char *tip) {
+  if(u_tip(u_btn(q,I_SLIDERS,0,FLAT),tip)&(W_CLICK|W_RIGHT)) {
+    u_sc[id==DK_OPTIONS?4:5].off=u_sc[33].off=0;
+    if(BASIC && id==DK_OPTIONS && dk_link(id))ui.o.basic|=4;
+    dk_focus(id);
   }
 }
+static void rb_multi(R r,int paths) {
+  static const int all[]={UC_GROUP,UC_ALEFT,UC_ACENT,UC_ARIGHT,UC_ATOP,UC_AMID,UC_ABOT,UC_DISTH,UC_DISTV,UC_FRONT,UC_BACK,UC_SYM,UC_COPY,UC_CUT,UC_PASTE,UC_DELETE,UC_NONE};
+  static const int shapes[]={UC_GROUP,UC_UNION,UC_PUNCH,UC_SECT,UC_PATHXOR,UC_ALEFT,UC_ACENT,UC_ARIGHT,UC_ATOP,UC_AMID,UC_ABOT,UC_DISTH,UC_DISTV,UC_PATHJOIN,UC_PATHCOMPOUND,UC_PMSET,UC_LINEDLG,UC_FRONT,UC_BACK,UC_COPY,UC_CUT,UC_PASTE,UC_DELETE,UC_NONE};
+  if(paths)RB_ACT(r,shapes,"Group","Union","Subtract","Intersect");
+  else RB_ACT(r,all,"Group","Left","Centre","Right","Top","Middle","Bottom");
+}
+static void rb_text(R r,Shape *s,int multi) {
+  int live=F.live==T_TEXT,button=ui.big?(rb_room(r)<350?38:42):27;
+  static const int edit[]={UC_COPY,UC_PASTE,UC_CUT,UC_ALL};
+  static const int text[]={UC_COPY,UC_CUT,UC_PASTE,UC_FRONT,UC_BACK,UC_SYM,UC_BREAK,UC_EFFECTS,UC_DELETE,UC_NONE};
+  if((live || (s&&!multi)) && rb_room(r)>=button*3) {
+    const char *label=live?"Done":"Edit";
+    R q=rb_cut(&r,rb_room(r)>=(ui.big?425:335)?rb_label(label):button);
+    int hit=u_tip(u_btn(q,live?I_CHECK:T_TEXT,rb_room(q)>=rb_label(label)?label:0,live?ON:FLAT),live?"Finish text    Ctrl+Enter":"Edit text on the canvas");
+    if(hit&W_CLICK) { if(live)f_finish();else u_textedit(s);return; }
+    if(hit&W_RIGHT) { if(live)u_custom(UC_ALL,edit,LEN(edit));else u_custom(UC_COPY,text,LEN(text));ui.pr=q; }
+  }
+  int reserve=button+((live || s)?button:0);
+  if(live && rb_room(r)>=button*4+42)reserve=button*4;
+  int room=rb_room(r)-reserve;
+  if(room>=42) {
+    int n=font_index(A.font);
+    const char *name=n||!A.font?font_names[n]:"Missing font";
+    int w=(int)ceilf(u_tw(name,ui.em)/ui.k)+(ui.big?40:31);
+    if(MAX(w,82)<=MIN(165,room-82))u_fontbtn(rb_cut(&r,MAX(w,82)));
+    else if(u_tip(u_btn(rb_cut(&r,37),-1,"Font",0),u_f("%s    Choose font",name))&(W_CLICK|W_RIGHT))u_dialog(DLG_FONTS,0);
+  }
+  if(rb_room(r)-reserve>=77)u_typeline(rb_cut(&r,MIN(84,rb_room(r)-reserve-5)));
+  if(rb_room(r)-reserve>=(ui.big?149:109))u_typestrip(rb_cut(&r,ui.big?144:104));
+  if(rb_room(r)-reserve>=(ui.big?119:84) && u_alignbtn(rb_cut(&r,ui.big?114:79)))F.co=0,u_restyle(FS_ALIGN);
+  if(rb_room(r)>=reserve)rb_settings(u_cut(&r,'l',button),DK_OPTIONS,"Text settings");
+  if(live)RB_ACT(r,edit,"Copy","Paste","Cut","Select all");
+  else if(multi)rb_multi(r,0);
+  else if(s)RB_ACT(r,text,"Copy","Cut","Paste");
+}
+static void rb_type(R r) { rb_text(r,0,0); }
 static void rb_selection(R r) {
   static const int a[]={UC_NONE,UC_REFINE,UC_CROP,UC_XFORM,UC_FILL,UC_INVERT,UC_GROW,UC_SHRINK,UC_COPY,UC_CUT,UC_MSET,UC_DELETE};
   RB_ACT(r,a,"Deselect","Refine","Crop","Transform","Fill","Invert");
@@ -63,9 +97,9 @@ static void rb_ink(R *r,int fill) {
   static const char *const kinds[]={"None","Solid","Linear gradient","Radial gradient"};
   Paint *p=fill?&A.fill:&A.line;
   const char *title=fill?"Fill":"Line";
-  R q=rb_cut(r,ui.big?64:73);
+  R q=rb_cut(r,ui.big?51:73);
   int f=u_tip(u_btn(q,-1,0,FLAT),u_f("%s    %s    Right-click for colours",title,kinds[CL(p->kind,0,3)])),id=ui.id;
-  if(f&W_DOWN) { u_popup(id,q,kinds,4,p->kind); PICS(I_CLOSE,I_LCOLOR,I_LGRAD,I_F_RADIAL); }
+  if(f&(ui.big?W_CLICK:W_DOWN)) { u_popup(id,q,kinds,4,p->kind); PICS(I_CLOSE,I_LCOLOR,I_LGRAD,I_F_RADIAL); }
   if(f&W_RIGHT)ui.sp=ui.tgt=fill,u_fly(LB_COLOR);
   int k=u_picked(id);
   if(k>=0 && k<4 && k!=p->kind) {
@@ -73,15 +107,19 @@ static void rb_ink(R *r,int fill) {
     u_restyle(fill?FS_FILL:FS_INK);
   }
   if(!ui.big)q.x0+=DP(4),u_text(u_cut(&q,'l',28),title,0,TXT);
-  u_iconx(u_cut(&q,'r',ui.big?22:16),I_DOWN,HX(DIM),0);
-  q=u_mid(q,ui.big?34:21,ui.big?22:15);
+  u_iconx(u_cut(&q,'r',ui.big?20:16),I_DOWN,HX(DIM),0);
+  q=u_mid(q,ui.big?28:21,ui.big?22:15);
   u_sunk(q,1),q=u_in(q,ui.lw);
-  if(p->kind)u_miniink(q,p);
+  if(p->kind) {
+    u_miniink(q,p);
+    if(ui.big && !fill)u_box(u_in(q,DP(5)),0,~0u,~0u,HX(0x799cbd));
+  }
   else u_line((V){q.x0,q.y1},(V){q.x1,q.y0},ui.lw*1.6f,HX(0xd02d22),0,0,0);
 }
 static void rb_pathmask(R r) {
-  if(rb_room(r)>=72)rb_cmd(rb_cut(&r,71),UC_PMEDIT,"Done");
-  FR(i,2)if(rb_room(r)>=122) {
+  int keep=ui.big?38:27,w=rb_label("Done");
+  if(rb_room(r)>=w+5+keep && (rb_cmd(rb_cut(&r,w),UC_PMEDIT,"Done")&W_RIGHT))u_actionmenu(UC_PMEDIT);
+  FR(i,2)if(rb_room(r)>=127+keep) {
     float v=i?LY.pfeather:LY.pdensity;
     R q=rb_cut(&r,122);int f=u_slide(q,0,&v,0,i?250:100,i?"Feather %.1f px":"Density %.0f%%",i?2:1);
     if(f && r_editable()) {
@@ -93,38 +131,57 @@ static void rb_pathmask(R r) {
   RB_ACT(r,a,"Invert","Disable");
 }
 static void rb_objects(R r,int tool,Shape *s) {
-  int n=0;Cel *c=VEC?f_cel():0;
-  if(c)FR(i,c->ns)if(c->s[i].sel && ++n==2)break;
-  if(n>1) {
-    static const int a[]={UC_GROUP,UC_UNION,UC_PUNCH,UC_SECT,UC_PATHXOR,UC_ALEFT,UC_ACENT,UC_ARIGHT,UC_ATOP,UC_AMID,UC_ABOT,UC_DISTH,UC_DISTV,UC_NONE};
-    RB_ACT(r,a,"Group","Union","Subtract","Intersect");
-    return;
+  int n=0,kind=s?s->kind:-1,button=ui.big?38:27;
+  Cel *c=s?f_cel():0;
+  if(c)FR(i,c->ns)if(c->s[i].sel) {
+    n++;
+    if(c->s[i].kind!=kind){kind=-1;break;}
   }
-  if(s && s->kind==S_SYM) {
-    static const int a[]={UC_BREAK,UC_FRONT,UC_FORW,UC_BACKW,UC_BACK,UC_COPY,UC_EFFECTS,UC_NONE};
+  if(ui.big && s && (tool==T_ARROW || tool==T_SUBSEL)) {
+    int sub=tool==T_SUBSEL;
+    if(u_tip(u_btn(u_cut(&r,'l',48),-1,"Multi",ui.vmod&MOD_SHIFT?ON:0),"Add objects to the selection")&W_CLICK)ui.vmod^=MOD_SHIFT;
+    if(rb_room(r)>=160 && u_tip(u_btn(u_cut(&r,'l',button),sub?I_BREAK:I_DUP,0,ui.vmod&MOD_ALT?ON:0),sub?"Split handles":"Drag a copy")&W_CLICK)ui.vmod^=MOD_ALT;
+    if(rb_room(r)>=160 && u_tip(u_btn(u_cut(&r,'l',button),sub?T_ARROW:T_SUBSEL,0,FLAT),sub?"Move objects":"Edit nodes")&W_CLICK)u_tool(sub?T_ARROW:T_SUBSEL);
+    u_cut(&r,'l',2);
+  }
+  if(kind==S_TEXT || (!s && tool==T_TEXT))return rb_text(r,s,n>1);
+  if(n>1)return rb_multi(r,kind==S_PATH);
+  if(kind==S_SYM) {
+    static const int a[]={UC_BREAK,UC_FRONT,UC_FORW,UC_BACKW,UC_BACK,UC_COPY,UC_CUT,UC_PASTE,UC_EFFECTS,UC_DELETE,UC_NONE};
+    if(rb_room(r)>=2*button+5) {
+      int label=rb_room(r)>=230;
+      R q=rb_cut(&r,label?rb_label("Edit"):button);
+      int f=u_tip(u_btn(q,I_LIB,label?"Edit":0,0),"Edit symbol contents");
+      if(f&W_CLICK)return sym_edit(s->sym);
+      if(f&W_RIGHT)u_custom(UC_BREAK,a,LEN(a)),ui.pr=q;
+    }
+    if(rb_room(r)>=2*button)rb_settings(u_cut(&r,'l',button),DK_PROPS,"Symbol properties");
     RB_ACT(r,a,"Break apart","To front","Forward","Back","To back");
     return;
   }
-  if(tool==T_WIDTH && rb_room(r)>=118) {
-    R q=r;R a=rb_cut(&q,MIN(242,rb_room(r)));
+  int keep=s?button:0,ink=ui.big?56:77,closed=s&&s->closed;
+  if(tool==T_WIDTH && rb_room(r)>=118+keep) {
+    R q=r;R a=rb_cut(&q,MIN(242,rb_room(r)-keep-5));
     if(u_pointwidth(a,F.i,F.node,1))r=q;
   }
-  if(rb_room(r)>=78 && !u_lineonly(tool))rb_ink(&r,1);
-  if(rb_room(r)>=78)rb_ink(&r,0);
-  if(rb_room(r)>=73) {
-    int f=u_slide(rb_cut(&r,MIN(rb_room(r),98)),0,&A.width,0,256,"%.1f px",2);
+  if(rb_room(r)>=2*ink+keep && !u_lineonly(tool))rb_ink(&r,1);
+  if(rb_room(r)>=ink+keep)rb_ink(&r,0);
+  if(rb_room(r)>=94+keep) {
+    int f=u_slide(rb_cut(&r,MIN(rb_room(r)-keep-5,98)),0,&A.width,0,256,"%.1f px",2);
     if(f&W_DOWN)F.co=0;
     if(f)u_restyle(FS_WIDTH);
     if(ui.hot==ui.id)u_tip(W_HOT,"Line width    Right-click to type");
   }
-  if(rb_room(r)>=71)u_linebutton(rb_cut(&r,MIN(rb_room(r),90)),tool);
+  int preview=rb_room(r)>=76+keep;
+  if(preview)u_linebutton(rb_cut(&r,MIN(rb_room(r)-keep-5,90)),tool);
   if(!s && rb_room(r)>=96) {
     if(tool==T_STAR)u_slidei(rb_cut(&r,95),0,&A.sides,3,24,"Sides %.0f");
     if(tool==T_RECT)u_slide(rb_cut(&r,95),0,&A.radius,0,200,"Corner %.0f",2);
   }
   if(s) {
-    static const int a[]={UC_ONCURVE,UC_SMOOTH,UC_STRAIGHT,UC_OUTLINE,UC_PMSET,UC_FRONT,UC_BACK,UC_EFFECTS,UC_NONE};
-    RB_ACT(r,a,"Type on curve","Smooth");
+    int a[]={UC_LINEDLG,UC_ONCURVE,UC_SMOOTH,UC_STRAIGHT,UC_OUTLINE,closed?UC_PATHOPEN:UC_PATHCLOSE,UC_PATHREVERSE,UC_PATHSEPARATE,UC_PMSET,UC_FRONT,UC_BACK,UC_SYM,UC_COPY,UC_CUT,UC_PASTE,UC_EFFECTS,UC_DELETE,UC_NONE};
+    const char *l[]={"Line","Type on curve","Smooth"};
+    rb_actions(r,a+preview,LEN(a)-preview,l+preview,LEN(l)-preview);
   } else if(!VEC && rb_room(r)>=28) {
     static const int a[]={UC_LVEC};
     RB_ACT(r,a,"New vector layer");
@@ -187,12 +244,11 @@ static void rb_tools(R r) {
   int t=u_choice(A.tool);
   Shape *s=u_selected();
   if(LY.pedit)return rb_pathmask(r);
-  if(u_istext(t))return rb_type(r);
-  if(s && t!=T_GRAD)return rb_objects(r,t,s);
+  if((s || t==T_TEXT) && t!=T_GRAD)return rb_objects(r,t,s);
   if(D.sel)return rb_selection(r);
   if(t==T_STAMP) {
     stamp_quick(u_cut(&r,'l',MIN(rb_room(r),293)));
-    if(rb_room(r)>=116)rb_cmd(u_cut(&r,'l',115),UC_LVEC,"Vector layer");
+    if(rb_room(r)>=116 && (rb_cmd(u_cut(&r,'l',115),UC_LVEC,"Vector layer")&W_RIGHT))u_actionmenu(UC_LVEC);
   } else if(t==T_GRAD)rb_gradient(r,s);
   else if(t==T_WAND || (t==T_BUCKET && !VEC)) {
     if(rb_room(r)>=89)u_slidei(rb_cut(&r,MIN(123,rb_room(r))),0,&A.tol,0,255,"Tolerance %.0f");
@@ -255,10 +311,6 @@ static void u_quick(R r) {
   rb_sep(&r);
   if(F.live==T_TEXT)return rb_type(r);
   if(u_live(r))return;
-  if(D.cur && rb_room(r)>88) {
-    int f=u_tip(u_btn(rb_cut(&r,MIN(140,rb_room(r))),I_LIB,CS.name,FLAT),u_f("Back to %s",D.s->name));
-    if(f&W_CLICK)sym_edit(0);
-    rb_sep(&r);
-  }
+  if(D.cur && rb_room(r)>88 && rb_back(&r))return;
   if(rb_room(r)>=27)rb_tools(r);
 }

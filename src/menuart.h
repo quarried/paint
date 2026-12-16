@@ -6,13 +6,14 @@ static int u_menuart(void) {
 }
 static int u_familyicon(int i) {
   if(ui.pop==2) {
+    if(ui.pl==u_fnames)return u_cmds[u_fcmd(i)].icon;
     if(ui.pl==u_blends) {
       static const u8 modes[B_N]={I_DOC,T_BURN,T_DODGE,I_F_BRIGHT,I_F_HUE,T_BURN,I_F_BRIGHT,T_BURN,T_DODGE,I_F_INVERT,I_F_BRIGHT,I_F_BRIGHT,I_F_HUE,I_F_HUE,I_F_HUE,T_DODGE,T_BURN,I_F_INVERT,I_F_INVERT,I_F_INVERT,T_DODGE,I_F_BRIGHT,I_F_BRIGHT,I_F_BRIGHT,T_BURN,T_DODGE,I_LAYERS};
       return modes[i];
     }
     return I_FOLDER;
   }
-  if(i>=UC_F_HUE&&i<=UC_F_VIGNETTE)return u_cmds[i].icon;
+  if(fg_kind(i)>=0)return u_cmds[i].icon;
   switch(i) {
     case UC_GROW:case UC_MARQUEE:return T_RECTSEL;
     case UC_DUPDOC:return I_DOCS;
@@ -46,7 +47,7 @@ static void u_itemart(R r,int i) {
   else if(ui.pl==u_directions)k=play[i];
   else if(ui.pl==u_marquees)k=shapes[i];
   else if(ui.pl==u_lassos)k=i?I_POLYGON:T_LASSO;
-  else if(ui.pl==u_fnames)k=u_cmds[UC_F_HUE+i].icon;
+  else if(ui.pl==u_fnames)k=u_cmds[u_fcmd(i)].icon;
   else if(ui.pl==u_blends) {
     int size=ui.big?21:16;R a=u_mid(r,size,size);
     u_sunk(a,1),a=u_in(a,ui.lw);

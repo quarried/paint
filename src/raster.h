@@ -6,7 +6,7 @@ enum { PEN_X, PEN_Y, PEN_P, PEN_DWELL, PEN_TILT, PEN_LEAN, PEN_TWIST };
 #define CANVAS ((R){0, 0, D.w, D.h})
 enum { O_NONE, O_STROKE, O_SEL, O_GRAD, O_PICK, O_XF, O_FILT, O_FILL };
 static struct {
-  int k, tool, mods, ctx[3], stale;
+  int k, tool, mods, ctx[3], stale, failed;
   Doc back;
   Cel *src, *c; M m, mi;
   V p0, p1, q[4], q0[4]; int h; R box, last, limit; u32 *img, *sim;
@@ -14,7 +14,7 @@ static struct {
   u8 *draft; int cap; u32 stamp;
   const u8 *under;
 } r_op;
-static void r_flush(void), r_insert(int at, Layer l); static Layer r_layer(int kind, int depth);
+static void r_flush(void); static int r_insert(int at, Layer l); static Layer r_layer(int kind, int depth);
 
 static inline F4 r_all(float a) { return (F4){a, a, a, a}; }
 static inline F4 r_in(u32 c) { B4 b; memcpy(&b, &c, 4); return __builtin_convertvector(b, F4); }
@@ -61,7 +61,7 @@ static int r_shapes(Cel *c,const Cel *o) {
   if(!c->s)c->ns=0;
   FR(i,c->ns){
     Shape *s=c->s+i;*s=f_dup(o->s+i);
-    if(s->nn!=o->s[i].nn||(*t_str(o->s+i)&&!s->text))return c->ns=i+1,0;
+    if(s->nn!=o->s[i].nn || (o->s[i].curve && !s->curve) || (*t_str(o->s+i)&&!s->text))return c->ns=i+1,0;
   }
   return c->ns==o->ns;
 }
@@ -132,6 +132,17 @@ static void r_record(Doc d) {
   r_h[r_pos++] = d, r_top = r_pos;
 }
 static void undo_push(void) { ras_commit(),r_record(r_snapshot()); }
+static int r_start(Doc *back) {
+  ras_commit();
+  if(io_begin(0) && (*back=r_snapshot()).s)return 1;
+  return io_end(),toast("Not enough memory to edit"),0;
+}
+static int r_finish(Doc back) {
+  int ok=io_end();
+  if(ok)r_record(back);
+  else doc_free(&D),D=back,f_gen++,toast("Not enough memory. Edit cancelled");
+  return dirty_all(),ok;
+}
 static void r_swap(int i) { f_finish(); Doc t = r_h[i]; memcpy(D.name, A.file, sizeof D.name), r_h[i] = D, D = t, memcpy(A.file, D.name, sizeof D.name), f_gen++, r_has = 0, A.play = 0, A.sym = MIN(A.sym, D.ns - 1), dirty_all(); }
 static void undo(void) { if (r_op.k) ras_cancel(); else if (r_pos) r_swap(--r_pos); }
 static void redo(void) { if (r_op.k) ras_commit(); if (r_pos < r_top) r_swap(r_pos++); }
@@ -491,13 +502,15 @@ static int r_begin(int kind, int vec) {
   u8 *copy=mask?r_mask(LY.mask):0;
   if(mask && !copy)return toast("Not enough memory to fill the mask"),0;
   r_op.back=r_snapshot();
+  if(!r_op.back.s)return r_unmask(copy),toast("Not enough memory to edit"),0;
   r_op.k = kind, r_op.tool = A.tool, r_op.mods = A.mods, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f;
   if(mask) {
     r_op.under=LY.mask,r_unmask(LY.mask),LY.mask=copy,LY.mhide=0,r_op.m=r_op.mi=ID;
     return dirty_all(),1;
   }
   Key *k = key_cur();
-  return r_matrix(), r_op.src = cel_ref(k->c), r_op.c = cel_own(k), 1;
+  if(!k || !(r_op.src=cel_ref(k->c)) || !(r_op.c=cel_own(k)))return ras_cancel(),toast("Not enough memory to edit"),0;
+  return r_matrix(),1;
 }
 static void r_restore(R b) {
   b = isect(b, CANVAS); if (empty(b)) return;
@@ -526,9 +539,16 @@ static int r_any(const void *p,int n) {
   return a;
 }
 static Cel *r_lift(Cel *src, Cel *cut) {
+  if(!D.sel && r_int(r_op.m) && !roundf(r_op.m.e) && !roundf(r_op.m.f) && !src->ns) {
+    Cel *c=cel_ref(src);
+    if(c && cut)FR(i,TW*TH)r_drop(cut->t[i]),cut->t[i]=0;
+    return c;
+  }
   Cel *c = cel_new(); u8 buf[TS];
+  if(!c)return 0;
   FR(i, TW * TH) if (src->t[i]) {
     u32 *d = tile_own(c, i % TW, i / TW), *e = cut ? tile_own(cut, i % TW, i / TW) : 0;
+    if(!d || (cut && !e))return cel_free(c),(Cel *)0;
     FR(y, TS) { const u8 *s = r_cov(D.sel, i % TW * TS, i / TW * TS + y, TS, buf); FR(x, TS) { int j = y * TS + x; d[j] = scale8(src->t[i]->px[j], s[x]); if (e) e[j] = scale8(e[j], 255 - s[x]); } }
   }
   return c;
@@ -1640,10 +1660,14 @@ static int r_float(void) {
   R *b = &r_op.box;
   if (LY.kind == L_VECTOR) *b = r_bounds(r_op.src);
   else {
-    Cel *f = r_lift(r_op.src, r_op.c); *b = r_bounds(f);
+    Cel *f=r_lift(r_op.src,r_op.c);
+    if(!f)return ras_cancel(),toast("Not enough memory to transform"),0;
+    *b=r_bounds(f);
+    if(empty(*b))return cel_free(f),ras_cancel(),toast("Nothing to transform here"),0;
     int w = b->x1 - b->x0 + 2, h = b->y1 - b->y0 + 2; Key *k = key_cur(); u8 t[TS];
     r_op.img = r_flat(f, RR(*b, 1)), cel_free(f), cel_free(r_op.src), r_op.src = cel_ref(k->c), r_op.c = cel_own(k);
-    if (D.sel) { r_op.sim = calloc((size_t)w * h, 4); FR(y, h - 2) for (int x = 0, n; x < w - 2; x += n) { n = MIN(TS, w - 2 - x); const u8 *s = r_cov(D.sel, b->x0 + x, b->y0 + y, n, t); FR(i, n) r_op.sim[(size_t)(y + 1) * w + x + 1 + i] = (u32)s[i] << 24; } }
+    if(!r_op.img || !r_op.src || !r_op.c || (D.sel && !(r_op.sim=calloc((size_t)w*h,4))))return ras_cancel(),toast("Not enough memory to transform"),0;
+    if (D.sel) { FR(y, h - 2) for (int x = 0, n; x < w - 2; x += n) { n = MIN(TS, w - 2 - x); const u8 *s = r_cov(D.sel, b->x0 + x, b->y0 + y, n, t); FR(i, n) r_op.sim[(size_t)(y + 1) * w + x + 1 + i] = (u32)s[i] << 24; } }
   }
   if (empty(*b)) return ras_cancel(), toast("Nothing to transform here"), 0;
   return r_corners(r_op.q, *b), r_op.stale = 1;
@@ -1687,6 +1711,7 @@ static void r_xfdrag(V p) {
   r_op.stale = 1;
 }
 
+static struct { Cel *c; M m; int nfx; Adjust fx[FX_LIMIT]; } r_cb;
 #include "effects.h"
 static void filter_preview(int kind, float a, float b, float c, int end) {
   if (end < 0) { ras_cancel(); return; }
@@ -1779,13 +1804,16 @@ static void ras_commit(void) {
   if(r_op.k==O_SEL)return r_seldone();
   if (r_op.k == O_STROKE) r_skdone(), r_end0 = sk.raw, r_has = 1;
   r_flush();
+  if(r_op.failed)return ras_cancel();
   if (sk.sel && !sk.mask) {
     if(!r_any(D.sel,D.w*D.h))r_unmask(D.sel),D.sel=0;
     else SELH(D.sel)[1]=++r_serial;
   }
   if (r_op.sim) {
     V q[4]; FR(i, 4) q[i] = app(r_op.m, r_op.q[i]);
-    Surf s = r_surf(D.w, D.h); u8 *m = r_mask(0); r_quad(r_op.sim, q, &s, (V){0}); FR(i, D.w * D.h) m[i] = s.p[i] >> 24;
+    Surf s=r_surf(D.w,D.h);u8 *m=r_mask(0);
+    if(!m || !s.p)return r_unmask(m),free(s.p),ras_cancel(),toast("Not enough memory to transform the selection");
+    r_quad(r_op.sim, q, &s, (V){0}); FR(i, D.w * D.h) m[i] = s.p[i] >> 24;
     free(s.p), r_seltake(m);
   }
   r_end();
@@ -1940,86 +1968,161 @@ static void ras_overlay(void) {
   FR(i, 8) ov_handle(app(r_op.m, r_handle(q, i)), 0);
 }
 
-static struct { Cel *c; M m; int nfx; Adjust fx[FX_LIMIT]; } r_cb;
 static void (*r_clipboard)(Cel *, M);
 static void (*r_request)(void);
-static void pix_merged(void) {
-  ras_commit(), f_finish();
-  Surf s = r_surf(D.w, D.h); u32 bg = premul(D.bg);
-  if (bg) FR(i, D.w * D.h) s.p[i] = bg;
-  render_sym(D.cur, D.f, ID, 1, &s);
-  if (D.sel) FR(i, D.w * D.h) s.p[i] = scale8(s.p[i], D.sel[i]);
-  cel_free(r_cb.c), r_cb.c = cel_new(), r_cb.nfx=0, r_cb.m = ID, r_stamp(r_cb.c, &s, 0, 0, 255, 0, 0), free(s.p);
-  if (r_clipboard) r_clipboard(r_cb.c, ID);
+static int r_insert(int at,Layer l) {
+  if((l.kind!=L_FOLDER && !l.nk) || !GROW(CS.l,CS.nl))return r_lfree(&l),0;
+  memmove(CS.l+at+1,CS.l+at,sizeof(Layer)*(CS.nl++-at)),CS.l[at]=l,D.lay=at;
+  return 1;
+}
+static int r_addcopy(int at,Layer l) {
+  Doc back=r_snapshot();
+  if(!back.s)r_lfree(&l);
+  else if(r_insert(at,l))return r_record(back),dirty_all(),1;
+  else D.rev=back.rev,doc_free(&back);
+  return toast("Not enough memory for a new layer"),0;
+}
+static void pix_visible(int copy) {
+  ras_commit(),f_finish();
+  io_begin(0);
+  Surf s=r_surf(D.w,D.h);
+  Cel *c=cel_new();
+  if(s.p && c) {
+    u32 bg=copy?premul(D.bg):0;
+    if(bg)FR(i,D.w*D.h)s.p[i]=bg;
+    render_sym(D.cur,D.f,ID,1,&s);
+    if(copy && D.sel)FR(i,D.w*D.h)s.p[i]=scale8(s.p[i],D.sel[i]);
+    if(io_ok())r_stamp(c,&s,0,0,255,0,0);
+  }
+  free(s.p);
+  if(!io_end() || !c)return cel_free(c),toast("Not enough memory to copy the visible layers");
+  if(copy) {
+    cel_free(r_cb.c),r_cb.c=c,r_cb.nfx=0,r_cb.m=ID;
+    if(r_clipboard)r_clipboard(c,ID);
+  } else {
+    Layer l=r_layer(L_RASTER,0);
+    if(!l.k)return cel_free(c),toast("Not enough memory for a new layer");
+    cel_free(l.k->c),l.k->c=c,l.k->f=D.f;
+    strcpy(l.name,"Visible layers"),r_addcopy(CS.nl,l);
+  }
 }
 static void pix_copy(int cut) {
-  if (cut ? !r_begin(O_FILT, 0) : (ras_commit(), D.lay >= CS.nl || LY.kind == L_FOLDER)) return;
-  if (!cut) r_matrix();
-  Key *k = key_at(&LY, D.f); if (!k || !k->c) return;
-  cel_free(r_cb.c), r_cb.c = r_lift(cut ? r_op.src : k->c, cut ? r_op.c : 0), r_cb.m = r_op.m;
+  if(cut?!r_begin(O_FILT,0):(ras_commit(),D.lay>=CS.nl || LY.kind==L_FOLDER))return;
+  if(!cut)r_matrix();
+  Key *k=key_at(&LY,D.f);
+  if(!k || !k->c) {if(cut)ras_cancel();return;}
+  Cel *c=r_lift(cut?r_op.src:k->c,cut?r_op.c:0);
+  if(!c) {
+    if(cut)ras_cancel();
+    return toast("Not enough memory to copy this selection");
+  }
+  cel_free(r_cb.c),r_cb.c=c,r_cb.m=r_op.m;
   if((r_cb.nfx=LY.nfx))memcpy(r_cb.fx,LY.fx,sizeof(Adjust)*LY.nfx);
-  if (cut) dirty_all(), r_end();
-  if (r_clipboard) r_clipboard(r_cb.c, r_cb.m);
+  if(cut)dirty_all(),r_end();
+  if(r_clipboard)r_clipboard(c,r_cb.m);
 }
-static void r_paste(void) { if (!r_cb.c) return toast("No picture to paste"); lay_add(L_RASTER); cel_free(LY.k->c), LY.k->c = cel_ref(r_cb.c), LY.k->m=r_cb.m,LY.fx=r_dup(r_cb.fx,r_cb.nfx*sizeof(Adjust)),LY.nfx=r_cb.nfx,dirty_all(); }
-
+static void r_paste(void) {
+  if(!r_cb.c)return toast("No picture to paste");
+  ras_commit();
+  Layer l=r_layer(L_RASTER,LY.depth);
+  if(l.k)cel_free(l.k->c),l.k->c=cel_ref(r_cb.c),l.k->m=r_cb.m;
+  if(r_cb.nfx)l.fx=r_dup(r_cb.fx,r_cb.nfx*sizeof(Adjust)),l.nfx=r_cb.nfx;
+  if(!l.k || !l.k->c || (l.nfx && !l.fx))return r_lfree(&l),toast("Not enough memory to paste");
+  r_addcopy(D.lay+1,l);
+}
 static void pix_paste(void) { if (r_request) r_request(); else r_paste(); }
 
-static void r_insert(int at, Layer l) { if(!GROW(CS.l,CS.nl))return r_lfree(&l);memmove(CS.l + at + 1, CS.l + at, sizeof(Layer) * (CS.nl++ - at)), CS.l[at] = l, D.lay = at; }
 static void r_remove(int s, int e) { for (int i = s; i < e; i++) r_lfree(CS.l + i); memmove(CS.l + s, CS.l + e, sizeof(Layer) * (CS.nl - e)), CS.nl -= e - s; }
 static Layer r_layer(int kind, int depth) {
   Layer l = {.kind = kind, .op = 255, .vis = 1, .depth = depth, .open = 1};
   for (int n = 1, used = 1; used; n++) { snprintf(l.name, sizeof l.name, "%s %d", ((const char *[]){"Layer", "Vector", "Folder"})[kind], n), used = 0; FR(i, CS.nl) used |= !strcmp(CS.l[i].name, l.name); }
-  if (kind != L_FOLDER) l.k = malloc(sizeof(Key)), l.nk = 1, l.k[0] = (Key){.c = cel_new(), .m = ID, .alpha = 1};
+  if(kind!=L_FOLDER && (l.k=malloc(sizeof(Key)))) {
+    *l.k=(Key){.c=cel_new(),.m=ID,.alpha=1};
+    if(l.k->c)l.nk=1;else free(l.k),l.k=0;
+  }
   return l;
 }
-static void lay_add(int kind) { undo_push(), r_insert(CS.nl ? D.lay + 1 : 0, r_layer(kind, CS.nl ? LY.depth : 0)), dirty_all(); }
+static void lay_add(int kind) { ras_commit(),r_addcopy(CS.nl?D.lay+1:0,r_layer(kind,CS.nl?LY.depth:0)); }
 static void lay_del(void) {
-  int s = r_block(D.lay), e = D.lay + 1; undo_push(); if (e - s == CS.nl) r_insert(CS.nl, r_layer(L_RASTER, 0));
-  r_remove(s, e), D.lay = MAX(0, s - 1), dirty_all();
+  Doc back;if(!r_start(&back))return;
+  int s=r_block(D.lay),e=D.lay+1;
+  if(e-s!=CS.nl || r_insert(CS.nl,r_layer(L_RASTER,0)))r_remove(s,e),D.lay=MAX(0,s-1);
+  r_finish(back);
 }
 static void lay_dup(void) {
-  int s = r_block(D.lay), n = D.lay + 1 - s; undo_push();
-  FR(i, n) { Layer l = r_lcopy(CS.l + s + i); if (i == n - 1) l.name[sizeof l.name - 6] = 0, strcat(l.name, " copy"); r_insert(s + n + i, l); }
-  dirty_all();
+  Doc back;if(!r_start(&back))return;
+  int s=r_block(D.lay),n=D.lay+1-s;
+  FR(i,n) {
+    Layer l=r_lcopy(CS.l+s+i);
+    if(i==n-1)l.name[sizeof l.name-6]=0,strcat(l.name," copy");
+    if(!r_insert(s+n+i,l) || !io_ok())break;
+  }
+  r_finish(back);
 }
 static void lay_move(int from, int to) {
   int s = r_block(from), n = from + 1 - s, g = to > from ? to + 1 - n : to, nl = CS.nl - n, d; if (to < 0 || to >= CS.nl || (to >= s && to <= from)) return;
-  undo_push(); Layer *L = CS.l, *t = r_dup(L + s, sizeof(Layer) * n); memmove(L + s, L + s + n, sizeof(Layer) * (nl - s));
+  Doc back;if(!r_start(&back))return;
+  Layer *L=CS.l,*t=r_dup(L+s,sizeof(Layer)*n);
+  if(!t){r_finish(back);return;}
+  memmove(L + s, L + s + n, sizeof(Layer) * (nl - s));
   d = g < nl ? L[g].depth + (L[g].kind == L_FOLDER) : 0;
   for (int j = g; j < nl; j++) if (L[j].kind == L_FOLDER && !L[j].open) { int b = j; while (b && L[b - 1].depth > L[j].depth) b--; if (b < g || b == j) { if (to > from && b < g) g = j + 1, d = g < nl ? L[g].depth + (L[g].kind == L_FOLDER) : 0; else if (b <= g) g = b, d = L[j].depth; } }
   memmove(L + g + n, L + g, sizeof(Layer) * (nl - g)); int dd = d - t[n - 1].depth; FR(i, n) t[i].depth += dd;
-  memcpy(L + g, t, sizeof(Layer) * n), free(t), D.lay = g + n - 1, dirty_all();
+  memcpy(L+g,t,sizeof(Layer)*n),free(t),D.lay=g+n-1,r_finish(back);
 }
-static void r_collapse(int lo, int hi, int base) {
-  Layer *b = base < 0 ? 0 : CS.l + base, p = b ? *b : r_layer(L_RASTER, 0), r = p; int one = r_next(CS.l, lo, hi, CS.l[hi - 1].depth) == hi - 1;
-  r.kind = L_RASTER, r.k = 0, r.nk = 0, r.vis = 1, r.mask = 0, r.path=(Key){0}, r.pedit=0, r.mhide = r.medit = 0, r.style=0, r.fx=0, r.nfx=0; if (!one) r.op = 255;
-  if (b) { b->blend = b->clip = 0, b->vis = 1; if (one) b->op = 255; } else r_lfree(&p);
-  FR(f, CS.nf) {
-    int cut = !f; for (int i = lo; i < hi; i++) { Key *k = key_at(CS.l + i, f); if (k) { cut |= k->f == f || k->tween; if (k->c) FR(j, k->c->ns) cut |= k->c->s[j].kind == S_SYM; } }
-    if (!cut) continue;
-    Surf s = r_surf(D.w, D.h); Cel *c = cel_new(); r_stack(CS.l, lo, hi, f, ID, &s), r_stamp(c, &s, 0, 0, 255, 0, 0), free(s.p);
-    if(!GROW(r.k,r.nk)){cel_free(c);break;}
-    r.k[r.nk++] = (Key){.f = f, .c = c, .m = ID, .alpha = 1};
+static void r_collapse(int lo,int hi,int base,int apply) {
+  Doc back;if(!r_start(&back))return;
+  Layer *b=base<0?0:CS.l+base,p=b?*b:r_layer(L_RASTER,0),r=p;
+  int one=r_next(CS.l,lo,hi,CS.l[hi-1].depth)==hi-1;
+  r.kind=L_RASTER,r.k=0,r.nk=0,r.vis=1,r.mask=0,r.path=(Key){0},r.phide=r.pinvert=r.pdensity=r.pedit=r.mhide=r.medit=0,r.pfeather=0,r.style=0,r.fx=0,r.nfx=0;
+  if(!one)r.op=255;
+  if(!b)r_lfree(&p);
+  else {
+    b->blend=b->clip=0,b->vis=1;
+    if(one)b->op=255;
+    if(apply)b->style=0;
+    if(apply==1)b->path.c=0,b->mhide=0;
+    if(apply==2)b->mask=0,b->phide=0;
   }
-  r_remove(lo, hi), r_insert(lo, r), dirty_all();
+  Surf s=r_surf(D.w,D.h);
+  for(int f=0;f<CS.nf && io_ok();f++) {
+    int cut=!f;
+    for(int i=lo;i<hi && !cut;i++) {
+      Key *k=key_at(CS.l+i,f);
+      if(!k)continue;
+      cut=k->f==f || k->tween;
+      if(k->c)FR(j,k->c->ns)cut|=k->c->s[j].kind==S_SYM;
+    }
+    if(!cut)continue;
+    if(f)memset(s.p,0,(size_t)D.w*D.h*4);
+    r_stack(CS.l,lo,hi,f,ID,&s);
+    if(!io_ok() || !GROW(r.k,r.nk))break;
+    Cel *c=cel_new();
+    if(!c)break;
+    r.k[r.nk++]=(Key){.f=f,.c=c,.m=ID,.alpha=1};
+    r_stamp(c,&s,0,0,255,0,0);
+  }
+  free(s.p);
+  if(b)*b=p;
+  if(!r.nk)io_limit();
+  if(!io_ok())r_lfree(&r);
+  else {
+    if(apply)r.style=b->style,b->style=0;
+    if(apply==2)r.mask=b->mask,b->mask=0,r.mhide=b->mhide,r.medit=b->medit;
+    if(apply==1)r.path=b->path,b->path.c=0,r.pedit=b->pedit,r.pinvert=b->pinvert,r.phide=b->phide,r.pdensity=b->pdensity,r.pfeather=b->pfeather;
+    r_lfree(CS.l+lo),r_remove(lo+1,hi),CS.l[lo]=r,D.lay=lo;
+  }
+  r_finish(back);
 }
 static void lay_merge(void) {
-  int s = r_block(D.lay), e = D.lay + 1; if (LY.kind != L_FOLDER && (!s || CS.l[s - 1].depth != LY.depth)) { toast("No layer below to merge with"); return; }
-  undo_push(); if (LY.kind == L_FOLDER) r_collapse(s, e, e - 1); else r_collapse(r_block(s - 1), e, s - 1);
+  int s=r_block(D.lay),e=D.lay+1;
+  if(LY.kind==L_FOLDER)return r_collapse(s,e,e-1,0);
+  if(!s || CS.l[s-1].depth!=LY.depth)return toast("No layer below to merge with");
+  r_collapse(r_block(s-1),e,s-1,0);
 }
-static void lay_flatten(void) { undo_push(), r_collapse(0, CS.nl, -1); }
-static void lay_rasterize(void) { if (LY.kind != L_RASTER) undo_push(), r_collapse(r_block(D.lay), D.lay + 1, D.lay); }
-static void r_applymask(int path) {
-  Layer old=LY;
-  LY.style=0;
-  if(path)LY.mask=0,LY.phide=0;
-  else LY.path.c=0,LY.mhide=0;
-  r_collapse(r_block(D.lay),D.lay+1,D.lay);
-  LY.style=old.style;
-  if(path)LY.mask=old.mask,LY.mhide=old.mhide,LY.medit=old.medit;
-  else LY.path=old.path,LY.pedit=old.pedit;
-}
+static void lay_flatten(void) { r_collapse(0,CS.nl,-1,0); }
+static void lay_rasterize(void) { if(LY.kind!=L_RASTER)r_collapse(r_block(D.lay),D.lay+1,D.lay,0); }
+static void r_applymask(int path) { r_collapse(r_block(D.lay),D.lay+1,D.lay,1+path); }
 static void lay_mask(int op) {
   ras_commit();
   if (op != MASK_SET && !LY.mask) return;
@@ -2029,47 +2132,89 @@ static void lay_mask(int op) {
     if (LY.medit && LY.mhide) undo_push(), LY.mhide = 0, dirty_all();
   } else {
     if (op != MASK_SELECT && LY.lock) return toast("Unlock this layer first");
-    undo_push();
+    if(op==MASK_APPLY)return r_applymask(0);
+    Doc back;if(!r_start(&back))return;
     if (op == MASK_SET) {
       r_unmask(LY.mask), LY.mask = r_mask(D.sel), LY.mhide = 0, LY.medit = 1;
+      if (!LY.mask) {r_finish(back);return;}
       if (!D.sel) memset(LY.mask, 255, D.w * D.h);
       else r_unmask(D.sel), D.sel = 0;
-    } else if (op == MASK_SELECT) r_seltake(r_mask(LY.mask));
-    else if (op == MASK_INVERT) { u8 *p = r_mask(0); FR(i, D.w * D.h) p[i] = 255 - LY.mask[i]; r_unmask(LY.mask), LY.mask = p; }
+    } else if(op==MASK_SELECT) {u8 *p=r_mask(LY.mask);if(p)r_seltake(p);}
+    else if(op==MASK_INVERT) {u8 *p=r_mask(0);if(!p){r_finish(back);return;} FR(i, D.w * D.h) p[i] = 255 - LY.mask[i]; r_unmask(LY.mask), LY.mask = p; }
     else if (op == MASK_TOGGLE) { LY.mhide ^= 1; if (LY.mhide) LY.medit = 0; }
     else if (op == MASK_DROP) r_unmask(LY.mask), LY.mask = 0, LY.medit = LY.mhide = 0;
-    else if (op == MASK_APPLY) r_applymask(0);
-    dirty_all();
+    if(!r_finish(back))return;
   }
   if (op == MASK_EDIT || op == MASK_SET) toast(LY.medit ? "Editing mask. Erase to hide, paint to reveal" : "Editing layer");
   ui_dirty();
 }
 static void lay_transfer(void) {
   int at = D.lay, lo = at - 1; if (lo < 0 || CS.l[lo].kind != L_RASTER || CS.l[lo].depth != LY.depth || !r_editable()) { toast("No raster layer below to transfer to"); return; }
-  undo_push(), D.lay = lo; Key *k = key_cur(); D.lay = at; if (!k) return;
-  Surf s = r_surf(D.w, D.h); r_item(CS.l, at, at, D.f, inv(k->m), 255, 0, 0, &s), r_stamp(cel_own(k), &s, 0, 0, LY.op, LY.blend, LY.clip || CS.l[lo].alock), free(s.p);
-  k = key_cur(), cel_free(k->c), k->c = cel_new(), dirty_all();
+  if(CS.l[lo].lock || !CS.l[lo].vis)return toast("Unlock and show the layer below first");
+  Doc back;if(!r_start(&back))return;
+  D.lay=lo;Key *k=key_cur();D.lay=at;
+  if(k) {
+    Surf s=r_surf(D.w,D.h);
+    if(s.p)r_item(CS.l,at,at,D.f,inv(k->m),255,0,0,&s),r_stamp(cel_own(k),&s,0,0,LY.op,LY.blend,LY.clip || CS.l[lo].alock);
+    free(s.p);
+    if(io_ok() && (k=key_cur()))cel_free(k->c),k->c=cel_new();
+  } else io_limit();
+  r_finish(back);
 }
 static void lay_clear(void) {
   if (!r_begin(O_FILT, 1)) return;
-  if (LY.kind == L_VECTOR) { Key *k = key_cur(); r_op.c = 0, cel_free(k->c), k->c = cel_new(); } else cel_free(r_lift(r_op.src, r_op.c));
+  if(LY.kind==L_VECTOR || !D.sel) {
+    Key *k=key_cur();Cel *c=cel_new();
+    if(!c || !k)return cel_free(c),ras_cancel(),toast("Not enough memory to clear this layer");
+    r_op.c=0,cel_free(k->c),k->c=c;
+  } else {
+    Cel *c=r_lift(r_op.src,r_op.c);
+    if(!c)return ras_cancel(),toast("Not enough memory to clear this selection");
+    cel_free(c);
+  }
   dirty_all(), r_end();
 }
 
-static void r_xfkey(Key *k, M f, int syms) {
-  Cel *o = k->c, *c; M fi = inv(f); k->m = mul(mul(f, k->m), fi); if (!o) return;
-  k->c = c = cel_new();
-  if (o->ns) {
-    r_shapes(c,o);
-    FR(i,c->ns){
+#include "resize.h"
+static void r_ortho(Cel *dst,const Cel *src,M f,int w,int h) {
+  int a=f.a,b=f.b,c=f.c,d=f.d,x0=f.e-(a+c<0),y0=f.f-(b+d<0),gw=GRID(src)&65535;
+  FR(i,gw*(int)(GRID(src)>>16))if(src->t[i]) {
+    int X=i%gw*TS,Y=i/gw*TS;
+    if(a==1 && d==1 && X+TS<=w && Y+TS<=h && !((X+x0)%TS || (Y+y0)%TS) && X+x0>=0 && Y+y0>=0 && X+x0+TS<=D.w && Y+y0+TS<=D.h) {
+      dst->t[(Y+y0)/TS*TW+(X+x0)/TS]=r_ref(src->t[i]);continue;
+    }
+    const u32 *px=src->t[i]->px;u32 *t=0;int prev=-1;
+    FR(j,MIN(TS,h-Y)) {
+      int x=a*X+c*(Y+j)+x0,y=b*X+d*(Y+j)+y0;
+      FR(k,MIN(TS,w-X)) {
+        u32 v=px[j*TS+k];
+        if(v && (u32)x<(u32)D.w && (u32)y<(u32)D.h) {
+          int p=y/TS*TW+x/TS;
+          if(p!=prev && !(t=tile_own(dst,x/TS,y/TS)))return;
+          t[y%TS*TS+x%TS]=v,prev=p;
+        }
+        x+=a,y+=b;
+      }
+    }
+  }
+}
+static void r_xfkey(Key *k,M f,int syms,int w,int h) {
+  if(!k || !io_ok())return;
+  Cel *o=k->c,*c;M fi=inv(f);
+  k->m=mul(mul(f,k->m),fi);
+  if(!o || !(c=cel_new()))return;
+  if(o->ns) {
+    if(!r_shapes(c,o))return cel_free(c),(void)io_limit();
+    FR(i,c->ns) {
       Shape *s=c->s+i;
       s->m=mul(f,s->m);
       if(syms && s->kind==S_SYM)s->m=mul(s->m,fi);
     }
     vec_cache(c);
-  }
-  else { Surf s = r_surf(D.w, D.h); cel_draw(o, f, 1, &s), r_stamp(c, &s, 0, 0, 255, 0, 0), free(s.p); }
-  cel_free(o);
+  } else if(!f.b && !f.c && f.a>0 && f.d>0 && (f.a!=1 || f.d!=1)) {
+    if(!image_rescale(c,o,w,h))io_limit();
+  } else r_ortho(c,o,f,w,h);
+  k->c=c,cel_free(o);
 }
 static void r_xfpath(Layer *l,M f) {
   if(!l->path.c)return;
@@ -2079,19 +2224,36 @@ static void r_xfpath(Layer *l,M f) {
 static void r_xfmask(u8 **a, int w, int h, M f) {
   if (!*a) return;
   M k = inv(f); u8 *m = r_mask(0);if(!m)return;
-  FR(y, D.h) FR(x, D.w) m[y * D.w + x] = r_maskval(*a, app(k, (V){x + .5f, y + .5f}), w, h);
+  if(!f.b && !f.c && !f.e && !f.f && (f.a!=1 || f.d!=1) && f.a==(float)D.w/w && f.d==(float)D.h/h) {
+    if(!image_rescale_mask(m,*a,w,h))return r_unmask(m),(void)io_limit();
+  } else FR(y, D.h) FR(x, D.w) m[y * D.w + x] = r_maskval(*a, app(k, (V){x + .5f, y + .5f}), w, h);
   r_unmask(*a), *a = m;
 }
 static void r_xfdoc(int w, int h, M f) {
   if (!z_dim(w, h)) return toast("Canvas too large");
-  int x = D.w, y = D.h; undo_push(), D.w = w, D.h = h, r_has = 0, r_xfmask(&D.sel, x, y, f), A.sym_c = app(f, A.sym_c);
-  FR(i, D.ns) FR(j, D.s[i].nl) { Layer *l = D.s[i].l + j; r_xfmask(&l->mask, x, y, f); r_xfpath(l,f); FR(k, l->nk) r_xfkey(l->k + k, f, 1); }
-  dirty_all();
+  int x=D.w,y=D.h;
+  if(x==w && y==h && r_int(f) && !f.e && !f.f)return;
+  Doc back;if(!r_start(&back))return;
+  D.w=w,D.h=h,r_xfmask(&D.sel,x,y,f);
+  for(int i=0;i<D.ns && io_ok();i++)for(int j=0;j<D.s[i].nl && io_ok();j++) {
+    Layer *l=D.s[i].l+j;
+    r_xfmask(&l->mask,x,y,f),r_xfpath(l,f);
+    for(int k=0;k<l->nk && io_ok();k++)r_xfkey(l->k+k,f,1,x,y);
+  }
+  if((uint64_t)w*h*4>io_left() && (r_cw!=w || r_ch!=h))io_limit();
+  if(r_finish(back))r_has=0,A.sym_c=app(f,A.sym_c);
 }
-static void doc_resize(int w, int h, int scale) { w = CL(w, 1, 16384), h = CL(h, 1, 16384); r_xfdoc(w, h, scale ? (M){(float)w / D.w, 0, 0, (float)h / D.h, 0, 0} : (M){1, 0, 0, 1, (float)r_div(w - D.w, 2), (float)r_div(h - D.h, 2)}); }
+static void doc_resize(int w,int h,int scale) {
+  w=CL(w,1,IMG_MAX),h=CL(h,1,IMG_MAX);
+  r_xfdoc(w,h,image_resize_matrix(w,h,scale));
+}
 static void doc_flip(int vert) { r_xfdoc(D.w, D.h, vert ? (M){1, 0, 0, -1, 0, D.h} : (M){-1, 0, 0, 1, D.w, 0}); }
 static void doc_rot90(int dir) { r_xfdoc(D.h, D.w, dir > 0 ? (M){0, 1, -1, 0, D.h, 0} : (M){0, -1, 1, 0, 0, D.w}); }
-static void lay_flip(int vert) { if (!r_editable()) return; M m = vert ? (M){1, 0, 0, -1, 0, D.h} : (M){-1, 0, 0, 1, D.w, 0}; undo_push(), r_xfkey(key_cur(), m, 0), r_xfmask(&LY.mask, D.w, D.h, m); r_xfpath(&LY,m),dirty_all(); }
+static void lay_flip(int vert) {
+  Doc back;if(!r_editable() || !r_start(&back))return;
+  M m=vert?(M){1,0,0,-1,0,D.h}:(M){-1,0,0,1,D.w,0};
+  r_xfkey(key_cur(),m,0,D.w,D.h),r_xfmask(&LY.mask,D.w,D.h,m),r_xfpath(&LY,m),r_finish(back);
+}
 static void doc_crop(void) {
   if (!D.sel) return;
   R b = {D.w, D.h, 0, 0};
@@ -2117,3 +2279,5 @@ static void ras_quantize(int mode) {
   }
   free(m.p),dirty(r_bbox(r_op.m,r)),r_end();
 }
+
+#include "seams.h"

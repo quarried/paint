@@ -1069,6 +1069,37 @@ static int vg_setup(VG *g,const char *s,VGState *initial,int *width,int *height)
   v.m=vg_fit(t,w,h,view);
   return *initial=v,*width=W,*height=H,g->budget=1<<18,1;
 }
+static int j_ksvg(const u8 *d,int n,const char *root,const char *file,int x,int y) {
+  char path[512]; snprintf(path,sizeof path,"%s/layers/%s.shapelayer/content.svg",root,file);
+  int size=0; char *s=(char *)zip_get(d,n,path,&size); if (!s) return 0;
+  if (!size || size>MEM_MAX/4) return free(s),!size;
+  int i=CS.nl-1,w,h; VG g={.floor=i}; VGState v;
+  int ok=vg_setup(&g,s,&v,&w,&h);
+  if (ok) {
+    float box[4]={0};
+    v.m=vg_viewbox(g.t->tag,box)>0 ? vg_fit(g.t->tag,D.w,D.h,box) : (M){(float)D.w/w,0,0,(float)D.h/h};
+    v.layer=i,v.d=CS.l[i].depth,v.m.e+=x,v.m.f+=y;
+    FR(j,g.n) if (j_tag(g.t[j].tag,"<g")) { v.part=2;break; }
+    ok=vg_valid(v.m) && vg_visit(&g,0,v,0) && CS.nl==i+1 && io_ok();
+    if (ok) vec_cache(CS.l[i].k->c);
+  }
+  return vg_free(&g),free(s),ok && io_ok();
+}
+static int j_kpath(Zip *z,const Layer *l,int num) {
+  if (l->nk!=1 || l->style || l->nfx || l->path.c || l->mask || l->k->f || l->k->alpha!=1) return 0;
+  Cel *c=l->k->c; if (!c || (!c->ns && c->t && !empty(r_bounds(c)))) return 0;
+  FR(i,c->ns) {
+    Shape *s=c->s+i;
+    if (s->kind==S_SYM || s->blur || s->glow || s->shadow || s->tint>>24) return 0;
+  }
+  char path[96]; snprintf(path,sizeof path,"Paint/layers/layer%d.shapelayer/content.svg",num);
+  Buf b={0}; int count=0;
+  putfmt(&b,"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%.9gpt\" height=\"%.9gpt\" viewBox=\"0 0 %d %d\">\n",D.w*.75,D.h*.75,D.w,D.h);
+  FR(i,c->ns) vg_path(&b,c->s+i,l->k->m,1,&count);
+  putfmt(&b,"</svg>\n");
+  if (b.cap<0) z->b.cap=-1; else zip_add(z,path,b.p,b.n,0);
+  return free(b.p),1;
+}
 static int vg_document(VG *g,const char *s) {
   VGState v; int W,H;
   if (!vg_setup(g,s,&v,&W,&H)) return 0;

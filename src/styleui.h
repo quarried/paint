@@ -1,6 +1,6 @@
 static LayerStyle su_clip;
 static int su_copied;
-static struct { int page,tab,colour,stop; } su;
+static struct { int page,tab,colour,stop,drag; } su;
 static const char *const su_names[]={"Drop shadow","Outer glow","Pattern overlay","Gradient overlay","Colour overlay","Satin","Inner glow","Inner shadow","Bevel and emboss","Stroke","Blending options"};
 static const char *const su_groups[]={"Shadows","Light","Overlays","Overlays","Overlays","Surface","Light","Shadows","Surface",0,0};
 static void su_copy(void) {
@@ -54,35 +54,7 @@ static void su_blend(R *r,const char *name,u8 *v) {
   int i=u_groupcombo(q,u_blends,u_mixgroups,B_PASS,*v);
   if(i>=0)*v=i;
 }
-static void su_colour(R *r,const char *name,u32 *c,int id) {
-  R q=u_row(r);
-  u_text(u_cut(&q,'l',ui.big?96:70),name,0,TXT);
-  FR(i,2) {
-    R b=u_in(u_cut(&q,'r',ui.big?33:24),DP(2));
-    if(u_tip(u_wid(b),i?"Use foreground colour":"Use fill colour")&W_CLICK)*c=A.col[!i]|0xff000000;
-    u_chip(b,A.col[!i],0);
-  }
-  R t=u_cut(&q,'r',ui.big?79:74);
-  if(u_tip(u_wid(t),"Type a hex colour")&W_DOWN && ui.edit!=ui.id)u_editstart(ui.id,u_hex(*c));
-  char b[12];int a=u_edit(t,ui.id,b,sizeof b);
-  if(!a)u_sunk(t,1),u_text(t,u_hex(*c),1,TXT);
-  if(a==2) {
-    char *s=b+(*b=='#');int n=strspn(s,"0123456789abcdefABCDEF");
-    u32 x=strtoul(s,0,16);
-    if(!s[n] && (n==3||n==6))*c=n==3?RGBA((x>>8)*17,(x>>4&15)*17,(x&15)*17,255):HX(x);
-    else toast("Use #RGB or #RRGGBB");
-  }
-  if(u_tip(u_wid(q),"Adjust red, green and blue")&W_CLICK)su.colour=su.colour==id?0:id;
-  u_chip(u_in(q,DP(1)),*c,su.colour==id);
-  if(su.colour==id) {
-    static const char *const rgb[]={"Red","Green","Blue"};
-    FR(i,3) {
-      u8 v=CH(*c,i);
-      su_byte(r,rgb[i],&v,0,255,"%.0f");
-      *c=(*c&~(255u<<(8*i)))|((u32)v<<(8*i));
-    }
-  }
-}
+static void su_colour(R *r,const char *name,u32 *c,int id) { u_inkfield(r,name,c,id,&su.colour); }
 static void su_gradient(R *r,LayerEffect *e) {
   Paint p=e->ink;
   p.kind=P_LINEAR,p.c[0]=e->color,p.c[1]=e->color2;
@@ -97,25 +69,33 @@ static void su_gradient(R *r,LayerEffect *e) {
   q.x0+=d,q.x1-=d+DP(4);
   R bar=q;bar.y1-=d*2;
   int w=MAX(1,q.x1-q.x0),at=CL((int)((ui.x-q.x0)*255/w),1,254);
-  int f=u_tip(u_wid((R){q.x0-d,q.y0,q.x1+d,q.y1}),"Click to add a stop, drag to move it, drag away to remove");
-  if(f&W_DOWN) {
-    int best=d*2;
+  int f=u_tip(u_wid((R){q.x0-d,q.y0,q.x1+d,q.y1}),"Click to add a stop. Drag to move or right-click for options");
+  static const char *const actions[]={"Use foreground","Use fill colour","Restore opacity","Remove stop"};
+  if((f&(W_DOWN|W_RIGHT)) || (ui.big && (f&W_CLICK) && !ui.own)) {
+    int best=w+1,hit=0;
     FR(i,p.n+2) {
       int x=i==0?0:i>p.n?255:p.at[i-1],dist=abs(at-x)*w/255;
-      if(dist<best)best=dist,su.stop=i;
+      if(dist<best)best=dist,hit=i;
     }
-    if(best==d*2 && p.n<PX) {
+    if(best<d*2 || (f&W_RIGHT))su.stop=hit;
+    if(f&W_DOWN)su.drag=best<d*2 || !ui.big,ui.own=!ui.big;
+    if(f&W_RIGHT)u_popup(ui.id,q,actions,su.stop && su.stop<=p.n?4:3,-1);
+    else if(best>=d*2 && p.n<PX && (!ui.big || (f&W_CLICK))) {
       p.g=ID;
       u32 c=paint_at(&p,ID,at/255.f,0);
       int i=p.n++;
       while(i && p.at[i-1]>at)p.at[i]=p.at[i-1],p.cx[i]=p.cx[i-1],i--;
       p.at[i]=at,p.cx[i]=c,su.stop=i+1;
     }
-    ui.own=1;
   }
+  PICKS(actions,I_FILLFG,I_FILLBG,I_RESET,I_TRASH);
+  int action=u_picked(ui.id);
+  if(action>=0 && action<2)*u_stop(&p,su.stop)=A.col[action];
+  if(action==2)*u_stop(&p,su.stop)|=0xff000000;
   int j=su.stop-1;
-  if((f&W_DRAG) && j>=0 && j<p.n) {
-    if(ui.y<q.y0-DP(20)||ui.y>q.y1+DP(20)) {
+  if((f&W_DRAG) && su.drag && fabsf(ui.x-ui.px)>DP(3))ui.own=1;
+  if((((f&W_DRAG) && ui.own)||action==3) && j>=0 && j<p.n) {
+    if(action==3 || ui.y<q.y0-DP(20)||ui.y>q.y1+DP(20)) {
       for(int i=j;i<p.n-1;i++)p.at[i]=p.at[i+1],p.cx[i]=p.cx[i+1];
       p.n--,su.stop=0;
     } else p.at[j]=CL(at,j?p.at[j-1]:1,j+1<p.n?p.at[j+1]:254);
@@ -271,8 +251,8 @@ static void su_overview(R *r,LayerStyle *s) {
     }
     u_icon(u_cut(&q,'l',ui.big?40:26),su_icons[k],0);
     u_iconx(u_cut(&q,'r',21),I_RIGHT,HX(DIM),0);
+    if(e->on)u_text(u_cut(&q,'r',ui.big?47:44),u_f("%.0f%%  ",e->op/2.55f),2,DIM);
     u_text(q,su_names[k],0,TXT);
-    if(e->on)u_text(q,u_f("%.0f%%  ",e->op/2.55f),2,DIM);
     if((f&W_CLICK)||pick==0)su_page(k),e->on=1,s->mute=0;
   }
 }
@@ -342,6 +322,7 @@ static void su_panel(R c) {
     if(k==LS_N)s->mute^=1;
     else s->e[k].on^=1,s->mute=0;
   }
+  if(ui.hot==ui.id)u_tip(W_HOT,k==LS_N?"Toggle all layer effects":u_f("Toggle %s",su_names[k]));
   n=u_groupcombo(q,su_names,su_groups,LEN(su_names),k);
   if(ui.pop==2 && ui.pl==su_names) {
     u_pic.n=LEN(su_names);
@@ -364,8 +345,8 @@ static void su_panel(R c) {
       "Angle sets the light direction. Distance offsets the shadow.",
       "Spread creates a solid edge before the glow fades.",
       "Use Custom to sample a tile from your artwork.",
-      "Click the gradient to add stops. Drag away to remove.",
-      "Click the swatch to mix a colour or type a hex value.",
+      "Add stops on the gradient. Drag away to remove.",
+      "Mix a colour or type a hex code.",
       "Adjust the angle and distance to shape the highlights.",
       "Choose Centre to move the glow away from the edges.",
       "Choke hardens the edge of the shadow.",
@@ -380,7 +361,7 @@ static void su_panel(R c) {
     int count=0;
     FR(i,LS_N)count+=!!s->e[i].on;
     u_text(u_cut(&h,'t',ui.big?24:18),u_f("%s    %d effect%s%s",LY.name,count,count==1?"":"s",s->mute?" off":""),0,0x225481);
-    const char *hint=k==LS_N&&su.tab?"Set the brightness range that remains visible.":hints[k];
+    const char *hint=k==LS_N&&su.tab?"Set the visible brightness range.":k==LS_GRADIENT&&ui.big?"Tap to add a stop. Hold it for options.":hints[k];
     u_textx(h,hint,0,HX(DIM),MIN(ui.em*.93f,ui.em*(h.x1-h.x0)/u_tw(hint,ui.em)));
   }
   u_scrolled(8,c,r,old);

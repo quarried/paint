@@ -71,7 +71,7 @@ static const struct { int size; const void *def; const JF *f; } j_tab[J_N] = {
   {sizeof(JRef), &(const JRef){0}, (const JF[]){JF(JRef, 1, cel, 0), JF(JRef, 2, at, 0), JF(JRef, 3, tile, 0), {0}}},
   {sizeof(App), &(const App){0}, (const JF[]){JF(App, 1, file, 0), {0}}},
   {sizeof(Adjust), &(const Adjust){.mix=1}, (const JF[]){JF(Adjust,1,kind,F_N-1),JF(Adjust,2,mute,1),JF(Adjust,3,v,1),JF(Adjust,4,mix,1),
-    JF(Adjust,5,ink.c,0),JF(Adjust,6,ink.n,PX),JF(Adjust,7,ink.at,0),JF(Adjust,8,ink.cx,0),{0}}},
+    JF(Adjust,5,ink.c,0),JF(Adjust,6,ink.n,PX),JF(Adjust,7,ink.at,0),JF(Adjust,8,ink.cx,0),JF(Adjust,9,data,0),{0}}},
   {sizeof(JStyle), &(const JStyle){0}, (const JF[]){JF(JStyle,1,layer,65535),JF(JStyle,2,s.mute,1),JF(JStyle,3,s.fill,0),
     JF(JStyle,4,s.channel,3),JF(JStyle,5,s.lo,0),JF(JStyle,6,s.hi,0),JF(JStyle,7,s.under_lo,0),JF(JStyle,8,s.under_hi,0),
     JF(JStyle,9,s.feather,0),{10,offsetof(JStyle,s.tile),128},{11,offsetof(JStyle,s.tile)+128,128},{0}}},
@@ -373,7 +373,7 @@ static int j_take(const u8 *d, int n, int restore) {
     if(n!=t[J_FX].n)ok=0;
     FR(i,t[J_FX].n) {
       Adjust *q=fx+i;
-      if(!fx_live(q->kind) || q->mix<0) { ok=0;break; }
+      if(!fx_live(q->kind) || !fx_datavalid(q) || q->mix<0) { ok=0;break; }
       if(q->kind==F_GRADMAP)q->ink.kind=P_LINEAR,q->ink.g=ID;
     }
   }
@@ -782,6 +782,23 @@ static int j_reduce(void) {
   }
   return free(map),free(b.p),ok;
 }
+static int j_ksvg(const u8 *,int,const char *,const char *,int,int);
+static int j_kpath(Zip *,const Layer *,int);
+static int j_clones(const char **tags) {
+  FR(i,CS.nl) if (j_eq(tags[i],"nodetype","clonelayer")) {
+    char id[128]; int uuid=xml_attr(tags[i],"clonefromuuid",id,sizeof id);
+    if (!uuid && !xml_attr(tags[i],"clonefrom",id,sizeof id)) return 0;
+    int at=0; while (at<CS.nl && !j_eq(tags[at],uuid?"uuid":"name",id)) at++;
+    if (at==CS.nl || j_eq(tags[at],"nodetype","clonelayer") || CS.l[at].kind==L_FOLDER) return 0;
+    Layer *l=CS.l+i,*source=CS.l+at; l->kind=source->kind;
+    int x=j_num(tags[i],"x",0),y=j_num(tags[i],"y",0);
+    FR(j,source->nk) {
+      Key *s=source->k+j,*q=j_key(l,s->f); if (!q) return 0;
+      cel_free(q->c),*q=*s,q->c=cel_ref(s->c),q->m.e+=x,q->m.f+=y;
+    }
+  }
+  return 1;
+}
 typedef struct { int layer,next; char id[36]; } JLook;
 static int j_styles(const u8 *,int,const char *,Buf);
 static int j_archive(const char *name, const u8 *d, int n) {
@@ -794,7 +811,7 @@ static int j_archive(const char *name, const u8 *d, int n) {
   if (as_image() && j_getpng(d, n, "mergedimage.png", &m)) return free(xml), img_place(name, &m);
   if (!z_dim(w, h)) goto flat;
   doc_begin(w,h);if(!D.s){doc_end(0);goto flat;}
-  Buf styles={0}; ok=1;
+  Buf styles={0},tags={0}; int clones=kr && strstr(p,"clonelayer"); ok=1;
   if (kr) {
     xml_attr(p, "name", root, sizeof root);
     char *a = strstr(p, "<animation>"), *pr = strstr(p, "<ProjectionBackgroundColor"); u8 raw[16]; char s[48];
@@ -830,13 +847,15 @@ static int j_archive(const char *name, const u8 *d, int n) {
     }
     if (!group && !j_tag(p, "<layer")) continue;
     if (depth < 0 || depth > 32 || j_full() || (u64)(CS.nl + 1) * TW * TH * sizeof(Tile *) > MEM_MAX / 4) { ok = 0; break; }
+    int shape=kr && j_eq(p,"nodetype","shapelayer"),clone=clones && j_eq(p,"nodetype","clonelayer");
     if (kr) {
+      if (clones) put(&tags,&p,sizeof p);
       group = j_eq(p, "nodetype", "grouplayer");
-      if (!group && !j_eq(p, "nodetype", "paintlayer") && !j_eq(p, "layertype", "paintlayer")) { ok = 0; break; }
+      if (!group && !shape && !clone && !j_eq(p, "nodetype", "paintlayer") && !j_eq(p, "layertype", "paintlayer")) { ok = 0; break; }
     }
     char text[128] = "Layer", mode[64] = {0}, file[256]; xml_attr(p, "name", text, sizeof text), xml_attr(p, kr ? "compositeop" : "composite-op", mode, sizeof mode);
     int md = j_num(p, "pt:blend", j_mode(mode, kr)), op = kr ? j_num(p, "opacity", 255) : CL(j_num(p, "opacity", 1), 0, 1) * 255 + .5;
-    Layer *l = j_lay(group ? L_FOLDER : L_RASTER, text, depth, CL(md, 0, B_N - 1), op, kr ? j_num(p, "visible", 1) : !j_eq(p, "visibility", "hidden"));
+    Layer *l = j_lay(group ? L_FOLDER : shape ? L_VECTOR : L_RASTER, text, depth, CL(md, 0, B_N - 1), op, kr ? j_num(p, "visible", 1) : !j_eq(p, "visibility", "hidden"));
     if(!l){ok=0;break;}
     if (group && (j_eq(p, "passthrough", "1") || j_eq(p, "isolation", "auto"))) l->blend = B_PASS;
     l->lock = j_eq(p, "edit-locked", "true") || j_eq(p, "locked", "1"), l->clip = j_eq(p, "pt:clip", "1") || j_eq(p, "channelflags", "1110");
@@ -850,11 +869,15 @@ static int j_archive(const char *name, const u8 *d, int n) {
     }
     owner[depth] = CS.nl; if (j_eq(p, "selected", "true")) chosen = CS.nl;
     if (group) { char *e = strchr(p, '>'); if (!kr && e && e[-1] != '/') depth++; continue; }
+    if (clone) continue;
     int x = j_num(p, "x", 0), y = j_num(p, "y", 0);
     ok = xml_attr(p, kr ? "filename" : "src", file, sizeof file);
-    if (ok && kr) ok = j_klayer(d, n, root, p, l, file, x, y);
+    if (ok && shape) ok=j_ksvg(d,n,root,file,x,y);
+    else if (ok && kr) ok = j_klayer(d, n, root, p, l, file, x, y);
     else if (ok && (ok = j_getpng(d, n, file, &m))) cel_blit(l->k->c, &m, x, y), free(m.p), m.p = 0;
   }
+  if (ok && clones) ok=tags.cap>=0 && tags.n==CS.nl*(int)sizeof(char *) && j_clones((const char **)tags.p);
+  free(tags.p);
   if (ok && styles.n) ok=j_styles(d,n,root,styles);
   free(styles.p);
   j_reverse(), D.f = CL(D.f, 0, CS.nf - 1), ok = j_finish(ok && j_reduce(),bg,chosen>0?CS.nl+1-chosen:0);
@@ -912,21 +935,26 @@ static int j_clock(int **at) {
   return hz;
 }
 static int j_kra_save(Buf *b) {
-  int *at=0,hz=j_clock(&at),anchor=D.lay;
+  int *at=0,hz=j_clock(&at),anchor=-1;
   if (!hz) return 0;
-  if (CS.nf>1 && ((unsigned)anchor>=(u32)CS.nl || CS.l[anchor].kind==L_FOLDER)) FR(i,CS.nl) if (CS.l[i].kind!=L_FOLDER) { anchor=i; break; }
+  if (CS.nf>1) FR(i,CS.nl) if (CS.l[i].kind!=L_FOLDER) {
+    if (v_next(CS.l+i,0)<CS.nf) { anchor=-1;break; }
+    if (anchor<0 || (CS.l[i].kind==L_RASTER && (CS.l[anchor].kind==L_VECTOR || i==D.lay))) anchor=i;
+  }
   Zip z = {0}; Buf a = {0}; int depth = 0, ok = 1;
   zip_add(&z, "mimetype", "application/x-krita", 19, 1);
   putfmt(&a, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE DOC PUBLIC '-//KDE//DTD krita 2.0//EN' 'http://www.calligra.org/DTD/krita-2.0.dtd'>\n<DOC xmlns=\"http://www.calligra.org/DTD/krita\" syntaxVersion=\"2.0\" editor=\"Krita\"><IMAGE name=\"Paint\" mime=\"application/x-kra\" width=\"%d\" height=\"%d\" colorspacename=\"RGBA\" x-res=\"96\" y-res=\"96\"><layers>\n", D.w, D.h);
   if (D.sel) ok = j_kmask(&z, &a, -1, D.sel, 0);
   for (int i = CS.nl - 1; ok && i >= J_LO; i--) {
     const Layer *l = J_LAY(i); int dir = l->kind == L_FOLDER, num = i + 2;
+    int shape=i!=anchor && l->kind==L_VECTOR && j_kpath(&z,l,num);
+    if (z.b.cap<0 || !io_ok()) { ok=0; break; }
     while (depth > l->depth) putfmt(&a, "</layers></layer>\n"), depth--;
     putfmt(&a, "<layer name=\""), j_escape(&a, l->name);
-    putfmt(&a, "\" filename=\"layer%d\" nodetype=\"%slayer\" opacity=\"%d\" visible=\"%d\" locked=\"%d\" compositeop=\"%s\" colorspacename=\"RGBA\" channellockflags=\"111%d\" channelflags=\"%s\" x=\"0\" y=\"0\" collapsed=\"%d\"", num, dir ? "group" : "paint",l->op,l->vis,l->lock,j_kra[l->blend == B_PASS ? 0 : l->blend], !l->alock, l->clip ? "1110" : "", !l->open);
+    putfmt(&a, "\" filename=\"layer%d\" nodetype=\"%slayer\" opacity=\"%d\" visible=\"%d\" locked=\"%d\" compositeop=\"%s\" colorspacename=\"RGBA\" channellockflags=\"111%d\" channelflags=\"%s\" x=\"0\" y=\"0\" collapsed=\"%d\"", num, dir ? "group" : shape ? "shape" : "paint",l->op,l->vis,l->lock,j_kra[l->blend == B_PASS ? 0 : l->blend], !l->alock, l->clip ? "1110" : "", !l->open);
     if (l->blend == B_PASS) putfmt(&a, " passthrough=\"1\"");
     if (i == D.lay) putfmt(&a, " selected=\"true\"");
-    if (!dir) {
+    if (!dir && !shape) {
       Buf seq = {0}; char name[96]; int count = 0;
       for (int f=0; ok && f<CS.nf; f=v_next(l,f)) {
         snprintf(name, sizeof name, count ? "layer%d.f%d" : "layer%d", num, count + 1), count++;

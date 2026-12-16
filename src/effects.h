@@ -1,3 +1,5 @@
+static struct { int on; u32 c[2]; } fx_brush;
+#define FX_COL (fx_brush.on?fx_brush.c:A.col)
 typedef struct { int w,h; u32 *p; } Fx;
 static inline float fx_sat(float a) { return CL(a,0.f,1.f); }
 static inline float fx_smooth(float a) { a=fx_sat(a);return a*a*(3-2*a); }
@@ -185,13 +187,15 @@ static const u8 fx_rank[64]={
    8,56, 4,52,11,59, 7,55,40,24,36,20,43,27,39,23,
    2,50,14,62, 1,49,13,61,34,18,46,30,33,17,45,29,
   10,58, 6,54, 9,57, 5,53,42,26,38,22,41,25,37,21};
+#include "tone.h"
 static int fx_live(int k) {
-  return k==F_HUE || k==F_BRIGHT || k==F_CURVE || (k>=F_INVERT && k<=F_GRAIN && k!=F_AUTO) || k==F_HALFTONE || k==F_DITHER || k==F_VIGNETTE;
+  return (k>=F_CURVES && k<=F_MIXER) || k==F_HUE || k==F_BRIGHT || k==F_CURVE || (k>=F_INVERT && k<=F_GRAIN && k!=F_AUTO) || k==F_HALFTONE || k==F_DITHER || k==F_VIGNETTE;
 }
 static Adjust fx_adjust(int kind,float a,float b,float c) {
   Adjust q={.kind=kind,.mix=1,.v={a,b,c}};
+  if(kind>=F_CURVES && kind<=F_MIXER)q.data=fx_data;
   if(kind==F_GRADMAP) {
-    q.ink=A.fill.kind<P_LINEAR?(Paint){.c={A.col[0],A.col[1]}}:A.fill;
+    q.ink=A.fill.kind<P_LINEAR?(Paint){.c={FX_COL[0],FX_COL[1]}}:A.fill;
     q.ink.kind=P_LINEAR,q.ink.g=ID;
   }
   return q;
@@ -229,6 +233,7 @@ static void fx_prepare(FxPlan *p,const Adjust *q) {
   p->q=*q,p->hue=r_hue(a*.5f),p->tint=r_hsl((F4){255,0,0,0},p->hue,0,0)/255;
   p->co=cosf(b*3.14159265f),p->si=sinf(b*3.14159265f),p->levels=MAX(2.f,roundf(a*16))-1;
   p->simple=fx_map(p->lut,q->kind,a,b,c,q->ink) && q->kind!=F_GRADMAP;
+  if(q->kind==F_CURVES)fx_curvelut(p->lut,&q->data);
   if(p->simple)FR(i,256)p->map[i]=CL((int)(i+(p->lut[i][0]-i)*q->mix+.5f),0,255);
 }
 static const FxPlan *fx_plan(const Adjust *q) {
@@ -248,6 +253,8 @@ static F4 fx_point(const FxPlan *p,F4 u,int x,int y) {
   float l=r_lum(t);
   int lum=CL((int)(l+.5f),0,255);
   switch(kind){
+    case F_MIXER:v=fx_mix(t,&p->q.data,a>.5f,b>.5f);break;
+    case F_SELCOLOR:v=fx_selective(t,&p->q.data,a>.5f);break;
     case F_HUE:v=r_hsl(t,hue,b,c);break;
     case F_GRAY:v=r_all(l);break;
     case F_LINEART:al*=fx_sat((1-l/255+a*.5f)*(1+4*b)),v=r_all(0);break;
@@ -323,18 +330,56 @@ static F4 fx_sobel(Fx s,int x,int y,int kind,float a,float b,float c,float dx,fl
   }
   return fx_color(z,m[3]);
 }
+static int fx_sampling;
 static void fx_dirty(R b) {
-  if(!empty(b))dirty(r_int(r_op.m)?r_bbox(r_op.m,b):CANVAS);
+  if(!fx_sampling && !empty(b))dirty(r_int(r_op.m)?r_bbox(r_op.m,b):CANVAS);
 }
 static void fx_restore(void) {
   r_restore(r_op.last),fx_dirty(r_op.last),r_op.last=(R){0};
+}
+#include "objectfx.h"
+#include "warpfx.h"
+#include "texturefx.h"
+#include "artfx.h"
+#include "photofx.h"
+#include "blurfx.h"
+#include "renderfx.h"
+#include "edgefx.h"
+#include "detailfx.h"
+#include "samplefx.h"
+#include "materialfx.h"
+#include "printfx.h"
+#include "mapfx.h"
+
+static int fx_ink(int k) {
+  if(k<=F_VIGNETTE)return k==F_STROKE || k==F_SHADOW;
+#define X(name,end) if(k<=end)return name##_ink(k);
+  FX_FAMILIES(X)
+#undef X
+  return 0;
+}
+static int fx_pad(int k,float a,float b,float c) {
+#define X(name,end) if(k<=end)return name##_pad(k,a,b,c);
+  FX_FAMILIES(X)
+#undef X
+  return k==F_CUSTOM?(c?2:-1):0;
+}
+static int fx_process(int k,Fx s,int x,int y,float a,float b,float c) {
+#define X(name,end) if(k<=end)return name##_filter(k,s,x,y,a,b,c);
+  FX_FAMILIES(X)
+#undef X
+  return k==F_CUSTOM && fx_kernel(s,a,b,c);
+}
+static int fx_generate(int k) {
+  return (k>=F_CLOUDS && k<=F_WEAVE) || k==F_JULIA || k==F_TURBULENCE || k==F_ALPHAGRAY;
 }
 static void r_filt(void) {
   int kind=r_op.kind;
   float a=r_op.a,b=r_op.b,c=r_op.c3;
   R r=r_op.box;
-  fx_restore();
-  if (empty(r)) return;
+  r_op.failed=0,fx_restore();
+  if(fx_generate(kind))r=CANVAS;
+  if(empty(r))return;
   int stroke=kind==F_STROKE,shadow=kind==F_SHADOW,bloom=kind==F_BLOOM,blur=kind==F_BLUR;
   int sharp=kind==F_SHARP||kind==F_UNSHARP,motion=kind==F_MOTION||kind==F_RADIAL;
   int mosaic=kind==F_MOSAIC,median=kind==F_MEDIAN;
@@ -349,12 +394,15 @@ static void r_filt(void) {
   if(mosaic)pad=MAX(dx,dy);
   if(median)pad=MAX(1,(int)roundf(a*6));
   if(kind==F_MOTION||kind==F_CA||kind==F_RIPPLE)pad=(int)ceilf(a*80)+3;
-  if(kind==F_SWIRL||kind==F_RADIAL)r=CANVAS;
-  int use=blur||bloom||sharp||shadow||stroke||motion||mosaic||median||kind==F_SWIRL||kind==F_RIPPLE||kind==F_CA||kind==F_EDGES||kind==F_EMBOSS;
+  int extra=kind>=F_ALPHACUT && kind<=F_CUSTOM;
+  if(extra)pad=fx_pad(kind,a,b,c);
+  int full=kind==F_SWIRL || kind==F_RADIAL || pad<0;
+  if(full)r=CANVAS,pad=0;
+  int use=extra||blur||bloom||sharp||shadow||stroke||motion||mosaic||median||kind==F_SWIRL||kind==F_RIPPLE||kind==F_CA||kind==F_EDGES||kind==F_EMBOSS;
   r=isect(RR(r,pad),CANVAS);
   R out=isect(r,r_op.limit);
   if(empty(out))return;
-  if(kind!=F_SWIRL && kind!=F_RADIAL) {
+  if(!full) {
     int halo=use?MAX(1,pad+(motion?8:0)):0;
     r=isect(r,RR(out,halo));
   }
@@ -362,7 +410,7 @@ static void r_filt(void) {
   Fx s={w,h,0};
   if (use) {
     Surf t=r_surf(w,h);
-    if(!t.p)return toast("Not enough memory for this effect");
+    if(!t.p)goto fail;
     r_tiles(r_op.src,-r.x0,-r.y0,255,0,0,&t);s.p=t.p;
     if (mosaic) fx_mosaic(s,r.x0,r.y0,dx,dy);
     if (bloom) FR(i,w*h) {
@@ -370,10 +418,8 @@ static void r_filt(void) {
       float q=fx_sat((r_lum(z)-c*z[3])/(MAX(1-c,.04f)*MAX(z[3],1.f)));
       s.p[i]=r_out(z*q);
     }
-    if ((rad>0&&!fx_blur(s,rad)) || (stroke&&!fx_outline(s,a*64,c>.5f)) ||
-        (motion&&!fx_motion(s,kind==F_RADIAL,a,b,c)) || (median&&!fx_median(s,pad))) {
-      free(s.p);return toast("Not enough memory for this effect");
-    }
+    if ((extra&&!fx_process(kind,s,r.x0,r.y0,a,b,c)) || (rad>0&&!fx_blur(s,rad)) || (stroke&&!fx_outline(s,a*64,c>.5f)) ||
+        (motion&&!fx_motion(s,kind==F_RADIAL,a,b,c)) || (median&&!fx_median(s,pad)))goto fail;
   }
   FxPlan plan;
   if(!use) {
@@ -381,7 +427,7 @@ static void r_filt(void) {
     fx_prepare(&plan,&q);
     if(kind==F_AUTO)fx_levels(plan.lut,r,a);
   }
-  F4 ink=r_in(premul(A.col[0]));
+  F4 ink=r_in(premul(FX_COL[0]));
   float co=cosf(b*3.14159265f),si=sinf(b*3.14159265f),cx=D.w*.5f,cy=D.h*.5f;
   float aberr=a*80,period=6.2831853f/MAX(1.f,b*300);
   r_op.last=out,fx_dirty(out);
@@ -399,11 +445,11 @@ static void r_filt(void) {
       if(!cv[i])continue;
       u32 p=src[i],z=use?s.p[y*w+x+i]:0;
       int xx=X+i;
-      if(!use && cv[i]==255 && !LY.alock) {
-        u32 v=fx_pixel(&plan,p,xx,Y);
+      if((!use||extra) && cv[i]==255 && !LY.alock) {
+        u32 v=extra?z:fx_pixel(&plan,p,xx,Y);
         if(p==v)continue;
-        if(!dst)dst=tile_own(r_op.c,X/TS,Y/TS)+off;
-        dst[i]=v;continue;
+        if(!dst && !(dst=tile_own(r_op.c,X/TS,Y/TS)))goto fail;
+        dst[off+i]=v;continue;
       }
       F4 u=r_in(p),v=r_in(z);
       float al=u[3];
@@ -446,9 +492,12 @@ static void r_filt(void) {
       if(LY.alock)v=fx_color(fx_straight(v),u[3]);
       u32 out=r_out(u+(v-u)*(cv[i]/255.f));
       if(out==p)continue;
-      if(!dst)dst=tile_own(r_op.c,X/TS,Y/TS)+off;
-      dst[i]=out;
+      if(!dst && !(dst=tile_own(r_op.c,X/TS,Y/TS)))goto fail;
+      dst[off+i]=out;
     }
   }
   free(s.p);
+  return;
+fail:
+  free(s.p),fx_restore(),r_op.failed=1,toast("Not enough memory for this effect");
 }

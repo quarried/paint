@@ -73,7 +73,9 @@ enum { L_RASTER, L_VECTOR, L_FOLDER };
 enum { B_NORMAL, B_MULTIPLY, B_SCREEN, B_OVERLAY, B_LUMI, B_SHADE, B_LUMISHADE, B_DARKEN, B_LIGHTEN, B_DIFF, B_HARD, B_SOFT, B_HUE, B_SAT, B_COLOR, B_DODGE, B_BURN, B_EXCLUDE, B_SUB, B_DIVIDE, B_LIGHT, B_VIVID, B_PIN, B_HMIX, B_DARKER, B_LIGHTER, B_PASS, B_N };
 #include "layerstyle.h"
 enum { FX_LIMIT=32 };
-typedef struct { u8 kind,mute; float v[3],mix; Paint ink; } Adjust;
+typedef struct { u8 n,x[16],y[16]; } ToneCurve;
+typedef union { ToneCurve curve[4]; int16_t m[4][4]; int8_t ink[9][4]; } Tone;
+typedef struct { u8 kind,mute; float v[3],mix; Paint ink; Tone data; } Adjust;
 typedef struct { char name[24]; u8 kind, blend, op, vis, lock, alock, clip, src, depth, open, mhide, medit, nfx; Key *k; int nk; u8 *mask; Adjust *fx; LayerStyle *style; Key path; u8 phide,pedit,pinvert,pdensity; float pfeather; } Layer;
 static void fx_apply_layer(void);
 
@@ -174,12 +176,16 @@ static void lay_add(int kind), lay_del(void), lay_dup(void), lay_move(int from, 
 enum { MASK_SET, MASK_EDIT, MASK_SELECT, MASK_INVERT, MASK_TOGGLE, MASK_DROP, MASK_APPLY };
 static void lay_mask(int op);
 static void sel_all(void), sel_none(void), sel_invert(void), sel_grow(int px), sel_from_layer(void);
-static void pix_copy(int cut), pix_merged(void), pix_paste(void);
+static void pix_copy(int cut), pix_visible(int copy), pix_paste(void);
 static void doc_resize(int w, int h, int scale), doc_flip(int vertical), doc_rot90(int dir), lay_flip(int vertical);
+#include "filterlist.h"
+#define FX_ENUM(k,...) k,
 enum { F_HUE, F_BRIGHT, F_CURVE, F_BLUR, F_SHARP, F_INVERT, F_GRAY, F_LINEART, F_POSTER,
   F_LEVELS, F_AUTO, F_EXPOSE, F_BALANCE, F_VIBRANCE, F_THRESHOLD, F_GRADMAP, F_TINT, F_SEPIA,
   F_GRAIN, F_MOSAIC, F_HALFTONE, F_DITHER, F_MOTION, F_RADIAL, F_BLOOM, F_UNSHARP, F_MEDIAN,
-  F_EDGES, F_EMBOSS, F_STROKE, F_SHADOW, F_SWIRL, F_RIPPLE, F_CA, F_VIGNETTE, F_N };
+  F_EDGES, F_EMBOSS, F_STROKE, F_SHADOW, F_SWIRL, F_RIPPLE, F_CA, F_VIGNETTE, EXTRA_FILTERS(FX_ENUM) F_N };
+#undef FX_ENUM
+_Static_assert(F_N<=256,"filter index");
 static float r_curve(float x,float a,float b,float c) {
   return CL(x+(1-x)*x*2*(a*(1-x)*(1-x)*1.5f+b*x*(1-x)*4+c*x*x*1.5f),0.f,1.f);
 }

@@ -16,6 +16,7 @@
 #define INK_vivid 0xffb041,0xa3384d,0x2b78d0
 #define INK_cyan 0x6dd2ea,0x245b80,0xd34163
 #define INK_mono 0x222d44,0x142138,0x82a2bd
+#include "filtericons.h"
 #define U_ART(X) \
   X(DOCKL,INK_aero,"*BnOnOcBcBn BkOk :CmNm +BkFkFcBcBk") \
   X(DOCKR,INK_aero,"*BnOnOcBcBn BkOk :CmNm +KkOkOcKcKk") \
@@ -169,4 +170,5 @@
   X(PIXELSET,INK_mint,"*CnFnFkCkCn +GnJnJkGkGn *KnNnNkKkKn +CjFjFgCgCj *GjJjJgGgGj +KjNjNgKgKj *CfFfFcCcCf +GfJfJcGcGf *KfNfNcKcKf") \
   X(NEWFOLD,INK_gold,"GcBcBnGnIlOlOi BiMi !IeOe !LhLb") \
   X(OUTLINE,INK_mint,"*BdImNiGbBd :EeIj +HnJnJlHlHn +MjOjOhMhMj +BeDeDcBcBe +FcHcHaFaFc") \
-  X(SOURCE,INK_mint,"*Hn)Mi(Hd)Ci(Hn HpHb AiOi +Hj)Ii(Hh)Gi(Hj")
+  X(SOURCE,INK_mint,"*Hn)Mi(Hd)Ci(Hn HpHb AiOi +Hj)Ii(Hh)Gi(Hj") \
+  FILTER_ART(X)

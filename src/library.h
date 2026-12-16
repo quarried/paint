@@ -1562,15 +1562,23 @@ static void lib_quantize(Img m,int mode) {
   }
   free(buf);
 }
-static F4 l_lab(u32 c) {
-  F4 v=r_in(c)/255;
-  FR(i,3) v[i]=v[i]<=.04045f?v[i]/12.92f:powf((v[i]+.055f)/1.055f,2.4f);
-  float l=cbrtf(v[0]*.4122215f+v[1]*.5363325f+v[2]*.051446f);
-  float m=cbrtf(v[0]*.2119035f+v[1]*.6806995f+v[2]*.107397f);
-  float s=cbrtf(v[0]*.0883025f+v[1]*.2817188f+v[2]*.6299787f);
+static inline float l_linear(float v) { return v<=.04045f?v/12.92f:powf((v+.055f)/1.055f,2.4f); }
+static inline F4 l_oklab(F4 v,int fast) {
+  F4 x=v[0]*(F4){.4122215f,.2119035f,.0883025f}+v[1]*(F4){.5363325f,.6806995f,.2817188f}+v[2]*(F4){.051446f,.107397f,.6299787f},q={0};
+  if(fast) {
+    x+=1e-27f;
+    q=(F4)((I4)x/3+709921077);
+    FR(i,2) { F4 t=q*q*q;q*=(t+2*x)/(2*t+x); }
+  } else FR(i,3)q[i]=cbrtf(x[i]);
+  float l=q[0],m=q[1],s=q[2];
   return (F4){.210454f*l+.793618f*m-.004072f*s,1.977998f*l-2.428592f*m+.450594f*s,.025904f*l+.782772f*m-.808676f*s,v[3]};
 }
-static u32 l_srgb(F4 v) {
+static F4 l_lab(u32 c) {
+  F4 v=r_in(c)/255;
+  FR(i,3)v[i]=l_linear(v[i]);
+  return l_oklab(v,0);
+}
+static inline F4 l_rgb(F4 v) {
   F4 rgb={0}; float lo=0,hi=1,k=1;
   FR(i,9) {
     F4 f=r_all(v[0])+k*(v[1]*(F4){.396338f,-.105561f,-.089484f}+v[2]*(F4){.215804f,-.063854f,-1.291486f});
@@ -1582,6 +1590,10 @@ static u32 l_srgb(F4 v) {
     } else hi=k;
     k=(lo+hi)*.5f;
   }
+  return rgb;
+}
+static u32 l_srgb(F4 v) {
+  F4 rgb=l_rgb(v);
   FR(j,3) rgb[j]=rgb[j]<=.0031308f?rgb[j]*12.92f:1.055f*powf(rgb[j],1/2.4f)-.055f;
   rgb[3]=v[3]; return r_out(rgb*255);
 }

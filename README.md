@@ -4,7 +4,7 @@ Draw, paint, edit paths and animate in the same document. Start in Essentials an
 
 ## Run
 
-Open the release `index.html` locally or upload it to a static host. It contains the editor, brushes, palettes and codecs. Drawings stay on the device.
+[Open Paint](https://computatorium.github.io/paint/), use the release `index.html` locally or upload it to a static host. It contains the editor, brushes, palettes and codecs. Drawings stay on the device.
 
 ## Build
 
@@ -32,9 +32,14 @@ Pushing a release tag builds and attaches only `index.html`. The build uses Zopf
 - Press **D** to draw a gradient. On a vector layer, drag inside a shape to fill it, then adjust its handles. Use **Shift+F** to vary stroke width along a path.
 - Open **Modify → Line settings** for alignment, caps, joins, dashes, arrowheads and width profiles. Select a path and choose **Modify → Type on curve** to set text along a copy of the first contour.
 - Double-click text to edit it on a vector layer. Drag to select, double-click a word, or use Shift and the arrow keys. Set tracking, leading, baseline, scale and character styles. Press Ctrl or Command with Enter to finish.
-- Search the font picker by family or style, edit the sample or star a favourite. Eight bundled typefaces work offline. Desktop builds find installed faces automatically. In a browser, use **Local fonts** when available, choose a folder or open individual TTF, OTF, TTC, OTC or WOFF files. Keep the original fonts to edit text on another device.
+- Search the font picker by family or style, edit the sample or star a favourite. Nine bundled typefaces work offline. The interface and new text use Paint Sans, a subset of Fira Sans. Desktop builds find installed faces automatically. In a browser, use **Local fonts** when available, choose a folder or open individual TTF, OTF, TTC, OTC or WOFF files. Keep the original fonts to edit text on another device.
+- **Layer → New layer from visible** copies the frame to a new layer and keeps the originals. Press Ctrl+Shift+Alt+E or Command+Shift+Option+E.
 - Use **fx** in Layers to edit bevels, strokes, glows, shadows, satin and overlays. Right-click **fx** for a single effect or to copy and paste styles.
 - Choose **Layer → Path mask** to draw a mask or use selected paths. Adjust the outline with the node tool, then set density and feather in the ribbon. Path and pixel masks can coexist.
+- Press **Alt+Shift+F** or open **Filter → Filter gallery**. Search, use arrow keys and press Enter to open settings. Pin favourites or right-click a preview to apply or reset it. In a filter, press **P** to compare, **R** to reset or **G** to browse. Drag on the canvas to place focus, zoom, lighting and flare centres.
+- **Filter → Distort** includes Liquify, Grid warp, Vanishing point and Adaptive wide angle. They edit the current raster layer. Perspective planes and guides last until Apply or Cancel. Copy pixels in Paint before using Displace, Paste alpha or Match colour.
+- **Canvas → Canvas size** resizes by pixels or percent. Choose nearest neighbour for pixel art or turn scaling off to crop or extend from any of nine anchors.
+- **Canvas → Content-aware scale** resizes artwork within the canvas. Use a selection to protect a subject or favour removal.
 - Choose **Filter → Layer adjustments** to change a raster layer across all frames. Add steps with **+**, reorder them with the arrows and toggle each with the eye. Use the sliders button on the layer to edit the stack. Ordinary filters can target a selection.
 - Save a `.paint` project for layers, masks, paths, symbols, selection and animation. Local recovery is best effort. Save a separate copy before clearing browser data.
 - **File → Export** writes an exchange format. The Assets tab lets you choose a brush, set, palette or pattern without changing your drawing tools. Choose **Keep Paint project** or **ZIP with project** for an editable copy including hidden content. For public sharing, export a flattened PNG or JPEG with this option off.
@@ -43,8 +48,10 @@ Pushing a release tag builds and attaches only `index.html`. The build uses Zopf
 
 Supported formats include PSD, PSB, SAI 1 and 2, Clip Studio, Procreate, Krita, OpenRaster, XCF, Aseprite, SVG, PDF, EPS, OpenDocument, TIFF, EXR, PNG, JPEG, WebP, GIF and APNG. Paint opens PDF-compatible Illustrator artwork and older PostScript drawings. Illustrator 7 export preserves visible paths and layers on the current frame, outlines text and flattens transparency with the layers below it. Some readers position radial gradients differently.
 
-PSD and PSB support editable path masks and layer styles. Paint keeps one instance of each style per layer. For animation, use Aseprite or Krita to exchange layered frames, or export GIF or APNG for playback. Keep a Paint project for editing character styles, text paths, custom brushes and effects.
+PSD and PSB support editable path masks, layer styles and horizontal point text with a matching font. Box text, warped type and unsupported character runs open as pixels. Paint keeps one instance of each style per layer. For animation, use Aseprite or Krita to exchange layered frames, or export GIF or APNG for playback. Keep a Paint project for editing character styles, text paths, custom brushes and effects.
 
 Export one Krita brush as a `.kpp` with embedded tips and textures or a full set as a `.bundle`. Clip Studio brush and group exchange (`.sut`, `.sutg`) is experimental. A GIMP `.gtp` references custom tips by name. Export the matching `.gbr` or `.gih` alongside it. A `.ptset` keeps Paint’s original presets.
+
+Krita exchange keeps static path layers when possible. Animation, masks or effects on a vector layer can turn it into image frames. Clone layers open as independent copies. OpenRaster exports the current frame.
 
 The canvas uses 8-bit RGBA. Other editors’ effects, text, brushes and timelines may be approximated or rasterized. SAI linework and CLIP export are experimental. CLIP saves the current frame as raster layers, folders and masks. Availability of additional system codecs varies by device.

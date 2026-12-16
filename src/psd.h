@@ -29,6 +29,7 @@ static int p_emit(Buf *b, const Img *m, int first, int nc, int big) {
 }
 #include "psdmask.h"
 static void pe_ranges(Buf *,const LayerStyle *),pe_write(Buf *,int,const LayerStyle *),pe_patterns(Buf *);
+static void pt_write(Buf *,const Layer *);
 static void p_record(Buf *b, Buf *data, int i, int type, int big) {
   const Layer *l = type == 3 ? &(Layer){.name = "</Layer group>", .op = 255, .vis = 1} : J_LAY(i);
   int x = 0, y = 0; Img a = type ? (Img){0} : j_paint(i, D.f, &x, &y, 2);
@@ -48,6 +49,7 @@ static void p_record(Buf *b, Buf *data, int i, int type, int big) {
   pm_header(b,l);
   pe_ranges(b,l->style), put8(b, n), put(b, l->name, n), put(b, 0, (3 - n) & 3);
   pe_write(b,i,l->style);
+  if(!type)pt_write(b,l);
   if (type) put(b, "8BIMlsct", 8), put32b(b, 12), put32b(b, type), put(b, "8BIM", 4), put(b, p_blend[l->blend], 4);
   if (l->lock || l->alock) put(b, "8BIMlspf", 8), put32b(b, 4), put32b(b, (l->lock ? 0x80000000u : 0) | l->alock);
   pm_write(b,l);
@@ -86,7 +88,7 @@ typedef struct { int big, w, h, depth, mode, nc, alpha, fx, preview; u32 pal[256
 typedef struct {
   Rd path; int pdensity,mchannel; float pfeather;
   R box, mr; int op, flags, type, mode, clip, nc, id[64], size[64], lock, bg, mf, density; char name[128];
-  Rd style,legacy,ranges; int fill;
+  Rd style,legacy,ranges,text; int fill;
 } PLayer;
 static int p_size(Rd *r, int big) {
   if (big && rd32b(r)) return r->err = 1, -1;
@@ -149,6 +151,7 @@ static int p_info(Rd *r, PLayer *l, PFile *p) {
     for (; *tags; tags += 4) if (!memcmp(id, tags, 4)) p->fx = 1;
     if (!memcmp(id,"knko",4) && b.n && *b.p) p->fx = 1;
     if(!memcmp(id,"vmsk",4) || !memcmp(id,"vsms",4))l->path=b;
+    if(!memcmp(id,"TySh",4))l->text=b;
     if (!memcmp(id, "luni", 4)) { u32 k = rd32b(&b); if (k <= (u32)b.n / 2) c_utf16(&b, k, l->name, sizeof l->name); }
     if (!memcmp(id, "lsct", 4) || !memcmp(id, "lsdk", 4)) {
       l->type = rd32b(&b); if (b.n >= 12) l->mode = p_mode(b.p + 8);
@@ -210,6 +213,7 @@ static u8 *p_samples(Rd q,const PFile *p,int w,int h,int nc) {
   int code=rd16b(&q);return p_sample_data(q,p,w,h,nc,code);
 }
 #include "psdstyles.h"
+#include "psdtype.h"
 static int p_nc(int mode) { return mode == 4 ? 4 : mode == 3 || mode == 9 ? 3 : 1; }
 static float p_lab(float t) { return t > .20689655f ? t*t*t : (t - 16.f / 116) * .12841855f; }
 static int p_gamma(float f) { return f <= 0 ? 0 : f >= 1 ? 255 : (int)(255 * (f < .0031308f ? f * 12.92f : 1.055f * powf(f, 1 / 2.4f) - .055f) + .5f); }
@@ -284,6 +288,7 @@ static int p_layers(Rd r, PFile *p) {
     if (ok && draw) {
       Img m = p_render(p, planes, w, h, 0); if (m.p) cel_blit(l->k->c, &m, q->box.x0, q->box.y0), free(m.p), have++; else ok = 0;
     }
+    if(ok && draw && q->text.p && p->mode==3)pt_load(l,q,p);
     FR(j, 5) free(planes[j]);
   }
   return free(layers), ok && io_ok() && !depth && !r.err && (have || CS.nl);
