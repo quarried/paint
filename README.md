@@ -6,15 +6,14 @@ Draw, paint, edit paths and animate in the same document. Start in Essentials an
 
 Open the release `index.html` locally or upload it to a static host. It contains the editor, brushes, palettes and codecs. Drawings stay on the device.
 
-| Build | Command | Needs |
-| --- | --- | --- |
-| Single HTML file | `sh paint.c web` | Zig 0.16.0, gzip, base64 |
-| Offline PWA | `sh paint.c pwa` | Web tools and a host C compiler |
-| Desktop | `sh paint.c native` | Clang or GCC, pkg-config, SDL3 |
-| Local regression tests | `sh paint.c test` | Host C compiler |
-| Launch desktop | `sh paint.c run [file…]` | Same as desktop |
+## Build
 
-Use a POSIX shell on macOS or Linux, or MSYS2 on Windows. The desktop build uses ImageIO on macOS and can use SDL3_image on Linux.
+Run `make` to build the desktop app and `index.html`. Run `make clean` to remove generated files.
+
+- `make install` builds and installs just the desktop app for your account. Find PaintTM in `~/Applications` on macOS, the apps menu on Linux, or Start on Windows. `make uninstall` removes it and leaves drawings and preferences alone.
+- `make index.html` builds just the portable web app. `make pwa` also creates the offline site in `pwa/`.
+
+Use GNU Make on macOS, Linux or MSYS2 on Windows. Desktop builds need Clang or GCC, pkg-config and SDL3. PaintTM uses ImageIO on macOS and can use SDL3_image on Linux. Web builds need Zig 0.16.0, gzip and base64. The offline site also needs a host C compiler.
 
 Pushing a release tag builds and attaches only `index.html`. The build uses Zopfli for tighter compression when available.
 

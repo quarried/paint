@@ -1,0 +1,47 @@
+system := $(shell uname -s)
+bin := paint
+src := src/paint.c $(wildcard src/*.h) Makefile
+flags := -O3 -fno-math-errno -ffp-contract=off -fno-strict-aliasing -Wall -Wno-unused-function
+HOSTCC ?= cc
+
+ifeq ($(system),Darwin)
+native := -x objective-c -fblocks -DPTM_APPLE -Wl,-headerpad_max_install_names -framework AppKit -framework ImageIO -framework CoreFoundation -framework CoreGraphics
+else ifneq ($(filter MSYS% MINGW% CYGWIN%,$(system)),)
+bin := paint.exe
+native := -mwindows -static-libgcc
+else
+image = $(shell pkg-config --exists sdl3-image && echo -DPTM_IMG && pkg-config --cflags --libs sdl3-image)
+endif
+
+.PHONY: all install uninstall pwa clean
+all: $(bin) index.html
+
+tmp = set -e; t=$$(mktemp -d); trap 'rm -rf "$$t"' EXIT;
+icons = $(HOSTCC) -DPTM_ICONS -Os -fno-strict-aliasing src/paint.c -o "$$t/icons" -lm;
+
+$(bin): $(src)
+	@pkg-config --exists sdl3 || { echo 'Install SDL3 development files and pkg-config'; exit 1; }
+	@$(tmp) $(CC) $(flags) $(CFLAGS) -fstack-protector-strong $(native) $< -o "$$t/$@" $(image) $$(pkg-config --cflags --libs sdl3) -lm $(LDFLAGS); mv "$$t/$@" $@
+	@echo "Built $@"
+
+index.html: $(src) src/web.html
+	@$(tmp) zig cc -target wasm32-wasi -mexec-model=reactor $(flags) -fno-unroll-loops -mllvm -inline-threshold=65 -msimd128 -s \
+	  -Wl,--export=malloc,--export=free,-z,stack-size=1048576,--max-memory=2147483648 -o "$$t/w" $<; \
+	if command -v zopfli >/dev/null; then zopfli -c --i5 "$$t/w"; else gzip -9nc "$$t/w"; fi > "$$t/g"; \
+	base64 < "$$t/g" > "$$t/b"; \
+	{ cat src/web.html; printf '<script type=wasm id=w>'; tr -d '\n' < "$$t/b"; echo '</script>'; } > "$$t/$@"; mv "$$t/$@" $@
+	@echo "Built $@ ($$(( $$(wc -c < $@) / 1024 )) KiB)"
+
+pwa: index.html
+	@$(tmp) $(icons) (cd "$$t" && ./icons) < $<; mkdir -p $@; mv "$$t/index.html" "$$t/paint.webmanifest" "$$t"/paint-*.png "$$t/paint-sw.js" $@/
+	@echo "Built pwa/"
+
+install: $(bin)
+	@$(tmp) $(icons) sh src/install.sh install "$$t/icons"
+
+uninstall:
+	@sh src/install.sh uninstall
+
+clean:
+	@rm -f paint paint.exe index.html
+	@if test -d pwa && ! test -L pwa; then rm -f pwa/index.html pwa/paint.webmanifest pwa/paint-48.png pwa/paint-192.png pwa/paint-512.png pwa/paint-sw.js; rmdir pwa 2>/dev/null || :; fi

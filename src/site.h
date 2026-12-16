@@ -53,7 +53,17 @@ static int site_build(Zip *z,const char *page,int n) {
   return free(b.p),ok;
 }
 #ifdef PTM_ICONS
-int main(void) {
+int main(int argc,char **argv) {
+  if(argc==2) {
+    int mac=i_ext("icns",argv[1]),win=i_ext("ico",argv[1]);
+    int n=mac?1024:win?256:512;
+    Surf a=sg_icon(n,1); if(!a.p)return 1;
+    FR(i,n*n)a.p[i]=unpremul(a.p[i]);
+    Img m={a.p,n,n};Buf b={0};
+    if(mac||win)i2_icon(&b,&m,mac?2:0);else png_write(&b,&m);
+    int ok=b.cap>=0 && b.n && site_file(0,argv[1],b.p,b.n);
+    return free(b.p),free(a.p),!ok;
+  }
   Buf page={0};char block[16384];int n;
   while((n=fread(block,1,sizeof block,stdin)))put(&page,block,n);
   put8(&page,0);
