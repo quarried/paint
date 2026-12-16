@@ -8,30 +8,45 @@ static inline F4 fx_color(F4 v,float a) {
 static inline F4 fx_get(Fx s,int x,int y) {
   return r_in(s.p[CL(y,0,s.h-1)*s.w+CL(x,0,s.w-1)]);
 }
-static inline F4 fx_sample(Fx s,float x,float y) {
-  x=CL(x,0,s.w-1);y=CL(y,0,s.h-1);
-  int i=x,j=y,l=i<s.w-1,k=j<s.h-1?s.w:0;
-  const u32 *p=s.p+j*s.w+i;
-  x-=i;y-=j;
-  return (r_in(*p)*(1-x)+r_in(p[l])*x)*(1-y)+(r_in(p[k])*(1-x)+r_in(p[k+l])*x)*y;
+static inline F4 fx_offset(Fx s,int x,int y,float u,float v) {
+  int i=(int)floorf(u),j=(int)floorf(v);
+  u-=i,v-=j,x+=i,y+=j;
+  int l=(u32)x<(u32)s.w-1,k=(u32)y<(u32)s.h-1?s.w:0;
+  const u32 *p=s.p+CL(y,0,s.h-1)*s.w+CL(x,0,s.w-1);
+  return (r_in(*p)*(1-u)+r_in(p[l])*u)*(1-v)+(r_in(p[k])*(1-u)+r_in(p[k+l])*u)*v;
+}
+static void fx_box(I4 *restrict d,const I4 *restrict p,int w,int e,float f,float k) {
+  I4 t=p[0]*e;
+  for(int j=1;j<e;j++)t+=p[MIN(w-1,j)];
+  FR(x,w) {
+    I4 b=p[MIN(w-1,x+e)],a=p[MAX(x-e,0)];
+    F4 s=__builtin_convertvector(t,F4)+__builtin_convertvector(a+b,F4)*f;
+    d[x]=__builtin_convertvector(s*k+.5f,I4),t+=b-p[MAX(x-e+1,0)];
+  }
+}
+static void fx_bline(u32 *p,I4 *a,int w,int e,float f,float k) {
+  FR(x,w) { B4 b;memcpy(&b,p+x,4);a[x]=__builtin_convertvector(b,I4)<<16; }
+  fx_box(a+w,a,w,e,f,k),fx_box(a,a+w,w,e,f,k),fx_box(a+w,a,w,e,f,k);
+  FR(x,w) { B4 b=__builtin_convertvector((a[w+x]+32768)>>16,B4);memcpy(p+x,&b,4); }
 }
 static int fx_blur(Fx s,float r) {
-  if (r<=0) return 1;
+  if(r<=0)return 1;
+  enum { BLOCK=16 };
   int w=s.w,h=s.h,n=MAX(w,h);
-  F4 *a=malloc(2*n*sizeof(F4));
-  u32 *p=s.p,*t=malloc((size_t)w*h*4);
-  if (!a || !t) return free(a),free(t),0;
-  r=sqrtf(r*r+.25f)-.5f;
-  FR(pass,2) {
-    FR(y,h) {
-      FR(x,w) a[x]=r_in(p[y*w+x]);
-      r_box(a+n,a,w,1,r),r_box(a,a+n,w,1,r),r_box(a+n,a,w,1,r);
-      FR(x,w) t[x*h+y]=r_out(a[n+x]);
-    }
-    int j=w;w=h,h=j;
-    u32 *tmp=p;p=t,t=tmp;
+  I4 *a=malloc(2*n*sizeof(I4)+4*BLOCK*h);
+  if(!a)return 0;
+  u32 *t=(u32 *)(a+2*n);
+  r=sqrtf(MIN(r*r,3600.f)+.25f)-.5f;
+  int e=(int)r+1;
+  float f=r-(e-1),k=1/(2*r+1);
+  FR(y,h)fx_bline(s.p+y*w,a,w,e,f,k);
+  for(int i=0;i<w;i+=BLOCK) {
+    int m=MIN(BLOCK,w-i);
+    FR(y,h)FR(x,m)t[x*h+y]=s.p[y*w+i+x];
+    FR(x,m)fx_bline(t+x*h,a,h,e,f,k);
+    FR(y,h)FR(x,m)s.p[y*w+i+x]=t[x*h+y];
   }
-  return free(a),free(t),1;
+  return free(a),1;
 }
 static int fx_motion(Fx s,int radial,float a,float b,float c) {
   if (a<=0) return 1;
@@ -46,8 +61,8 @@ static int fx_motion(Fx s,int radial,float a,float b,float c) {
     float k=radial?1-powf(.4f,a/n):.5f/n;
     FR(y,h) FR(x,w) {
       int j=y*w+x;
-      F4 v=radial ? r_in(s.p[j])+fx_sample(s,x+(cx-x)*k,y+(cy-y)*k) :
-        fx_sample(s,x-dx*k,y-dy*k)+fx_sample(s,x+dx*k,y+dy*k);
+      F4 v=radial ? r_in(s.p[j])+fx_offset(s,x,y,(cx-x)*k,(cy-y)*k) :
+        fx_offset(s,x,y,-dx*k,-dy*k)+fx_offset(s,x,y,dx*k,dy*k);
       t[j]=r_out(v*.5f);
     }
     u32 *tmp=s.p;s.p=t,t=tmp;
@@ -308,11 +323,17 @@ static F4 fx_sobel(Fx s,int x,int y,int kind,float a,float b,float c,float dx,fl
   }
   return fx_color(z,m[3]);
 }
+static void fx_dirty(R b) {
+  if(!empty(b))dirty(r_int(r_op.m)?r_bbox(r_op.m,b):CANVAS);
+}
+static void fx_restore(void) {
+  r_restore(r_op.last),fx_dirty(r_op.last),r_op.last=(R){0};
+}
 static void r_filt(void) {
   int kind=r_op.kind;
   float a=r_op.a,b=r_op.b,c=r_op.c3;
-  R r=isect(r_bounds(r_op.src),CANVAS);
-  r_restore(CANVAS),dirty(CANVAS);
+  R r=r_op.box;
+  fx_restore();
   if (empty(r)) return;
   int stroke=kind==F_STROKE,shadow=kind==F_SHADOW,bloom=kind==F_BLOOM,blur=kind==F_BLUR;
   int sharp=kind==F_SHARP||kind==F_UNSHARP,motion=kind==F_MOTION||kind==F_RADIAL;
@@ -331,6 +352,12 @@ static void r_filt(void) {
   if(kind==F_SWIRL||kind==F_RADIAL)r=CANVAS;
   int use=blur||bloom||sharp||shadow||stroke||motion||mosaic||median||kind==F_SWIRL||kind==F_RIPPLE||kind==F_CA||kind==F_EDGES||kind==F_EMBOSS;
   r=isect(RR(r,pad),CANVAS);
+  R out=isect(r,r_op.limit);
+  if(empty(out))return;
+  if(kind!=F_SWIRL && kind!=F_RADIAL) {
+    int halo=use?MAX(1,pad+(motion?8:0)):0;
+    r=isect(r,RR(out,halo));
+  }
   int w=r.x1-r.x0,h=r.y1-r.y0;
   Fx s={w,h,0};
   if (use) {
@@ -357,9 +384,10 @@ static void r_filt(void) {
   F4 ink=r_in(premul(A.col[0]));
   float co=cosf(b*3.14159265f),si=sinf(b*3.14159265f),cx=D.w*.5f,cy=D.h*.5f;
   float aberr=a*80,period=6.2831853f/MAX(1.f,b*300);
-  for(int y=0;y<h;y++) for(int x=0,e;x<w;x=e){
+  r_op.last=out,fx_dirty(out);
+  for(int y=out.y0-r.y0;y<out.y1-r.y0;y++) for(int x=out.x0-r.x0,e;x<out.x1-r.x0;x=e){
     int X=x+r.x0,Y=y+r.y0;
-    e=MIN(w,x+TS-X%TS);
+    e=MIN(out.x1-r.x0,x+TS-X%TS);
     u8 buf[TS];
     const u8 *cv=r_cov(D.sel,X,Y,e-x,buf);
     int tile=Y/TS*TW+X/TS,off=Y%TS*TS+X%TS;
@@ -371,6 +399,12 @@ static void r_filt(void) {
       if(!cv[i])continue;
       u32 p=src[i],z=use?s.p[y*w+x+i]:0;
       int xx=X+i;
+      if(!use && cv[i]==255 && !LY.alock) {
+        u32 v=fx_pixel(&plan,p,xx,Y);
+        if(p==v)continue;
+        if(!dst)dst=tile_own(r_op.c,X/TS,Y/TS)+off;
+        dst[i]=v;continue;
+      }
       F4 u=r_in(p),v=r_in(z);
       float al=u[3];
       if (sharp) {
@@ -391,17 +425,17 @@ static void r_filt(void) {
         if(stroke&&c>.5f)v=u*(1-v[3]/255)+v*(al/255);
         else v=u+v*(1-al/255);
       } else if(kind==F_CA) {
-        F4 red=fx_sample(s,x+i-co*aberr,y-si*aberr),blue=fx_sample(s,x+i+co*aberr,y+si*aberr);
+        F4 red=fx_offset(s,x+i,y,-co*aberr,-si*aberr),blue=fx_offset(s,x+i,y,co*aberr,si*aberr);
         v=(F4){red[0],u[1],blue[2],MAX(al,MAX(red[3],blue[3]))};
       } else if(kind==F_SWIRL || kind==F_RIPPLE) {
         float px=xx+.5f-cx,py=Y+.5f-cy,d=hypotf(px,py);
         if(kind==F_SWIRL) {
           float rr=b*hypotf(cx,cy);if(d>=rr)continue;
           float theta=a*12.5663706f*powf(1-d/rr,.5f+3*c),cs=cosf(theta),sn=sinf(theta);
-          v=fx_sample(s,cx-.5f+px*cs+py*sn,cy-.5f+py*cs-px*sn);
+          v=fx_offset(s,0,0,cx-.5f+px*cs+py*sn,cy-.5f+py*cs-px*sn);
         } else {
           float k=aberr*sinf(d*period+c*3.14159265f)/MAX(1.f,d);
-          v=fx_sample(s,x+i+px*k,y+py*k);
+          v=fx_offset(s,x+i,y,px*k,py*k);
         }
       } else if(median)v=u+(v-u)*b;
       else if(kind==F_EDGES||kind==F_EMBOSS)v=fx_sobel(s,x+i,y,kind,a,b,c,co,si);

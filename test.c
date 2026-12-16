@@ -119,6 +119,33 @@ static void adjustments(void) {
   assert(LY.nfx && CS.nl==1);
   printf("%d layer adjustments, clipboard and canceled edits passed\n",n);
 }
+static void filtering(void) {
+  doc_new(167,151),D.bg=0,D.sel=r_mask(0);
+  int n=D.w*D.h;
+  F4 *p=malloc(n*2*sizeof(F4));
+  FR(i,n) {
+    int x=i%D.w,y=i/D.w;
+    tile_own(LY.k->c,x/TS,y/TS)[y%TS*TS+x%TS]=premul((u32)i*0x85ebca6b);
+    p[i]=r_all(D.sel[i]=(x>=68 && x<104 && y>80 && y<110)?255:0);
+  }
+  r_gauss(p,p+n,D.w,D.h,4.2f,3);
+  assert(r_feather(D.sel,4.2f));
+  FR(i,n)assert(D.sel[i]==(u8)(p[i][0]+.5f));
+  free(p);
+  int kinds[]={F_BLUR,F_MOTION,F_CA,F_SHARP,F_RIPPLE,F_EDGES,F_MOSAIC,F_BLOOM,F_SHADOW};
+  R b=r_maskbox(D.sel);
+  FR(i,LEN(kinds)) {
+    filter_preview(kinds[i],.13f,.21f,.19f,0);
+    r_op.limit=b,r_flush();
+    u32 *a=r_flat(LY.k->c,CANVAS);
+    r_op.limit=CANVAS,r_filt();
+    u32 *q=r_flat(LY.k->c,CANVAS);
+    assert(!memcmp(a,q,n*4));
+    free(a),free(q);
+  }
+  ras_cancel();
+  puts("Feather and cropped filters matched the full canvas");
+}
 static Shape square(int x) {
   Shape s={.sel=1,.closed=1,.m=ID,.alpha=1,.fill=f_solid(HX(0x0e70b1))};
   FR(i,4)f_node(&s,(Node){.x=x+(i==1||i==2)*40,.y=8+(i>1)*40,.w=1,.brk=!i});
@@ -225,6 +252,6 @@ static void exchange(void) {
 int main(void) {
   app_boot(1280,800,1,0);
   FR(i,3)app_frame(16*i);
-  input(),pixels(),adjustments(),stamps(),paths(),artwork(),exchange();
+  input(),pixels(),adjustments(),filtering(),stamps(),paths(),artwork(),exchange();
   return 0;
 }

@@ -3,7 +3,7 @@ set -e
 cd "$(dirname "$0")"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-flags="-O3 -ffast-math -fno-finite-math-only -fno-strict-aliasing -Wall -Wno-unused-function"
+flags="-O3 -fno-math-errno -ffp-contract=off -fno-strict-aliasing -Wall -Wno-unused-function"
 native() {
   pkg-config --exists sdl3 || { echo 'Desktop builds need SDL3 development files and pkg-config' >&2; exit 1; }
   extra=; exe=paint

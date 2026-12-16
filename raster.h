@@ -9,7 +9,7 @@ static struct {
   int k, tool, mods, ctx[3], stale;
   Doc back;
   Cel *src, *c; M m, mi;
-  V p0, p1, q[4], q0[4]; int h; R box, last; u32 *img, *sim;
+  V p0, p1, q[4], q0[4]; int h; R box, last, limit; u32 *img, *sim;
   int kind; float a, b, c3;
 } r_op;
 static void r_flush(void), r_insert(int at, Layer l); static Layer r_layer(int kind, int depth);
@@ -424,9 +424,62 @@ static void r_box(F4 *d, const F4 *s, int w, int h, float r) {
   }
 }
 static void r_gauss(F4 *p, F4 *t, int w, int h, float r, int passes) { FR(i, passes) r_box(t, p, w, h, r), r_box(p, t, h, w, r); }
+static R r_maskbox(const u8 *m) {
+  if(!m)return CANVAS;
+  R b={D.w,D.h,0,0};
+  FR(y,D.h) {
+    const u8 *p=m+y*D.w;
+    if(!*p && !r_any(p,D.w))continue;
+    int x=0,e=D.w;
+    while(x<b.x0 && !p[x])x++;
+    while(e>b.x1 && !p[e-1])e--;
+    b.x0=MIN(x,b.x0),b.x1=MAX(e,b.x1),b.y0=MIN(b.y0,y),b.y1=y+1;
+  }
+  return empty(b)?(R){0}:b;
+}
+static void r_maskrow(float *restrict d,const float *restrict p,int w,int n,float f,float k) {
+  float t=0;
+  for(int i=-n;i<=n;i++)t+=p[CL(i,0,w-1)];
+  FR(x,w) {
+    float b=p[MIN(x+n+1,w-1)];
+    d[x]=(t+(p[MAX(x-n-1,0)]+b)*f)*k,t+=b-p[MAX(x-n,0)];
+  }
+}
+static int r_feather(u8 *m,float r) {
+  int n=(int)r,e=n+1;
+  R b=r_maskbox(m);
+  if(empty(b))return 1;
+  b=isect(RR(b,3*e+1),CANVAS);
+  int w=b.x1-b.x0,h=b.y1-b.y0,rows=MIN(h,2*e+1),pitch=(w+3)&~3;
+  float f=r-n,k=1/(2*r+1),*line=malloc(sizeof(float)*pitch*(3*(rows+1)+1));
+  if(!line)return 0;
+  m+=b.y0*D.w+b.x0;
+  FR(i,h+3*e)FR(pass,3) {
+    int y=i-e*pass;
+    if(y<0)break;
+    float *sum=line+pitch*(1+pass*(rows+1)),*ring=sum+pitch;
+    if(y<h) {
+      if(!pass)FR(x,w)line[x]=m[y*D.w+x];
+      r_maskrow(ring+y%rows*pitch,line,w,n,f,k);
+    }
+    y-=e;
+    if(y<0 || y>=h)continue;
+    if(!y) {
+      memset(sum,0,w*sizeof(float));
+      for(int j=-n;j<=n;j++) {
+        const float *p=ring+CL(j,0,h-1)*pitch;
+        FR(x,w)sum[x]+=p[x];
+      }
+    }
+    const float *a=ring+MAX(y-e,0)%rows*pitch,*b=ring+MIN(y+e,h-1)%rows*pitch,*c=ring+MAX(y-n,0)%rows*pitch;
+    FR(x,w)line[x]=(sum[x]+(a[x]+b[x])*f)*k,sum[x]+=b[x]-c[x];
+    if(pass==2)FR(x,w)m[y*D.w+x]=(u8)(line[x]+.5f);
+  }
+  return free(line),1;
+}
 static void r_select(u8 *m, int mods) {
   size_t n = (size_t)D.w * D.h; if (!m) return;
-  if (A.feather > 0) { F4 *p = malloc(sizeof(F4) * n * 2); FR(i, (int)n) p[i] = r_all(m[i]); r_gauss(p, p + n, D.w, D.h, A.feather * .6f, 3); FR(i, (int)n) m[i] = (u8)(p[i][0] + .5f); free(p); }
+  if (A.feather>0 && !r_feather(m,A.feather*.6f))return r_unmask(m),toast("Not enough memory to feather this selection");
   undo_push(); const u8 *o = D.sel; int add = mods & MOD_SHIFT, sub = mods & MOD_ALT;
   if (o && add && sub) FR(i, (int)n) m[i] = MIN(m[i], o[i]); else if (o && add) FR(i, (int)n) m[i] = MAX(m[i], o[i]); else if (sub) FR(i, (int)n) m[i] = o ? MIN(o[i], 255 - m[i]) : 0;
   r_seltake(m);
@@ -1035,8 +1088,16 @@ static void r_xfdrag(V p) {
 #include "effects.h"
 static void filter_preview(int kind, float a, float b, float c, int end) {
   if (end < 0) { ras_cancel(); return; }
-  if (end == 2) { if (r_op.k==O_FILT) r_op.stale=r_op.h=0,r_restore(CANVAS),dirty_all(); return; }
-  if (r_op.k != O_FILT && !r_begin(O_FILT, 0)) return;
+  if (end == 2) { if (r_op.k==O_FILT) r_op.stale=r_op.h=0,fx_restore(); return; }
+  if (r_op.k != O_FILT) {
+    if(!r_begin(O_FILT,0))return;
+    r_op.box=isect(r_bounds(r_op.src),CANVAS),r_op.limit=CANVAS;
+    if(D.sel) {
+      R b=r_maskbox(D.sel);
+      if(empty(b))r_op.limit=b;
+      else if(r_op.mi.a*r_op.mi.d!=r_op.mi.b*r_op.mi.c)r_op.limit=isect(RR(r_bbox(r_op.mi,b),1),CANVAS);
+    }
+  }
   if (!r_op.h || r_op.kind!=kind || a!=r_op.a || b!=r_op.b || c!=r_op.c3)
     r_op.kind = kind, r_op.a = a, r_op.b = b, r_op.c3 = c, r_op.stale = r_op.h = 1;
   if (end) ras_commit(); else ui_dirty();
