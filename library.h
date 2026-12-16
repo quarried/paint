@@ -61,6 +61,7 @@ static int set_new(int kind, const char *group, const char *name, int user) {
 static int l_cap(int n) { int c = 16; while (c < n) c *= 2; return c; }
 static void l_splice(int s, int at, int d) {
   if (L.set[s].kind==LB_COLOR) l_colorrev++;
+  l_version++;
   int k = L.set[s].kind, n = L.n[k], c = l_cap(n + d), a = d < 0 ? at - d : at, b = a + d, m = 0; size_t z = l_kind[k].size;
   if (d > 0 && (!l_fav[k] || c > l_cap(n))) l_resize(k,c);
   if (n>a) memmove(l_at(k,b),l_at(k,a),(n-a)*z), memmove(l_fav[k]+b,l_fav[k]+a,n-a), memmove(l_owner[k]+b,l_owner[k]+a,(n-a)*sizeof(u16));
@@ -174,8 +175,12 @@ static void lib_use(int k, int i) {
   l_recent(k, i);
   if (k == LB_BRUSH) l_pickbrush(L.brush[i],i);
   if (k == LB_COLOR) color_set = l_setof(k, i), u_setcol(A.mods & MOD_ALT ? TG_BG : ui.tgt, L.color[i].c, W_DOWN);
-  if (k == LB_GRAIN) { if (A.tool > T_SELERASE) u_tool(T_BRUSH); l_paintlayer(L.grain[i].name); Brush *b = A.b + A.tool; b->grain = (u16)L.grain[i].id; if (b->tex <= 0) b->tex = .5f; }
-  if (k==LB_GRAD || k==LB_STYLE) l_apply(k,i);
+  if(A.tool==T_BUCKET && !u_vectorgrid() && (k==LB_GRAD || k==LB_GRAIN)) {
+    if(k==LB_GRAD)A.bucket.kind=INK_GRAD,A.bucket.ramp=L.grad[i].p,A.bucket.radial=L.grad[i].p.kind==P_RADIAL;
+    else A.bucket.kind=L.grain[i].id?INK_TILE:INK_FG,A.bucket.pattern=L.grain[i].id?L.grain[i].id:r_plain.pattern;
+  }
+  else if (k == LB_GRAIN) { if (A.tool > T_SELERASE) u_tool(T_BRUSH); l_paintlayer(L.grain[i].name); Brush *b = A.b + A.tool; b->grain = (u16)L.grain[i].id; if (b->tex <= 0) b->tex = .5f; }
+  else if (k==LB_GRAD || k==LB_STYLE) l_apply(k,i);
   if (k == LB_CANVAS && ui.dlg == DLG_NEW) { Canvas *c = L.canvas + i; ui.dv[0] = c->w, ui.dv[1] = c->h, ui.dv[2] = (int)c->fps, ui.dv[3] = (int)c->bg; }
   ui_dirty();
 }
@@ -195,10 +200,10 @@ static const Buf *l_pack(int g, int id) {
 static int l_unpack(int g, const u8 *p, int n) {
   Rd r={p,n}; int w=rd16(&r),h=rd16(&r),z=0,id=0;
   if (r.err || !w || !h || w>B_SIDE || h>B_SIDE || n>w*h*6+512) return 0;
-  int a=w*h; u8 *d=z_inflate(p+4,n-4,0,&z,(g?1:5)*a); if (!d) return 0;
+  int a=w*h; u8 *d=z_inflate(p+4,n-4,0,&z,5*a); if (!d) return 0;
   u32 *c=0;
-  if (!g && z==5*a && (c=malloc(a*4))) memcpy(c,d+a,a*4);
-  if (c || z==a) id=g?grain_add(d,w,h):tip_add(d,c,w,h);
+  if (z==5*a && (c=malloc(a*4))) memcpy(c,d+a,a*4);
+  if (c || z==a) id=b_add(g,d,c,w,h);
   if (id) { Buf *b=l_bmpat(g,id); if (!b->n) put(b,p,n); }
   return free(d),free(c),id;
 }
@@ -390,7 +395,7 @@ static int l_register(int k, const char *name, Buf *b) {
   return free(b->p),l_received(s);
 }
 static int lib_image(int mode, const char *name, Img *m) {
-  int k = mode == 5 ? LB_GRAIN : LB_BRUSH, a = 0, s = l_view[k].set;
+  int k=mode>=5?LB_GRAIN:LB_BRUSH,a=0,s=l_view[k].set;
   FR(i, m->w * m->h) if (m->p[i] >> 24 < 250) { a = 1; break; }
   int id = b_img(m, mode == 4 ? IT_COLOR : a ? IT_ALPHA : IT_DARK, k == LB_GRAIN);
   free(m->p), m->p = 0;
@@ -399,10 +404,42 @@ static int lib_image(int mode, const char *name, Img *m) {
   char title[40]; i_stem(title,40,name);
   if (k == LB_GRAIN) { Grain g = {id}; c_copy(g.name, sizeof g.name, title, strlen(title)), l_put(s, L.set[s].first + L.set[s].n, &g); }
   else { Brush b = b_new(title, CL(MAX(m->w, m->h), 1, 256), id); b.space = mode == 4 ? 1.1f : .1f, b.minsize = b.mindens = 1, l_put(s, L.set[s].first + L.set[s].n, &b); }
-  return lib_use(k, L.set[s].first + L.set[s].n - 1), l_received(s);
+  if(mode==6)A.bucket.pattern=id,A.bucket.kind=INK_TILE;
+  else lib_use(k,L.set[s].first+L.set[s].n-1);
+  return l_received(s);
 }
 static int l_import(const char *name, const u8 *d, int n) { (void)name; return l_read(d,n,1) && l_received(L.ns-1); }
-static const Fmt library_fmts[] = {{"ptset", "PaintTM preset set", FM_OPEN | FM_BRUSH | FM_PALETTE, l_import, 0}, {0}};
+enum { OUT_BRUSH=LB_N+1 };
+static struct { int active,id[OUT_BRUSH+1]; Fill pat; } l_outfile;
+static int lib_set(int kind) {
+  int k=kind==LB_N?LB_BRUSH:kind;
+  int s=l_outfile.active?l_outfile.id[kind]:k==LB_COLOR?color_set:l_view[k].set;
+  if((unsigned)s<(unsigned)L.ns && L.set[s].n && (kind==LB_N || L.set[s].kind==k))return s;
+  return l_setof(k,l_nrec[k]?l_rec[k][0]:0);
+}
+static Brush b_current(void) {
+  int t=A.tool<=T_ERASER?A.tool:T_PENCIL,i=l_outfile.id[OUT_BRUSH];
+  if(l_outfile.active && (unsigned)i<(unsigned)L.n[LB_BRUSH])return L.brush[i];
+  return A.b[t];
+}
+static int l_texture(void) {
+  if(l_outfile.active)return l_outfile.pat.pattern;
+  int g=A.tool<=T_SELERASE?A.b[A.tool].grain:0;
+  return g?g:A.bucket.pattern;
+}
+static void lib_outinit(void) {
+  l_outfile.id[OUT_BRUSH]=-1;
+  l_outfile.pat=(Fill){.kind=INK_TILE,.pattern=l_texture()};
+  l_outfile.id[LB_N]=l_outfile.id[LB_BRUSH]=lib_set(LB_BRUSH);
+  l_outfile.id[LB_COLOR]=lib_set(LB_COLOR);
+}
+static void lib_outsave(int i) { l_outfile.active=1,file_save(i),l_outfile.active=0; }
+static int l_setsave(Buf *b) {
+  int s=lib_set(LB_N);
+  if(s<0)return 0;
+  return l_write(b,s),b->cap>=0;
+}
+static const Fmt library_fmts[] = {{"ptset", "PaintTM preset set", FM_OPEN | FM_SAVE | FM_BRUSH | FM_PALETTE, l_import, l_setsave}, {0}};
 static int l_budget;
 static void lib_tick(void) {
   l_budget = ui.grab <= IN_UI && !A.play ? 6 : 0;
@@ -456,7 +493,40 @@ static const char *const *lib_tip_groups(int *n) {
   }
   return groups;
 }
-static void l_stroke(Surf *s, Brush b, u32 col) {
+static void lib_pattern(R r,Fill *f) {
+  static struct { int ver,n; const char **names,**groups; } menu[2];
+  int t=f->kind==INK_TILE,k=t?LB_GRAIN:LB_GRAD,n=L.n[k],shift=t?-1:2,cur=0;
+  __typeof__(*menu) *m=&menu[t];
+  if(m->ver!=l_version || m->n!=n) {
+    if(ui.pop && ui.pl==m->names)ui.pop=0;
+    m->names=realloc(m->names,(n+2)*sizeof *m->names);
+    m->groups=realloc(m->groups,(n+2)*sizeof *m->groups);
+    m->n=n,m->ver=l_version;
+    if(!t)m->names[0]="Ink to paper",m->names[1]="Active gradient",m->groups[0]=m->groups[1]=0;
+    for(int i=t;i<n;i++) {
+      Set *s=L.set+l_setof(k,i);
+      const char *g=s->name;
+      if(t && !s->user && i<LEN(b_grains))
+        g=i<12?"Surfaces/Paper":i<20?"Surfaces/Fabric":i<34?"Surfaces/Natural":i<40?"Screens":i<45?"Texture":"Dither";
+      m->names[i+shift]=l_name(k,i),m->groups[i+shift]=g;
+    }
+  }
+  if(t) {
+    for(int i=1;i<n;i++)if(L.grain[i].id==f->pattern){cur=i-1;break;}
+  } else if(f->ramp.kind>=P_LINEAR || (!f->ramp.kind && A.fill.kind>=P_LINEAR)) {
+    cur=1;
+    if(f->ramp.kind>=P_LINEAR)FR(i,n)
+      if(!memcmp(&f->ramp,&L.grad[i].p,sizeof(Paint))){cur=i+2;break;}
+  }
+  int i=u_groupcombo(r,m->names,m->groups,n+shift,cur);
+  if(i<0)return;
+  if(t)f->pattern=L.grain[i+1].id;
+  else {
+    f->ramp=i>=2?L.grad[i-2].p:(Paint){.kind=i?P_NONE:P_SOLID};
+    f->radial=(i==1?A.fill.kind:f->ramp.kind)==P_RADIAL;
+  }
+}
+static void l_stroke(Surf *s,Brush b,u32 col,float scale) {
   int w = s->w, h = s->h; V p[25]; float a[25], pad = MIN(w * .15f, h * .24f);
   u32 bg = b.mode == B_SCREEN || b.mode == B_LUMI || r_lum(r_in(col)) > 222 || b.tool == T_ERASER ? HX(0x374c66) : ~0u;
   if (b.tip && tip_get(b.tip)->c && !b.jhue && b.space>.5f) {
@@ -489,7 +559,7 @@ static void l_stroke(Surf *s, Brush b, u32 col) {
     float y = path == 0 ? .5f - .27f*sinf(t+.28f) : path == 1 ? .76f - .49f*x - .18f*sinf(t+.23f) : path == 2 ? .52f + .25f*cosf(t*1.4f) : .31f + .42f*x + .21f*sinf(t+.24f);
     p[i] = (V){pad+(w-2*pad)*x,h*y}, a[i] = .27f+.73f*sinf(3.141593f*x);
   }
-  b.size = CL(b.size * ui.k, MIN(2 * ui.k, b.size), h * .4f / (1 + b.scatter));
+  b.size = CL(b.size * scale, MIN(2 * scale, b.size), h * .4f / (1 + b.scatter));
   brush_stroke(s, &b, p, a, LEN(p), col);
   if (b.tool != T_ERASER) {
     int peak = 0; FR(i,w*h) if ((s->p[i]>>24) > peak) peak = s->p[i]>>24;
@@ -588,7 +658,7 @@ static void l_sample(R r,const Brush *b,u32 col,int live) {
     u32 *p=realloc(s->p,(size_t)w*h*4); if (!p) return;
     *s=(Surf){p,w,h,{0,0,w,h}};
     if (live) l_live(s,*b,col,tool,ratio);
-    else l_stroke(s,*b,col);
+    else l_stroke(s,*b,col,ui.k);
     cache[j].key=key;
   }
   cache[j].used=++turn;
@@ -778,17 +848,22 @@ static void l_presets(void) {
   }
 }
 static void l_capture(int mode) {
-  int k = MAX(1, (MAX(D.w,D.h) + B_SIDE * 2 - 1) / (B_SIDE * 2));
-  Surf s = r_surf((D.w + k - 1) / k, (D.h + k - 1) / k); R b = {s.w,s.h};
-  render_sym(D.cur, D.f, (M){1.f/k,0,0,1.f/k}, 1, &s);
+  R box=D.sel?r_maskbox(D.sel):CANVAS;
+  int w=box.x1-box.x0,h=box.y1-box.y0;
+  if(empty(box))return toast("Select an area first");
+  int k=MAX(1,(MAX(w,h)+B_SIDE*2-1)/(B_SIDE*2));
+  Surf s=r_surf((w+k-1)/k,(h+k-1)/k); R b={s.w,s.h};
+  if(!s.p)return toast("Not enough memory to sample the drawing");
+  render_sym(D.cur,D.f,(M){1.f/k,0,0,1.f/k,-box.x0/(float)k,-box.y0/(float)k},1,&s);
   FR(y, s.h) FR(x, s.w) {
-    u32 *p = &s.p[y*s.w+x]; int a = D.sel ? D.sel[y*k*D.w+x*k] : 255;
+    u32 *p = &s.p[y*s.w+x]; int a = D.sel ? D.sel[(box.y0+y*k)*D.w+box.x0+x*k] : 255;
     if ((*p = scale8(*p,a))) b.x0 = MIN(x,b.x0), b.y0 = MIN(y,b.y0), b.x1 = MAX(x+1,b.x1), b.y1 = y+1;
   }
   if (empty(b)) { free(s.p), toast("Draw or select a shape first"); return; }
+  if(mode>=5)b=(R){0,0,s.w,s.h};
   Img m = {s.p,b.x1-b.x0,b.y1-b.y0};
   FR(y,m.h) FR(x,m.w) m.p[y*m.w+x] = unpremul(s.p[(y+b.y0)*s.w+x+b.x0]);
-  lib_image(mode, u_f("%s %d", mode == 3 ? "Tip" : mode == 4 ? "Stamp" : "Texture", L.n[mode == 5 ? LB_GRAIN : LB_BRUSH]+1), &m);
+  lib_image(mode, u_f("%s %d", mode == 3 ? "Tip" : mode == 4 ? "Stamp" : "Texture", L.n[mode >= 5 ? LB_GRAIN : LB_BRUSH]+1), &m);
 }
 static Item l_current(int k) {
   Item x = {0}; Brush b = A.b[A.tool <= T_ERASER ? A.tool : T_PENCIL]; const char *name = "Preset";
@@ -899,6 +974,38 @@ static int l_score(int k,int i,const char *search) {
   return rank;
 }
 static int l_byrank(const void *a,const void *b) { return *(const int *)a-*(const int *)b; }
+static void lib_outopts(R r,const Fmt *f) {
+  static const char *const names[]={"Brushes","Swatches","Gradients","Patterns","Styles","Canvas sizes","Set","Brush"};
+  int k=!strcmp(f->ext,"ptset")?LB_N:f->flags&FM_PALETTE?LB_COLOR:!strcmp(f->ext,"pat")?LB_GRAIN:
+    !strcmp(f->ext,"bundle") || !strcmp(f->ext,"brushset")?LB_BRUSH:OUT_BRUSH;
+  u_text(u_cut(&r,'l',ui.big?86:68),k==LB_COLOR?"Palette":k==LB_GRAIN?"Pattern":k==LB_BRUSH?"Brush set":names[k],0,TXT);
+  if(k==LB_GRAIN)return lib_pattern(r,&l_outfile.pat);
+  static Browser b;
+  int single=k==OUT_BRUSH,sel=l_outfile.id[k],cur=0;
+  if(b.version!=l_version || b.set!=k || !b.count) {
+    if(ui.pop && ui.pl==b.menu)ui.pop=0;
+    int n=single?L.n[LB_BRUSH]+1:L.ns;
+    b.set=k,b.version=l_version,b.count=single;
+    b.opt=realloc(b.opt,n*sizeof *b.opt),b.menu=realloc(b.menu,n*sizeof *b.menu);
+    b.groups=realloc(b.groups,n*sizeof *b.groups),b.titles=realloc(b.titles,n*sizeof *b.titles);
+    if(single)b.menu[0]="Current brush",b.groups[0]=0,b.opt[0]=-1;
+    FR(i,L.ns) {
+      Set *t=L.set+i;
+      if(!t->n || (k!=LB_N && t->kind!=(single?LB_BRUSH:k)))continue;
+      const char *path=l_path(t);
+      FR(j,single?t->n:1) {
+        int a=b.count++,v=t->first+j;
+        char *g=b.titles[a];
+        if(single)snprintf(g,112,"%s%s%s",path,*path?"/":"",t->name);
+        else snprintf(g,112,"%s%s%s",k==LB_N?names[t->kind]:"",k==LB_N && *path?"/":"",path);
+        b.menu[a]=single?l_name(LB_BRUSH,v):t->name,b.groups[a]=g,b.opt[a]=single?v:i;
+      }
+    }
+  }
+  FR(i,b.count)if(b.opt[i]==sel)cur=i;
+  int i=u_groupcombo(r,b.menu,b.groups,b.count,cur);
+  if(i>=0)l_outfile.id[k]=b.opt[i];
+}
 static void l_options(int k, Browser *v) {
   if (v->version != l_version) {
     int n = L.ns + 3; v->version = l_version, v->changed = 1;
@@ -942,7 +1049,10 @@ static void l_thumb(int k, int i, R r) {
     }
     if (!u_show(r, 1+g) || (g && !b_ready(1,g))) return;
     const Tip *t = grain_get(g); R z = isect(r, ui.s.clip);
-    for (int y = z.y0; y < z.y1; y++) for (int x = z.x0; x < z.x1; x++) ui.s.p[y*ui.w+x] = mix(~0u,HX(0x253f5f),t->a[(y-r.y0)%t->h*t->w+(x-r.x0)%t->w]);
+    for (int y = z.y0; y < z.y1; y++) for (int x = z.x0; x < z.x1; x++) {
+      int j=(y-r.y0)%t->h*t->w+(x-r.x0)%t->w;
+      ui.s.p[y*ui.w+x]=t->c?over(((x^y)&4)?~0u:HX(0xdbe3ec),premul(t->c[j])):mix(~0u,HX(0x253f5f),t->a[j]);
+    }
     return;
   }
   if (k==LB_STYLE) { l_badge(r,L.style+i); return; }
@@ -958,6 +1068,7 @@ static void l_thumb(int k, int i, R r) {
 }
 static int l_on(int k, int i) {
   if (k == LB_BRUSH) return A.tool<=T_ERASER && l_active[A.tool]==i;
+  if(k==LB_GRAIN && A.tool==T_BUCKET && !u_vectorgrid())return A.bucket.kind==INK_TILE && A.bucket.pattern==L.grain[i].id;
   if (k == LB_GRAIN) return A.tool <= T_SELERASE && A.b[A.tool].grain == L.grain[i].id;
   if (k == LB_COLOR) return u_getcol(ui.tgt) == L.color[i].c;
   if (k == LB_CANVAS) { Canvas *v = L.canvas+i; return v->w == ui.dv[0] && v->h == ui.dv[1] && (int)v->fps == ui.dv[2] && v->bg == (u32)ui.dv[3]; }
@@ -1020,7 +1131,7 @@ static void l_png(Brush b,int grain) {
   u8 *tmp=0; Tip t=grain?*grain_get(b.grain):b_tip(b,&tmp);
   Img m={malloc((size_t)t.w*t.h*4),t.w,t.h}; Buf f={0};
   if (m.p) {
-    FR(i,t.w*t.h) m.p[i]=t.c?unpremul(t.c[i]):grain?0xff000000u+0x10101u*(255-t.a[i]):(u32)t.a[i]<<24;
+    FR(i,t.w*t.h) m.p[i]=grain?b_pattern(&t,i):t.c?unpremul(t.c[i]):(u32)t.a[i]<<24;
     png_write(&f,&m);
     if (f.cap>=0 && f.n) host_save(u_f("%s.png",*b.name?b.name:"Brush"),f.p,f.n);
   }

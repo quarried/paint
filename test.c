@@ -124,6 +124,78 @@ static void fills(void) {
   undo(),A.hardedge=0,A.tol=32;
   puts("Flood spans, gap repair, soft fill and folder opacity passed");
 }
+static void patterns(void) {
+  doc_new(173,67),u_tool(T_BUCKET);
+  u32 p[15],fg=A.col[0]=HX(0xa62448),bg=A.col[1]=HX(0x1e689d);
+  Buf b={0};
+  FR(k,3) {
+    FR(i,15)p[i]=k?RGBA(i*13,i*11,217,k==1?255:18*i):0xff000000u+0x10101u*i;
+    int id=b_img(&(Img){p,5,3},IT_DARK,1);
+    assert(id);
+    A.bucket=r_plain,A.bucket.pattern=id,A.bucket.kind=INK_TILE;
+    const Buf *v=l_pack(1,id);
+    assert(v->n && l_unpack(1,v->p,v->n)==id);
+    assert(a_patwrite(&b) && a_pat("Adobe.pat",b.p,b.n) && L.grain[L.n[LB_GRAIN]-1].id==id);
+    b.n=0;
+    assert(k_gpat(&b) && k_gimp("GIMP.pat",b.p,b.n) && L.grain[L.n[LB_GRAIN]-1].id==id);
+    b.n=0,ui.fly=ui.sheet=0;
+    ras_down(2,1,1),ras_up();
+    FR(y,D.h)FR(x,D.w)assert(pixel(x,y)==premul(p[y%3*5+x%5]));
+    undo();
+  }
+  free(b.p);
+  A.bucket.x=-13,A.bucket.y=4,A.bucket.local=1;
+  D.sel=r_mask(0);
+  for(int y=7;y<29;y++)for(int x=3;x<136;x++)D.sel[y*D.w+x]=255;
+  int top=r_top;
+  app_key(K_BACK,MOD_SHIFT,1);
+  assert(ui.dlg==DLG_FILL);
+  u_fillpreview(1);
+  FR(y,D.h)FR(x,D.w)assert(pixel(x,y)==(D.sel[y*D.w+x]?premul(p[(y-2)%3*5+x%5]):0));
+  u_fillpreview(0),u_close(0);
+  assert(!pixel(17,9) && r_top==top);
+  app_key(K_DEL,MOD_ALT,1);
+  assert(pixel(5,7)==fg && !pixel(5,6));
+  app_key(K_BACK,MOD_CTRL,1);
+  assert(pixel(5,7)==bg && !pixel(5,6));
+  undo(),undo();
+  A.bucket=r_plain,A.bucket.kind=INK_GRAD;
+  u_do(UC_FILL),u_close(1);
+  assert(pixel(3,10)==fg && pixel(135,10)==bg);
+  undo(),r_unmask(D.sel),D.sel=0,r_solid(0),lay_mask(MASK_SET);
+  assert(LY.mask && LY.medit);
+  memset(LY.mask,0,12);
+  A.bucket=r_plain,A.bucket.kind=INK_BG;
+  ras_down(15,1,1),ras_up();
+  FR(i,D.w*D.h)assert(!LY.mask[i]);
+  undo();
+  assert(!LY.mask[1] && LY.mask[14]==255 && pixel(15,1)==fg);
+  ras_down(2,0,1),ras_up();
+  assert(!LY.mask[1] && LY.mask[14]==255);
+  undo();
+  u_tool(T_GRAD),ras_down(.5f,.5f,1),ras_move(100.5f,.5f,1),ras_up();
+  assert(LY.mask[0]==255 && abs(LY.mask[50]-128)<2 && !LY.mask[101] && pixel(10,0)==fg);
+  undo();
+  assert(!LY.mask[1] && LY.mask[14]==255);
+  u_do(UC_FILL),u_fillpreview(1),u_close(0);
+  assert(!LY.mask[1] && LY.mask[14]==255 && pixel(14,0)==fg);
+  redo();
+  assert(LY.mask[0]==255 && !LY.mask[101]);
+  lay_add(L_VECTOR),lay_mask(MASK_SET);
+  assert(u_masking(T_BUCKET) && u_choice(T_GRAD)==T_GRAD);
+  r_solid(1);
+  assert(!LY.mask[101] && LY.kind==L_VECTOR);
+  undo(),lay_add(L_FOLDER),lay_mask(MASK_SET),r_solid(1);
+  assert(!LY.mask[101] && LY.kind==L_FOLDER);
+  doc_new(257,192),A.bucket=r_plain,r_solid(1);
+  Cel *c=key_cur()->c;
+  assert(c->t[0] && c->t[0]==c->t[TW+1]);
+  tile_own(c,1,1)[0]=fg;
+  assert(pixel(0,0)==bg && pixel(64,64)==fg);
+  undo(),redo();
+  assert(pixel(0,0)==bg && pixel(64,64)==fg);
+  puts("Pattern colour, repeat, fills, selection, layer mask and undo passed");
+}
 static void refinement(void) {
   doc_new(207,119),u_tool(T_RECTSEL);
   int x=99,y=62;
@@ -430,6 +502,6 @@ static void exchange(void) {
 int main(void) {
   app_boot(1280,800,1,0);
   FR(i,3)app_frame(16*i);
-  input(),pixels(),marquee(),fills(),refinement(),adjustments(),filtering(),stamps(),paths(),artwork(),illustrator(),studios(),exchange();
+  input(),pixels(),marquee(),fills(),patterns(),refinement(),adjustments(),filtering(),stamps(),paths(),artwork(),illustrator(),studios(),exchange();
   return 0;
 }

@@ -4,7 +4,7 @@ enum { PEN_X, PEN_Y, PEN_P, PEN_DWELL, PEN_TILT, PEN_LEAN, PEN_TWIST };
 #define R_PUSH(p, n, ...) ((n) & ((n) - 1) ? (void)0 : (void)((p) = realloc(p, sizeof *(p) * (size_t)((n) ? 2 * (n) : 1))), (p)[(n)++] = (__VA_ARGS__))
 #define RR(r, g) ((R){(r).x0 - (g), (r).y0 - (g), (r).x1 + (g), (r).y1 + (g)})
 #define CANVAS ((R){0, 0, D.w, D.h})
-enum { O_NONE, O_STROKE, O_SEL, O_GRAD, O_PICK, O_XF, O_FILT };
+enum { O_NONE, O_STROKE, O_SEL, O_GRAD, O_PICK, O_XF, O_FILT, O_FILL };
 static struct {
   int k, tool, mods, ctx[3], stale;
   Doc back;
@@ -12,6 +12,7 @@ static struct {
   V p0, p1, q[4], q0[4]; int h; R box, last, limit; u32 *img, *sim;
   int kind; float a, b, c3;
   u8 *draft; int cap; u32 stamp;
+  const u8 *under;
 } r_op;
 static void r_flush(void), r_insert(int at, Layer l); static Layer r_layer(int kind, int depth);
 
@@ -119,11 +120,13 @@ static void doc_new(int w, int h) {
 }
 
 static Key *key_at(Layer *l, int f) { int a = 0, b = l->nk; while (a < b) { int m = (a + b) / 2; if (l->k[m].f <= f) a = m + 1; else b = m; } return a ? l->k + a - 1 : 0; }
-static int r_editable(void) {
-  if (D.lay < 0 || D.lay >= CS.nl || LY.kind == L_FOLDER) return 0;
+static int r_canedit(int mask) {
+  if (D.lay < 0 || D.lay >= CS.nl || (!mask && LY.kind == L_FOLDER)) return 0;
   for (int i = D.lay, d = 999; i < CS.nl; i++) if (CS.l[i].depth < d) { d = CS.l[i].depth; if (!CS.l[i].vis || CS.l[i].lock) return 0; }
   return 1;
 }
+static int r_editable(void) { return r_canedit(0); }
+static int r_canfill(void) { return r_canedit(LY.medit && LY.mask) && (LY.kind!=L_VECTOR || (LY.medit && LY.mask)); }
 static Key *key_cur(void) {
   if (!r_editable()) return 0;
   Key *k = key_at(&LY, D.f);
@@ -389,14 +392,23 @@ static M r_keymatrix(void) {
 static void r_matrix(void) { r_op.m = r_keymatrix(), r_op.mi = inv(r_op.m); }
 static int r_begin(int kind, int vec) {
   ras_commit();
-  if (!r_editable()) return toast("This layer is locked, hidden or a folder"), 0;
-  if (LY.kind == L_VECTOR && !vec) return toast("This is a vector layer: rasterise it or pick a raster layer"), 0;
-  r_op.back=r_snapshot(); Key *k = key_cur();
+  int mask=(kind==O_GRAD || kind==O_FILL) && LY.medit && LY.mask;
+  if(!r_canedit(mask))return toast("This layer is locked, hidden or a folder"),0;
+  if (LY.kind == L_VECTOR && !vec && !mask) return toast("This is a vector layer: rasterise it or pick a raster layer"), 0;
+  u8 *copy=mask?r_mask(LY.mask):0;
+  if(mask && !copy)return toast("Not enough memory to fill the mask"),0;
+  r_op.back=r_snapshot();
   r_op.k = kind, r_op.tool = A.tool, r_op.mods = A.mods, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f;
+  if(mask) {
+    r_op.under=LY.mask,r_unmask(LY.mask),LY.mask=copy,LY.mhide=0,r_op.m=r_op.mi=ID;
+    return dirty_all(),1;
+  }
+  Key *k = key_cur();
   return r_matrix(), r_op.src = cel_ref(k->c), r_op.c = cel_own(k), 1;
 }
 static void r_restore(R b) {
   b = isect(b, CANVAS); if (empty(b)) return;
+  if(r_op.under)return (void)memcpy(LY.mask,r_op.under,(size_t)D.w*D.h);
   for (int y = b.y0 / TS; y <= (b.y1 - 1) / TS; y++) for (int x = b.x0 / TS; x <= (b.x1 - 1) / TS; x++) { Tile **t = r_op.c->t + y * TW + x, *s = r_op.src->t[y * TW + x]; if (*t != s) r_drop(*t), *t = r_ref(s); }
 }
 static const u8 *r_cov(const u8 *mask, int x, int y, int n, u8 *buf) {
@@ -676,6 +688,7 @@ typedef struct {
   u32 *p,key;
   const Cel *cel;
   int dx,dy,gw,gh,tol,edge,skip;
+  const u8 *mask;
 } Flood;
 typedef struct { int x,e,y; } Span;
 static inline const Tile *r_floodtile(const Flood *f,int x,int y) {
@@ -684,6 +697,7 @@ static inline const Tile *r_floodtile(const Flood *f,int x,int y) {
 }
 static inline u32 r_read(const Flood *f,int x,int y) {
   if(f->p)return f->p[y*D.w+x];
+  if(f->mask)return f->mask[y*D.w+x];
   x-=f->dx,y-=f->dy;
   const Tile *t=r_floodtile(f,x,y);
   return t?t->px[y%TS*TS+x%TS]:0;
@@ -763,6 +777,10 @@ static void r_compare(u8 *restrict d,const u32 *restrict p,int n,u32 key,int tol
 }
 static void r_candidates(const Flood *f,u8 *ok) {
   if(f->p)return r_compare(ok,f->p,D.w*D.h,f->key,f->tol);
+  if(f->mask) {
+    FR(i,D.w*D.h)ok[i]=abs(f->mask[i]-(int)f->key)<=f->tol?255:0;
+    return;
+  }
   memset(ok,r_diff(0,f->key)<=f->tol?255:0,D.w*D.h);
   FR(y,f->gh)FR(x,f->gw) {
     const Tile *t=f->cel->t[y*f->gw+x];
@@ -795,14 +813,15 @@ static u8 *r_flood(float fx,float fy,u32 *key,R *box) {
   Flood f={.tol=A.tol,.edge=A.hardedge?0:src==D.lay?1:2};
   Layer *l=src>=0?CS.l+src:0;
   M m;float a;Cel *c;
-  if(l && l->kind==L_RASTER && (l->mhide || !l->mask) && !l->nfx && !r_onion && fx_stage.layer!=l &&
+  if(src==D.lay && LY.medit && LY.mask)f.mask=LY.mask,f.edge=0;
+  else if(l && l->kind==L_RASTER && (l->mhide || !l->mask) && !l->nfx && !r_onion && fx_stage.layer!=l &&
      key_eval(l,D.f,&c,&m,&a) && c->t && a==1 && r_int(m)) {
     f.cel=c,f.gw=GRID(c)&65535,f.gh=GRID(c)>>16;
     f.dx=roundf(CL(m.e,-1e7f,1e7f)),f.dy=roundf(CL(m.f,-1e7f,1e7f));
   } else f.p=r_sample(src);
   u8 *ok=0,*lim=0;
   f.m=r_mask(0);
-  if(!f.m || (!f.p && !f.cel))goto fail;
+  if(!f.m || (!f.p && !f.cel && !f.mask))goto fail;
   f.key=*key=r_read(&f,x,y);
   int gap=A.contig?(A.gap+1)/2:0;
   f.skip=!gap && f.cel && r_diff(0,f.key)<=f.tol;
@@ -846,21 +865,152 @@ static int r_full(const u8 *p,int n) {
   FR(i,n)a&=p[i];
   return a==255;
 }
-static void r_fill(const u8 *mask,const Paint *p,u32 key,R box) {
-  if(D.sel)box=isect(box,r_maskbox(D.sel));
+static const Fill r_plain={.opacity=100,.scale=100,.pattern=37};
+typedef struct {
+  const Tip *tip;
+  M g;
+  int kind,smooth,pot,opaque;
+  const u32 *rgba;
+  float opacity;
+  F4 ramp[257];
+} Ink;
+static Paint r_gradient(int mask) {
+  return A.fill.kind>=P_LINEAR?A.fill:(Paint){.kind=P_LINEAR,.c={mask?~0u:A.col[0],mask?0xff000000:A.col[1]}};
+}
+static Paint r_paint(Fill f,R b,int mask) {
+  u32 fg=mask?~0u:A.col[0],bg=mask?0xff000000:A.col[1];
+  Paint p={.kind=P_SOLID,.c={f.kind==INK_BG?bg:fg,bg},.g=ID};
+  if(f.kind<INK_GRAD)return p;
+  float a=f.angle*.01745329252f,c=cosf(a),s=sinf(a);
+  if(f.angle%90==0)c=roundf(c),s=roundf(s);
+  if(f.kind==INK_TILE) {
+    float k=MAX(f.scale,1)*.01f;
+    p.g=(M){k*c,k*s,-k*s,k*c,f.x+(f.local?b.x0:0),f.y+(f.local?b.y0:0)};
+  } else {
+    p=f.ramp.kind>=P_LINEAR?f.ramp:f.ramp.kind?p:r_gradient(mask);
+    p.kind=f.radial?P_RADIAL:P_LINEAR;
+    float x=(b.x0+b.x1)*.5f,y=(b.y0+b.y1)*.5f,w=MAX(1,b.x1-b.x0-1),h=MAX(1,b.y1-b.y0-1);
+    if(p.kind==P_LINEAR) {
+      float d=w*fabsf(c)+h*fabsf(s);
+      p.g=(M){d*c,d*s,-d*s,d*c,x-d*c*.5f,y-d*s*.5f};
+    } else p.g=(M){w*.5f,0,0,h*.5f,x,y};
+  }
+  return p;
+}
+static inline F4 r_pm(F4 v) { float a=v[3]/255;v[3]=255;return v*a; }
+static void r_ink(Ink *z,const Paint *p,Fill f,M m) {
+  z->g=mul(inv(p->g),m),z->kind=p->kind,z->opacity=f.opacity*.01f;
+  z->tip=f.kind==INK_TILE?grain_get(f.pattern):0;
+  if(z->tip) {
+    z->smooth=f.smooth && !r_int(z->g),z->rgba=f.colour?0:z->tip->c;
+    int w=z->tip->w,h=z->tip->h;
+    z->pot=!((w&(w-1)) | (h&(h-1)));
+    z->opaque=!z->rgba && (!f.colour || (f.colour==1 && (p->c[0]&p->c[1])>>24==255));
+    if(!z->rgba) {
+      F4 fg=r_in(p->c[0]),bg=r_in(p->c[1]);
+      FR(i,256) {
+        float a=i/255.f; F4 c=fg;
+        if(!f.colour)c=r_all(255-i),c[3]=255;
+        else if(f.colour==1)c=bg+(fg-bg)*a;
+        else c[3]*=a;
+        z->ramp[i]=z->smooth?r_pm(c):c;
+      }
+    }
+  } else {
+    Paint flat=*p;
+    flat.kind=MIN(p->kind,P_LINEAR);
+    FR(i,p->kind>=P_LINEAR?257:1)z->ramp[i]=r_in(paint_at(&flat,ID,i/255.f,0));
+  }
+}
+static inline F4 r_dye(const Ink *z,int i) {
+  return z->rgba?r_in(z->rgba[i]):z->ramp[z->tip->a[i]];
+}
+static inline F4 r_linear(const Ink *z,int i) {
+  return z->rgba?r_pm(r_in(z->rgba[i])):z->ramp[z->tip->a[i]];
+}
+static inline int r_mod(int a,int n) { int j=a%n;return j<0?j+n:j; }
+static inline F4 r_inkat(const Ink *z,float x,float y) {
+  V v=app(z->g,(V){x,y});
+  if(z->tip) {
+    int w=z->tip->w,h=z->tip->h;
+    float a=v.x-.5f*z->smooth,b=v.y-.5f*z->smooth;
+    if(!(fabsf(a)<2e9f && fabsf(b)<2e9f))return r_all(0);
+    int u=(int)floorf(a),q=(int)floorf(b);
+    int i=z->pot?u&(w-1):r_mod(u,w),j=z->pot?q&(h-1):r_mod(q,h);
+    if(!z->smooth)return r_dye(z,j*w+i);
+    a-=floorf(a),b-=floorf(b);
+    int k=i+1==w?0:i+1,l=j+1==h?0:j+1;
+    F4 c=(r_linear(z,j*w+i)*(1-a)+r_linear(z,j*w+k)*a)*(1-b)+
+      (r_linear(z,l*w+i)*(1-a)+r_linear(z,l*w+k)*a)*b;
+    if(z->opaque)return c[3]=255,c;
+    float t=c[3];
+    if(t>0)c*=255/t,c[3]=t;
+    return c;
+  }
+  if(z->kind<P_LINEAR)return z->ramp[0];
+  float t=z->kind==P_LINEAR?v.x:sqrtf(v.x*v.x+v.y*v.y);
+  t=CL(t,0.f,1.f)*255;
+  int k=(int)t;
+  return z->ramp[k]+(z->ramp[k+1]-z->ramp[k])*(t-k);
+}
+static int r_covered(const u8 *m,int x,int y) {
+  if(x<0 || y<0 || x>D.w-TS || y>D.h-TS)return 0;
+  if(m || D.sel)FR(i,TS) {
+    int j=(y+i)*D.w+x;
+    if((m && !r_full(m+j,TS)) || (D.sel && !r_full(D.sel+j,TS)))return 0;
+  }
+  return 1;
+}
+static void r_applyfill(const u8 *mask,const Paint *p,u32 key,R box,Fill f) {
   if(empty(box))return;
-  M g=mul(inv(p->g),r_op.m);
+  Ink z;r_ink(&z,p,f,r_op.m);
+  if(r_op.under) {
+    for(int y=box.y0;y<box.y1;y++)for(int x=box.x0;x<box.x1;x++) {
+      int i=y*D.w+x;
+      if((mask && !mask[i]) || (D.sel && !D.sel[i]))continue;
+      F4 c=r_inkat(&z,x+.5f,y+.5f);
+      float a=z.opacity*c[3]/255,o=r_op.under[i];
+      if(mask)a*=mask[i]/255.f;
+      if(D.sel)a*=D.sel[i]/255.f;
+      LY.mask[i]=o+(r_lum(c)-o)*a+.5f;
+    }
+    return dirty(box);
+  }
   R b=isect(r_bbox(r_op.mi,box),CANVAS);
   if(empty(b))return;
-  F4 ramp[257],kc=r_in(key);
+  F4 kc=r_in(key);
   u8 b0[TS],b1[TS],full[TS];
   memset(full,255,TS);
-  int fast=p->kind==P_SOLID && p->c[0]>>24==255 && !LY.alock,soft=mask && A.feather>0;
-  Paint flat=*p;
-  flat.kind=MIN(p->kind,P_LINEAR);
-  FR(i,p->kind>=P_LINEAR?257:1)ramp[i]=r_in(paint_at(&flat,ID,i/255.f,0));
+  int fast=!z.tip && p->kind==P_SOLID && p->c[0]>>24==255 && !LY.alock && f.opacity==100;
+  int soft=mask && A.feather>0,repeat=z.tip && r_int(z.g) && fabsf(z.g.e)<1e8f && fabsf(z.g.f)<1e8f;
+  enum { SLOTS=IMG_MAX/TS };
+  struct { const Tile *from; Tile *to; } cache[SLOTS];
+  int nx=0,ny=1;
+  if(r_int(r_op.m) && fabsf(r_op.m.e)<1e8f && fabsf(r_op.m.f)<1e8f) {
+    if(!z.tip) {
+      if(p->kind==P_SOLID)nx=1;
+      else if(p->kind==P_LINEAR && !z.g.c)nx=TW;
+      else if(p->kind==P_LINEAR && !z.g.a)nx=1,ny=TH;
+    } else if(repeat || (!z.g.c && !z.g.b && z.g.a==z.g.d && (z.g.a==.5f || z.g.a==.25f || z.g.a==.125f))) {
+      int k=repeat?1:(int)(1/z.g.a),w=k*z.tip->w,h=k*z.tip->h;
+      nx=w/MIN(TS,w&-w),ny=h/MIN(TS,h&-h);
+    }
+  }
+  if(nx*ny>SLOTS)nx=0;
+  if(nx)memset(cache,0,nx*ny*sizeof *cache);
   for(int ty=b.y0/TS;ty*TS<b.y1;ty++)for(int tx=b.x0/TS;tx*TS<b.x1;tx++) {
-    const Tile *t=r_op.src->t[ty*TW+tx];
+    int pos=ty*TW+tx;
+    const Tile *t=r_op.src->t[pos];
+    if(!t && LY.alock)continue;
+    if(nx && tx*TS>=b.x0 && ty*TS>=b.y0 && (tx+1)*TS<=b.x1 && (ty+1)*TS<=b.y1 &&
+       r_covered(mask,tx*TS+(int)roundf(r_op.m.e),ty*TS+(int)roundf(r_op.m.f))) {
+      int i=ty%ny*nx+tx%nx;
+      if(cache[i].to && (fast || cache[i].from==t)) {
+        r_drop(r_op.c->t[pos]),r_op.c->t[pos]=r_ref(cache[i].to);
+        continue;
+      }
+      tile_own(r_op.c,tx,ty),cache[i].to=r_op.c->t[pos],cache[i].from=t;
+    }
     const u32 *in=t?t->px:r_none;
     u32 *out=0;
     int X=MAX(tx*TS,b.x0),w=MIN(tx*TS+TS,b.x1)-X;
@@ -875,16 +1025,14 @@ static void r_fill(const u8 *mask,const Paint *p,u32 key,R box) {
         FR(i,w)out[j+i]=p->c[0];
         continue;
       }
-      FR(i,w)if(m[i] && s[i]) {
-        F4 o=r_in(in[j+i]),c=ramp[0];
-        if(p->kind>=P_LINEAR) {
-          V v=app(g,(V){X+i+.5f,y+.5f});
-          float t=p->kind==P_LINEAR?v.x:sqrtf(v.x*v.x+v.y*v.y);
-          t=CL(t,0.f,1.f)*255;
-          int k=(int)t;
-          c=ramp[k]+(ramp[k+1]-ramp[k])*(t-k);
-        }
-        float a=s[i]*c[3]/65025;
+      int u=0,v=0;
+      if(repeat)u=r_mod(X+(int)roundf(z.g.e),z.tip->w),v=r_mod(y+(int)roundf(z.g.f),z.tip->h)*z.tip->w;
+      FR(i,w) {
+        int h=u;
+        if(repeat && ++u==z.tip->w)u=0;
+        if(!m[i] || !s[i])continue;
+        F4 o=r_in(in[j+i]),c=repeat?r_dye(&z,h+v):r_inkat(&z,X+i+.5f,y+.5f);
+        float a=s[i]*c[3]*z.opacity/65025;
         c[3]=255;
         if(m[i]<255) {
           if(soft)a*=m[i]/255.f;
@@ -896,6 +1044,14 @@ static void r_fill(const u8 *mask,const Paint *p,u32 key,R box) {
     }
   }
   dirty(box);
+}
+static void r_fill(const u8 *mask,const Paint *p,u32 key,R box) {
+  r_applyfill(mask,p,key,D.sel?isect(box,r_maskbox(D.sel)):box,r_plain);
+}
+static void r_pour(Fill f,const u8 *mask,u32 key,R box) {
+  if(D.sel)box=isect(box,r_maskbox(D.sel));
+  Paint p=r_paint(f,box,!!r_op.under);
+  r_applyfill(mask,&p,key,box,f);
 }
 
 typedef struct { _Alignas(16) float m[TS * TS]; float *g; F4 *c; R d; int pool; } Sk;
@@ -1336,7 +1492,7 @@ static void r_skmove(Pen q) {
 }
 static void r_skdown(float x, float y, float p) {
   int t = A.tool, mask = t <= T_ERASER && LY.medit && LY.mask;
-  if (mask && (LY.lock || !LY.vis)) return toast("This layer is locked or hidden");
+  if (mask && !r_canedit(1)) return toast("This layer is locked or hidden");
   if ((t == T_CLONE || t == T_HEAL) && (!A.source_set || (A.mods&MOD_ALT))) {
     if (x>=0 && x<D.w && y>=0 && y<D.h) A.source = (V){x,y},A.source_set = 1,ui_dirty();
     return;
@@ -1460,7 +1616,7 @@ static void r_flush(void) {
   if (r_op.k == O_FILT) r_filt();
   if (r_op.k == O_GRAD) {
     V a = r_op.p0, b = r_op.p1; float x = b.x - a.x, y = b.y - a.y; if (x * x + y * y < 1) return;
-    Paint p = A.fill.kind >= P_LINEAR ? A.fill : (Paint){.kind = P_LINEAR, .c = {A.col[0], A.col[1]}}; p.g = (M){x, y, -y, x, a.x, a.y}, r_fill(0,&p,0,CANVAS);
+    Paint p=r_gradient(!!r_op.under); p.g = (M){x, y, -y, x, a.x, a.y}, r_fill(0,&p,0,CANVAS);
   }
 }
 static void r_end(void) {
@@ -1469,6 +1625,11 @@ static void r_end(void) {
   r_skfree();
   if (r_op.c) FR(i, tiles) { Tile *t = r_op.c->t[i]; if (t && t->rc == 1 && !r_any(t->px, sizeof t->px)) r_drop(t), r_op.c->t[i] = 0; }
   cel_free(r_op.src), free(r_op.img), free(r_op.sim), free(r_op.draft), memset(&r_op, 0, sizeof r_op), r_npt = 0, ui_dirty();
+}
+static void r_solid(int bg) {
+  Fill f=r_plain;
+  f.kind=bg?INK_BG:INK_FG;
+  if(r_begin(O_FILL,0))r_pour(f,0,0,CANVAS),r_end();
 }
 static int r_polygon(void) { return r_op.k==O_SEL && r_op.h; }
 static void r_polyback(void) {
@@ -1544,7 +1705,8 @@ static void ras_down(float x, float y, float p) {
   if (t == T_PICK || (A.mods & MOD_ALT && t <= T_GRAD && t != T_SELPEN && t != T_SELERASE)) { r_op.k = O_PICK, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f, r_pickup(x, y); return; }
   if (t <= T_SELERASE || t >= T_CLONE) r_skdown(x, y, p);
   else if (t == T_BUCKET || t == T_WAND) {
-    R box={0};u32 key=0;u8 *m=t==T_WAND || r_editable()?r_flood(x,y,&key,&box):0; Paint c = {.kind = P_SOLID, .c = {A.col[0]}, .g = ID};
+    R box={0};u32 key=0;if(t==T_BUCKET && !r_canedit(LY.medit && LY.mask))return toast("This layer is locked, hidden or a folder");
+    u8 *m=r_flood(x,y,&key,&box);
     if(m && A.feather>0) {
       float f=A.feather*.6f;
       if(!r_feather(m,f))return r_unmask(m),toast("Not enough memory to feather this area");
@@ -1552,7 +1714,7 @@ static void ras_down(float x, float y, float p) {
     }
     if(t==T_WAND)r_select(m,A.mods);
     else {
-      if(m && r_begin(O_FILT,0))r_fill(m,&c,key,box),r_end();
+      if(m && r_begin(O_FILL,0))r_pour(A.bucket,m,key,box),r_end();
       r_unmask(m);
     }
   } else if (t == T_GRAD) { if (r_begin(O_GRAD, 0)) r_op.p0 = r_op.p1 = v; }

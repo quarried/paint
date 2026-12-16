@@ -86,6 +86,8 @@ typedef struct {
 } Brush;
 typedef struct { int w, h; u8 *a; u32 *c; } Tip;
 typedef struct { float press,plo,phi; } Pressure;
+enum { INK_FG,INK_BG,INK_GRAD,INK_TILE };
+typedef struct { int kind,pattern,opacity,scale,angle,colour,smooth,local,x,y,radial; Paint ramp; } Fill;
 enum { SEL_RECT,SEL_OVAL,SEL_ROUND,SEL_ROW,SEL_COLUMN,SEL_N };
 typedef struct {
   int tool; u32 col[2]; Brush b[T_ERASER + 3]; int stab;
@@ -104,6 +106,7 @@ typedef struct {
   float edge; int outline;
   int marquee,ratio,centred,polygon,hardedge;
   float corner;
+  Fill bucket;
 } App;
 enum { DEV_PEN=1,DEV_TOUCH=2,DEV_PRESSURE=4,DEV_TILT=8,DEV_TWIST=16,DEV_FORCE=32,DEV_ERASER=64 };
 enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_PRECISE = 8 };
@@ -183,6 +186,7 @@ static void sym_convert(void), sym_edit(int s), sym_place(int s, float x, float 
 
 static int tip_pick(int,int,float,float,float,float,u32);
 static const Tip *tip_get(int id), *grain_get(int id);
+static void lib_pattern(R,Fill*),l_capture(int);
 static int tip_add(const u8 *a, const u32 *c, int w, int h), grain_add(const u8 *a, int w, int h);
 static void brushes_init(void);
 
@@ -232,6 +236,8 @@ typedef struct { const char *ext, *name; int flags; int (*load)(const char *name
 static int (*host_codec)(const char *, Buf *, const Img *, int);
 static const Fmt *fmt_at(int i);
 static const char *fmt_info(const Fmt *f);
+static int lib_set(int);
+static void lib_outinit(void),lib_outopts(R,const Fmt*),lib_outsave(int);
 static int i_svg(const char *,int);
 static int fmt_bundle(const Fmt *f);
 static int file_open(const char *name, const u8 *, int n); static void file_save(int fmt);

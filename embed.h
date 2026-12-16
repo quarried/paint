@@ -23,6 +23,9 @@ static const char *fmt_info(const Fmt *f) {
   if (!strcmp(e,"pdf") || !strcmp(e,"odg") || !strcmp(e,"odp") || !strcmp(e,"fodg")) return "Document pages";
   if (!strcmp(e,"ai")) return "Legacy paths and layers";
   if (!strcmp(e,"clip")) return "Raster layers and masks";
+  if(!strcmp(e,"pat"))return "Pattern tile";
+  if(!strcmp(e,"brushset") || !strcmp(e,"bundle"))return "Brush set";
+  if(!strcmp(e,"ptset"))return "Preset set";
   if (f->flags&FM_BRUSH) return f->save?"Brush preset":"Import presets";
   if (f->flags&FM_PALETTE) return f->save?"Palette":"Import colours";
   if (f->flags&FM_FONT) return "Import typeface";

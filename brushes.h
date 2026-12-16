@@ -284,8 +284,8 @@ static int b_add(int kind, const u8 *a, const u32 *c, int w, int h) {
   if (!t.a || (c && !t.c)) return free(t.a), free(t.c), 0;
   if (f==1) { memcpy(t.a,a,z); if (c) memcpy(t.c,c,z*4); } else
   FR(y, t.h) FR(x, t.w) {
-    u32 s[5] = {0}, k = 0; for (int v = y * f; v < MIN(h, y * f + f); v++) for (int u = x * f; u < MIN(w, x * f + f); u++, k++) { size_t at = (size_t)v * w + u; s[4] += a[at]; if (c) FR(q, 4) s[q] += CH(c[at], q); }
-    t.a[(size_t)y * t.w + x] = s[4] / k; if (c) t.c[(size_t)y * t.w + x] = RGBA(s[0] / k, s[1] / k, s[2] / k, s[3] / k);
+    u32 s[5] = {0}, k = 0; for (int v = y * f; v < MIN(h, y * f + f); v++) for (int u = x * f; u < MIN(w, x * f + f); u++, k++) { size_t at = (size_t)v * w + u; s[4] += a[at]; if (c) { u32 p=kind?premul(c[at]):c[at]; FR(q, 4) s[q] += CH(p, q); } }
+    t.a[(size_t)y * t.w + x] = s[4] / k; if (c) { u32 p=RGBA(s[0] / k, s[1] / k, s[2] / k, s[3] / k); t.c[(size_t)y * t.w + x]=kind?unpremul(p):p; }
   }
   u32 g = 2166136261u ^ t.w; for (size_t j = 0; j < z; j++) g = (g ^ t.a[j]) * 16777619u, g = c ? (g ^ t.c[j]) * 16777619u : g;
   while (i < b_store[kind].n && !(b_store[kind].hash[i] == g && b_store[kind].t[i].w == t.w && b_store[kind].t[i].h == t.h && !b_store[kind].t[i].c == !c && !memcmp(b_store[kind].t[i].a, t.a, z) && (!c || !memcmp(b_store[kind].t[i].c, t.c, z * 4)))) i++;
@@ -414,12 +414,12 @@ static void brushes_init(void) {
 enum { IT_AUTO, IT_DARK, IT_LIGHT, IT_ALPHA, IT_COLOR };
 static int b_img(const Img *m, int how, int grain) {
   if (!m->p || !z_dim(m->w, m->h)) return 0;
-  int al = 0, ch = 0, n = m->w * m->h; u8 *a = malloc((size_t)n); u32 *c = 0; if (!a) return 0;
-  FR(i, n) { u32 p = m->p[i]; al |= p >> 24 < 250, ch += p >> 24 > 99 && MAX(CH(p, 0), MAX(CH(p, 1), CH(p, 2))) - MIN(CH(p, 0), MIN(CH(p, 1), CH(p, 2))) > 24; }
+  int al = 0, ch = 0, rgb=0, n = m->w * m->h; u8 *a = malloc((size_t)n); u32 *c = 0; if (!a) return 0;
+  FR(i, n) { u32 p = m->p[i]; al |= p >> 24 < 250, rgb |= (p&0xffffff)!=0x10101*(p&255) || p>>24<255, ch += p >> 24 > 99 && MAX(CH(p, 0), MAX(CH(p, 1), CH(p, 2))) - MIN(CH(p, 0), MIN(CH(p, 1), CH(p, 2))) > 24; }
   if (how == IT_AUTO) how = ch > n / 50 ? IT_COLOR : al ? IT_ALPHA : IT_DARK;
   FR(i, n) { u32 p = m->p[i]; int l = (CH(p, 0) * 77 + CH(p, 1) * 150 + CH(p, 2) * 29) >> 8; a[i] = (how == IT_DARK ? 255 - l : how == IT_LIGHT ? l : 255) * (p >> 24) / 255; }
-  if (how == IT_COLOR && !grain) { c = malloc((size_t)n * 4); if (!c) return free(a), 0; FR(i, n) c[i] = premul(m->p[i]); }
-  int id = grain ? grain_add(a, m->w, m->h) : tip_add(a, c, m->w, m->h);
+  if (!grain && how == IT_COLOR) { c = malloc((size_t)n * 4); if (!c) return free(a), 0; FR(i, n) c[i] = premul(m->p[i]); }
+  int id = b_add(grain,a,grain && rgb?m->p:c,m->w,m->h);
   return free(a), free(c), id;
 }
 static Brush b_new(const char *name, float size, int tip) {
@@ -435,7 +435,11 @@ static void b_bound(Brush *b) {
   FR(i,LEN(x)) *x[i]=c_unit(*x[i]);
 }
 static void b_push(Buf *buf, Brush b) { b_bound(&b); size_t n=strlen(b.name); memset(b.name+n,0,sizeof b.name-n); if (buf->n<65535*(int)sizeof b) put(buf,&b,sizeof b); else buf->cap=-1; }
-static Brush b_current(void) { return A.b[A.tool<=T_ERASER?A.tool:T_PENCIL]; }
+static u32 b_pattern(const Tip *t,int i) { return t->c?t->c[i]:0xff000000u+0x10101u*(255-t->a[i]); }
+static const char *b_surface(int id) {
+  FR(i,L.n[LB_GRAIN])if(L.grain[i].id==id && *L.grain[i].name)return L.grain[i].name;
+  return "Texture";
+}
 static int b_guess(const char *s) {
   static const struct { char hint[14]; u8 tip; } h[]={
     {"star",57},{"snowflake",72},{"bristle",12},{"splat",34},{"freckle",31},{"spray",20},{"spong",25},{"dry",26},{"hair",54},{"smoke",53},{"leaf",42},{"grass",46},{"flower",56},{"cloud",52},{"chalk",21},{"pencil",21},{"chisel",9},{"square",1},{"flat",14},{"acrylic",13},{"water",37},{"ink",40},{"charcoal",23},{"confetti",39},{"dots",69},{"oval",6}

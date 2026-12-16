@@ -79,12 +79,13 @@ static int k_gimp(const char *name, const u8 *d, int n) {
 static int k_gsave(Buf *o,int grain,Brush b) {
   u8 *a=0; Tip t=grain?*grain_get(b.grain):b_tip(b,&a);
   if (!t.a) return free(a),0;
-  const char *name=*b.name?b.name:"PaintTM"; int len=strlen(name)+1;
+  const char *name=grain?b_surface(b.grain):*b.name?b.name:"PaintTM"; int len=strlen(name)+1;
   put32b(o,(grain?24:28)+len), put32b(o,grain?1:2), put32b(o,t.w), put32b(o,t.h), put32b(o,t.c?4:1), put(o,grain?"GPAT":"GIMP",4);
   if (!grain) put32b(o,MAX(1,(int)(b.space*100+.5f)));
   put(o,name,len);
-  if (grain) { FR(i,t.w*t.h) put8(o,255-t.a[i]); }
+  if (grain && t.c)put(o,t.c,t.w*t.h*4);
   else if (t.c) { FR(i,t.w*t.h) put32(o,unpremul(t.c[i])); }
+  else if (grain) { FR(i,t.w*t.h) put8(o,255-t.a[i]); }
   else put(o,t.a,t.w*t.h);
   return free(a),1;
 }
@@ -105,7 +106,7 @@ static int k_gih(Buf *o) {
   return o->cap>=0;
 }
 static int k_gbrush(Buf *o) { return k_gsave(o,0,b_current()); }
-static int k_gpat(Buf *o) { return k_gsave(o,1,b_current()); }
+static int k_gpat(Buf *o) { return k_gsave(o,1,(Brush){.grain=l_texture()}); }
 static int k_gvbr(Buf *o) {
   Brush b=b_current(); int spikes=b.tip==57?5:b.tip==59?8:2;
   putfmt(o,"GIMP-VBR\n1.5\n%s\n%s\n%f\n%f\n%d\n%f\n%f\n%f\n",b.name,b.tip==1?"square":b.tip==3 || spikes>2?"diamond":"circle",b.space*100,b.size*.5f,spikes,b.hard,b.round?1/b.round:1,(1-b.angle)*360);
@@ -332,7 +333,7 @@ static int k_krita(const char *name,const u8 *d,int n) {
   return l_register(LB_BRUSH,name,&out) || (b_revert(old),0);
 }
 static int k_kwrite(Buf *o) {
-  Brush b=b_current(); Buf x={0},z={0}; Surf s=r_surf(200,200); l_stroke(&s,b,HX(0x174878));
+  Brush b=b_current(); Buf x={0},z={0}; Surf s=r_surf(200,200); l_stroke(&s,b,HX(0x174878),2);
   putfmt(&x,"<Preset paintopid=\"%s\" name=\"",b.tool==T_WATER?"colorsmudge":"paintbrush");
   for (const char *q=b.name;*q;q++) if (*q=='&') putfmt(&x,"&amp;"); else if (*q=='"') putfmt(&x,"&quot;"); else if (*q=='<') putfmt(&x,"&lt;"); else put8(&x,*q);
   putfmt(&x,"\"><param name=\"brush_definition\" type=\"string\"><![CDATA[<Brush type=\"auto_brush\" BrushVersion=\"2\" spacing=\"%g\" angle=\"%g\" density=\"1\"><MaskGenerator type=\"%s\" diameter=\"%g\" ratio=\"%g\" hfade=\"%g\" vfade=\"%g\" spikes=\"2\" id=\"default\"/></Brush>]]></param>",b.space,b.angle*6.2831853,b.tip==1?"rect":"circle",b.size,b.round?b.round:1,b.hard,b.hard);
@@ -533,7 +534,7 @@ static int k_pcout(Zip *z,const char *base,Brush b) {
     if (!j_png(z,path,m)) return 0;
   }
   Surf s=r_surf(384,96); if (!s.p) return 0;
-  l_stroke(&s,b,HX(0x174878)),snprintf(path,sizeof path,"%sQuickLook/Thumbnail.png",base);
+  l_stroke(&s,b,HX(0x174878),2),snprintf(path,sizeof path,"%sQuickLook/Thumbnail.png",base);
   if (!j_png(z,path,(Img){s.p,s.w,s.h})) return 0;
   KOut v={0},*k=&v; ko_begin(k);
   Buf own={0}; l_out(&own,LB_BRUSH,&b);
@@ -561,8 +562,7 @@ static int k_pcbrush(Buf *b) {
   return zip_end(&z),*b=z.b,ok && b->cap>=0;
 }
 static int k_pcset(Buf *b) {
-  int kind=LB_BRUSH,s=l_view[kind].set;
-  if (s<0) s=l_setof(kind,l_nrec[kind]?l_rec[kind][0]:0);
+  int s=lib_set(LB_BRUSH);
   if (s<0 || !L.set[s].n || L.set[s].n>1024) return 0;
   Zip z={0}; int ok=1;
   FR(i,L.set[s].n) {

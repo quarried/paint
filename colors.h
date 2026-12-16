@@ -291,7 +291,7 @@ static int c_adobe(const char *name, const u8 *d, int n) {
   return r.err ? (free(b.p),0) : l_register(LB_COLOR,name,&b);
 }
 static int c_ase(Buf *b) {
-  Set t=L.set[color_set]; put(b,"ASEF",4), put16b(b,1), put16b(b,0), put32b(b,t.n);
+  Set t=L.set[lib_set(LB_COLOR)]; put(b,"ASEF",4), put16b(b,1), put16b(b,0), put32b(b,t.n);
   FR(i,t.n) {
     Color x=L.color[t.first+i]; int size=c_u16(0,x.name);
     put16b(b,1), put32b(b,20+2*size), put16b(b,size), c_u16(b,x.name), put(b,"RGB ",4);
@@ -301,7 +301,7 @@ static int c_ase(Buf *b) {
   return !!t.n;
 }
 static int c_aco(Buf *b) {
-  Set t=L.set[color_set]; if (t.n>65535) return 0;
+  Set t=L.set[lib_set(LB_COLOR)]; if (t.n>65535) return 0;
   FR(v,2) {
     put16b(b,v+1), put16b(b,t.n);
     FR(i,t.n) {
@@ -312,7 +312,7 @@ static int c_aco(Buf *b) {
   return !!t.n;
 }
 static int c_act(Buf *b) {
-  Set t=L.set[color_set]; int a=-1;
+  Set t=L.set[lib_set(LB_COLOR)]; int a=-1;
   FR(i,256) { u32 c=i<t.n?L.color[t.first+i].c:0; put(b,&c,3); if (i<t.n && (c>>24)<128 && a<0) a=i; }
   return put16b(b,MIN(256,t.n)), put16b(b,a), !!t.n;
 }
@@ -363,7 +363,7 @@ static int c_fit(int row,int cap) {
   return MAX(1,cap);
 }
 static int c_text(Buf *b, int k) {
-  Set t=L.set[color_set];
+  Set t=L.set[lib_set(LB_COLOR)];
   if (!k) putfmt(b,"GIMP Palette\nName: %s\nColumns: %d\n#\n",t.name,c_columns(t.n));
   if (k==1) putfmt(b,"JASC-PAL\r\n0100\r\n%d\r\n",t.n);
   if (k==3) putfmt(b,";paint.net Palette File\r\n");
@@ -429,7 +429,7 @@ static int c_books(const char *name, const u8 *d, int n) {
   return free(txt),l_register(LB_COLOR,name,&b);
 }
 static int c_swatches(Buf *b) {
-  Set t=L.set[color_set]; Zip z={0}; Buf x={0};
+  Set t=L.set[lib_set(LB_COLOR)]; Zip z={0}; Buf x={0};
   putfmt(&x,"[{\"name\":\"");
   for (const char *s=t.name;*s;s++) { if (*s=='"' || *s=='\\') put8(&x,'\\'); put8(&x,*s); }
   putfmt(&x,"\",\"swatches\":[");
@@ -461,7 +461,7 @@ static int c_ggr(const char *name, const u8 *d, int n) {
 }
 static void j_escape(Buf *,const char *);
 static int c_xml(Buf *b,int k) {
-  Set s=L.set[color_set]; int n=s.n,cols=c_columns(n);
+  Set s=L.set[lib_set(LB_COLOR)]; int n=s.n,cols=c_columns(n);
   if (!n) return 0;
   Buf x={0}; Zip z={0};
   putfmt(&x,"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -498,7 +498,7 @@ static int c_soc(Buf *b) { return c_xml(b,0); }
 static int c_kpl(Buf *b) { return c_xml(b,1); }
 static int c_sbz(Buf *b) { return c_xml(b,2); }
 static int c_cls(Buf *b) {
-  Set s=L.set[color_set]; Buf q={0}; int m=c_u16(&q,s.name)-1,n=(int)strlen(s.name);
+  Set s=L.set[lib_set(LB_COLOR)]; Buf q={0}; int m=c_u16(&q,s.name)-1,n=(int)strlen(s.name);
   put(b,"SLCC\0\1",6),put32(b,8+m+n),put16(b,m);
   FR(i,m) put8(b,q.p[2*i] || q.p[2*i+1]>=128?'?':q.p[2*i+1]);
   free(q.p),put32(b,0),put16(b,n),put(b,s.name,n),put32(b,4),put32(b,s.n),put32(b,s.n*12);

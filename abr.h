@@ -41,25 +41,76 @@ static int a_pattern(Rd *r,char *s,char *key) {
   if (rd32b(r)!=1) return 0;
   int mode=rd32b(r); rdn(r,4),a_name(r,s,28); int len=rd8(r); a_string(r,key,48,len);
   const u8 *pal=mode==2?rdn(r,768):0;
-  if (rd32b(r)!=3) return 0;
-  Rd b=a_block(r,0); rdn(&b,16); int channels=rd32b(&b);
-  if (channels<1 || channels>64) return 0;
-  u8 *ch[4]={0}; int w=0,h=0,m=0;
-  FR(i,channels+2) {
-    if (m==4 || !rd32b(&b)) continue;
-    Rd q=a_block(&b,0); rd32b(&q); int x,y; u8 *p=a_pixels(&q,&x,&y);
-    if (p && (!m || (x==w && y==h))) ch[m++]=p,w=x,h=y;
-    else free(p);
+  int version=rd32b(r),packed=pal && version!=3;
+  if ((packed?rd32b(r):version)!=3)return 0;
+  Rd b=a_block(r,0);rdn(&b,16);int channels=rd32b(&b);
+  if(channels<1 || channels>64)return 0;
+  u8 *ch[5]={0};int w=0,h=0,m=0;
+  FR(i,channels+2)if(rd32b(&b)) {
+    Rd q=a_block(&b,0);
+    if(m==4 && i<channels)continue;
+    rd32b(&q);int x,y;u8 *p=a_pixels(&q,&x,&y);
+    if(!p || (m && (x!=w || y!=h))){free(p);continue;}
+    int slot=i>=channels?4:m++;
+    free(ch[slot]),ch[slot]=p,w=x,h=y;
   }
-  if (!m) return 0;
-  FR(i,w*h) {
-    int v=ch[0][i];
-    if (pal) v=(pal[v]*77+pal[v+256]*150+pal[v+512]*29)>>8;
-    else if ((mode==3 || mode==4) && m>=3) v=(v*77+ch[1][i]*150+ch[2][i]*29)>>8;
-    if (mode==4 && m==4) v=v*ch[3][i]/255;
-    ch[0][i]=255-v;
+  int id=0;
+  if(m && !b.err) {
+    int color=pal || ((mode==3 || mode==4) && m>=3) || ch[4];
+    u32 *pixels=color?malloc((size_t)w*h*4):0;
+    if(pixels || !color) {
+      FR(i,w*h) {
+        int v=ch[0][i],r=v,g=v,b=v,a=ch[4]?ch[4][i]:255;
+        if(pal) {
+          int j=packed?3*v:v,step=packed?1:256;
+          r=pal[j],g=pal[j+step],b=pal[j+step*2];
+        } else if((mode==3 || mode==4) && m>=3) {
+          g=ch[1][i],b=ch[2][i];
+          if(mode==4 && m==4) {
+            int k=ch[3][i];
+            r=r*k/255,g=g*k/255,b=b*k/255;
+          }
+        }
+        ch[0][i]=(255-((r*77+g*150+b*29)>>8))*a/255;
+        if(pixels)pixels[i]=RGBA(r,g,b,a);
+      }
+      id=b_add(1,ch[0],pixels,w,h);
+    }
+    free(pixels);
   }
-  int id=grain_add(ch[0],w,h); FR(i,m) free(ch[i]); return id;
+  FR(i,5)free(ch[i]);
+  return id;
+}
+static void b_digest(char *hex,const void *p,int n,int uuid) {
+  static const char d[]="0123456789abcdef";
+  u8 z[16];md5(p,n,z);
+  FR(i,16) {
+    if(uuid && (i==4 || i==6 || i==8 || i==10))*hex++='-';
+    *hex++=d[z[i]>>4],*hex++=d[z[i]&15];
+  }
+  *hex=0;
+}
+static int a_patwrite(Buf *b) {
+  int id=l_texture();
+  const Tip *t=grain_get(id);
+  if(!t->a)return 0;
+  const char *name=b_surface(id);
+  int n=t->w*t->h,colors=t->c?3:1,alpha=0;
+  char key[37];b_digest(key,t->c?(const void*)t->c:t->a,t->c?4*n:n,1);
+  const u32 *pix=t->c;
+  if(pix)FR(i,n)alpha|=pix[i]>>24!=255;
+  put(b,"8BPT",4),put16b(b,1),put32b(b,1),put32b(b,1),put32b(b,colors);
+  put16b(b,t->h),put16b(b,t->w),put32b(b,c_u16(0,name)),c_u16(b,name),put8(b,36),put(b,key,36);
+  put32b(b,3),put32b(b,20+26*4+(colors+alpha)*(27+n));
+  put(b,0,8),put32b(b,t->h),put32b(b,t->w),put32b(b,24);
+  FR(j,26) {
+    if(j>=colors && !(j==25 && alpha)){put32b(b,0);continue;}
+    put32b(b,1),put32b(b,23+n),put32b(b,8),put(b,0,8),put32b(b,t->h),put32b(b,t->w),put16b(b,8),put8(b,0);
+    if(!z_room(b,n))break;
+    int k=j==25?3:j;
+    FR(i,n)b->p[b->n++]=pix?CH(pix[i],k):255-t->a[i];
+  }
+  return b->cap>=0;
 }
 static int a_pat(const char *name,const u8 *d,int n) {
   if (n<10 || memcmp(d,"8BPT\0\1",6)) return 0;
@@ -202,5 +253,5 @@ static int a_write(Buf *o) {
 }
 static const Fmt abr_fmts[]={
   {"abr","Photoshop brush tip",FM_OPEN|FM_SAVE|FM_BRUSH,a_abr,a_write},
-  {"pat","Photoshop pattern",FM_OPEN|FM_BRUSH,a_pat,0},{0}
+  {"pat","Photoshop pattern",FM_OPEN|FM_SAVE|FM_BRUSH,a_pat,a_patwrite},{0}
 };

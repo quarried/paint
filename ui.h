@@ -1052,8 +1052,8 @@ static void ov_handle(V p, int kind) {
 #define VEC (LY.kind == L_VECTOR)
 enum { MN_FILE, MN_EDIT, MN_CANVAS, MN_LAYER, MN_FILTER, MN_MODIFY, MN_PIXEL, MN_TIME, MN_VIEW, MN_HELP, MN_N };
 static const char *const u_menus[] = {"File", "Edit", "Canvas", "Layer", "Filter", "Modify", "Pixel", "Timeline", "View", "Help"};
-enum { DLG_NEW = 1, DLG_SIZE, DLG_FILT, DLG_EXPORT, DLG_IMPORT, DLG_PEN, DLG_KEYS, DLG_ABOUT, DLG_SAVE, DLG_LAYOUT, DLG_TILE, DLG_MAP, DLG_SLICE, DLG_SHEET, DLG_RENAME, DLG_DURATION, DLG_TAG, DLG_SKIN, DLG_CLOSE, DLG_LINE, DLG_REFINE };
-static int u_previewing(void) { return ui.dlg==DLG_FILT || ui.dlg==DLG_REFINE; }
+enum { DLG_NEW = 1, DLG_SIZE, DLG_FILT, DLG_EXPORT, DLG_IMPORT, DLG_PEN, DLG_KEYS, DLG_ABOUT, DLG_SAVE, DLG_LAYOUT, DLG_TILE, DLG_MAP, DLG_SLICE, DLG_SHEET, DLG_RENAME, DLG_DURATION, DLG_TAG, DLG_SKIN, DLG_CLOSE, DLG_LINE, DLG_REFINE, DLG_FILL };
+static int u_previewing(void) { return ui.dlg==DLG_FILT || ui.dlg==DLG_REFINE || ui.dlg==DLG_FILL; }
 enum { HIDE_ALL = 1, HIDE_LEFT = 2, HIDE_MID = 4, HIDE_TIME = 8, HIDE_DOCK = 16, HIDE_NAV = 32, HIDE_COLOR = 64 };
 enum { SH_TOOLS = 1, SH_COLOR, SH_BRUSH, SH_LAYERS, SH_PROPS, SH_TIME };
 static const u8 u_slots[2][13]={
@@ -1394,7 +1394,11 @@ static void u_frepeat(void);
   X(EDIT, MARQUEE, T_RECTSEL, "Next marquee shape", 'm', 1, 1, (u_selshape(T_RECTSEL,(A.marquee+1)%SEL_N),toast(u_marquees[A.marquee]))) \
   X(EDIT, POLYGON, T_LASSO, "Polygon lasso", 'p', 1, 1+(A.tool==T_LASSO && A.polygon), u_selshape(T_LASSO,A.tool!=T_LASSO || !A.polygon)) \
   X(EDIT, RESELECT, T_RECTSEL, "Reselect", 'a', 1, !!r_previous(), sel_restore()) \
-  X(EDIT, REFINE, I_SLIDERS, "Refine selection...", 'e', 1, !!D.sel, u_dialog(DLG_REFINE,0))
+  X(EDIT, REFINE, I_SLIDERS, "Refine selection...", 'e', 1, !!D.sel, u_dialog(DLG_REFINE,0)) \
+  X(EDIT, FILL, T_BUCKET, "Fill...", K_DEL, 1, r_canfill(), u_dialog(DLG_FILL,0)) \
+  X(EDIT, FILLFG, T_BUCKET, "Fill with foreground", K_DEL, 4, r_canfill(), r_solid(0)) \
+  X(EDIT, FILLBG, T_BUCKET, "Fill with background", K_DEL, 2, r_canfill(), r_solid(1)) \
+  X(EDIT, DEFINE, I_GRID, "Define pattern", 0, 0, 1, l_capture(6))
 #define X(m, id, ...) UC_##id,
 enum { U_CMDS(X) UC_N };
 #undef X
@@ -1499,7 +1503,7 @@ static void u_bind(int k, int mods) {
   if (!k || k >= K_F1 + 12) return;
   if (k == K_ESC) { ui.bind = 0; return; }
   if (k == ' ' || k == K_ENTER) { toast("Space and Enter are reserved"); return; }
-  int c = ui.bind - 1, code = k == K_DEL || k == K_BACK ? 0 : k | ((mods & 7) << 9);
+  int c = ui.bind - 1, code = !(mods&7) && (k==K_DEL || k==K_BACK) ? 0 : (k==K_BACK?K_DEL:k) | ((mods&7)<<9);
   if (code) FR(i, LEN(u_keys)) if (i != c && u_keys[i] == code) {
     u_keys[i] = u_keys[c], toast(u_f(u_keys[c] ? "Swapped with %s" : "Moved from %s", u_action(i))); break;
   }
@@ -1560,10 +1564,10 @@ static void u_actionmenu(int i) {
 }
 static void u_canvasmenu(void) {
   int focus=UC_N+A.tool;
-  if (VEC) U_MENU(focus,CX_PICK,UC_XFORM,UC_CUT,UC_COPY,UC_PASTE,UC_DELETE,UC_GROUP,UC_BREAK,f_pathstate(F_JOIN)?UC_PATHJOIN:-1,f_pathstate(F_SEPARATE)?UC_PATHSEPARATE:-1,f_pathstate(F_INTERSECT)?UC_UNION:-1,f_haspens(0)?UC_OUTLINE:-1,UC_SYM,UC_FRONT,UC_BACK,UC_NONE,CX_OPTIONS,UC_ZFIT,UC_VZERO);
+  if (u_vectorgrid()) U_MENU(focus,CX_PICK,UC_XFORM,UC_CUT,UC_COPY,UC_PASTE,UC_DELETE,UC_GROUP,UC_BREAK,f_pathstate(F_JOIN)?UC_PATHJOIN:-1,f_pathstate(F_SEPARATE)?UC_PATHSEPARATE:-1,f_pathstate(F_INTERSECT)?UC_UNION:-1,f_haspens(0)?UC_OUTLINE:-1,UC_SYM,UC_FRONT,UC_BACK,UC_NONE,CX_OPTIONS,UC_ZFIT,UC_VZERO);
   else if (D.sel || (A.tool>=T_WAND && A.tool<=T_MOVE) || A.tool==T_SELPEN || A.tool==T_SELERASE)
-    U_MENU(focus,CX_PICK,CX_OPTIONS,A.tool==T_RECTSEL?UC_MARQUEE:A.tool==T_LASSO?UC_POLYGON:-1,UC_XFORM,UC_CUT,UC_COPY,UC_MERGED,UC_PASTE,UC_DELETE,UC_ALL,UC_NONE,UC_RESELECT,UC_INVERT,UC_REFINE,UC_GROW,UC_SHRINK,UC_CROP,UC_MSET,UC_ZFIT);
-  else U_MENU(focus,CX_PICK,CX_OPTIONS,u_sampling(A.tool)?CX_SOURCE:-1,UC_LBRUSH,UC_LNEW,UC_LVEC,UC_PASTE,UC_ZFIT,UC_Z100,UC_VZERO,UC_VFLIP,UC_GRID,UC_RULER,UC_LAYOUT);
+    U_MENU(focus,CX_PICK,CX_OPTIONS,A.tool==T_RECTSEL?UC_MARQUEE:A.tool==T_LASSO?UC_POLYGON:-1,UC_XFORM,UC_CUT,UC_COPY,UC_MERGED,UC_PASTE,UC_DELETE,UC_ALL,UC_NONE,UC_RESELECT,UC_INVERT,UC_REFINE,UC_FILL,UC_DEFINE,UC_GROW,UC_SHRINK,UC_CROP,UC_MSET,UC_ZFIT);
+  else U_MENU(focus,CX_PICK,CX_OPTIONS,u_sampling(A.tool)?CX_SOURCE:-1,UC_FILL,A.tool==T_BUCKET?UC_DEFINE:-1,UC_LBRUSH,UC_LNEW,UC_LVEC,UC_PASTE,UC_ZFIT,UC_Z100,UC_VZERO,UC_VFLIP,UC_GRID,UC_RULER,UC_LAYOUT);
 }
 static const char *u_cxname(int i) {
   static const char *const labels[]={"Tool settings","Change shortcut...","Restore shortcut","Sample colour","Copy","Cut","Paste","Select all","Clear text","Set new source","Dismiss","Reset brush","Choose a tool slot..."};
@@ -1649,7 +1653,7 @@ static const struct { const char *name; uint64_t tools; u8 group, type; short of
   {"Width", BL, 0, 'f', AO(width), 0, 256, "%.1f px", 2}, {"Corners", TB(T_RECT), 0, 'f', AO(radius), 0, 200, "%.0f px", 2}, {"Sides", TB(T_STAR), 0, 'i', AO(sides), 3, 24, "%.0f", 1}, {"Inner radius", TB(T_STAR), 0, '%', AO(inner), .1f, 1},
   {"Tolerance", BF, 0, 'i', AO(tol), 0, 255, "%.0f", 1}, {"Close gaps", BF, 0, 'i', AO(gap), 0, 20, "%.0f px", 1}, {"Feather", BF | TB(T_LASSO) | TB(T_RECTSEL), 0, 'f', AO(feather), 0, 100, "%.0f px", 2}, {"Contiguous", BF, 0, 'b', AO(contig)}, {"Use all layers", BF, 0, 'b', AO(alllay)}};
 static const float u_sizes[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 20, 25, 30, 35, 40, 50, 60, 70, 80, 100, 120, 160, 200, 250, 300, 400, 500, 640, 800, 1000, 1280, 1600, 2048};
-static int u_masking(int t) { return t <= T_ERASER && LY.medit && LY.mask; }
+static int u_masking(int t) { return (t<=T_ERASER || t==T_BUCKET || t==T_GRAD) && LY.medit && LY.mask; }
 static int u_choice(int t) { return !VEC || u_masking(t) ? t : t == T_PENCIL ? T_VPENCIL : t <= T_MARKER ? T_VBRUSH : t == T_MOVE ? T_ARROW : t == T_GRAD ? T_GXF : t; }
 static int u_vectorgrid(void) { return VEC && !(LY.mask && LY.medit); }
 static int u_iconchoice(void) {
@@ -2260,6 +2264,73 @@ static void u_pickshape(R r,int tool,int label) {
   if(n>=0)u_selshape(tool,n);
   if(ui.hot==ui.id)u_tip(W_HOT,u_f("%s   %s",rect?"Next shape":"Polygon lasso",u_chord(rect?UC_MARQUEE:UC_POLYGON)));
 }
+static struct { Fill value,last; R box; int shown; } u_pour;
+static void u_fillpreview(int on) {
+  if(r_op.k!=O_FILL || (on==u_pour.shown && (!on || !memcmp(&u_pour.last,&u_pour.value,sizeof(Fill)))))return;
+  if(on) {
+    u_pour.last=u_pour.value;
+    Paint p=r_paint(u_pour.value,u_pour.box,!!r_op.under);
+    r_applyfill(0,&p,0,u_pour.box,u_pour.value);
+  } else r_restore(CANVAS),dirty(u_pour.box);
+  u_pour.shown=on;
+}
+static void u_fillsample(R r,Fill *f,int mask) {
+  u_sunk(r,1),r=u_in(r,ui.lw);
+  int t=f->kind==INK_TILE;
+  if(t) {
+    static int x,y;
+    int h=u_tip(u_wid(r),"Drag to shift the pattern. Double-click to reset.");
+    if(h&(W_HOT|W_HELD))ui.cur=CUR_MOVE;
+    if(h&W_DBL)f->x=f->y=0;
+    if(h&W_DOWN)x=f->x,y=f->y,ui.own=1;
+    if(h&W_DRAG)f->x=CL(x+(int)(ui.x-ui.px),-IMG_MAX,IMG_MAX),f->y=CL(y+(int)(ui.y-ui.py),-IMG_MAX,IMG_MAX);
+  }
+  if(!u_show(r,UH(u_hash(f,sizeof *f),mask,A.col[0],A.col[1],u_hash(&A.fill,sizeof(Paint)))))return;
+  R b=isect(r,ui.s.clip);
+  Ink z; Paint p=r_paint(*f,(R){0,0,r.x1-r.x0,r.y1-r.y0},mask);
+  r_ink(&z,&p,*f,ID);
+  for(int y=b.y0;y<b.y1;y++)for(int x=b.x0;x<b.x1;x++) {
+    F4 c=r_inkat(&z,x-r.x0+.5f,y-r.y0+.5f);
+    if(mask)c[0]=c[1]=c[2]=r_lum(c);
+    ui.s.p[y*ui.w+x]=over(((x^y)&4)?~0u:HX(0xdbe3ec),r_out(r_pm(c)*z.opacity));
+  }
+}
+static void u_fillopts(R *r,Fill *f,int dialog) {
+  static const char *const names[]={"Foreground","Background","Gradient","Pattern"},
+    *const modes[]={"Reveal","Hide","Gradient","Pattern"},
+    *const colours[]={"Original colours","Ink and paper","Ink stencil"};
+  int mask=LY.mask && LY.medit;
+  R q=u_row(r);
+  if(dialog) {
+    if(u_tip(u_btn(u_cut(&q,'r',ui.big?74:60),-1,"Reset",0),"Reset fill   R")&W_CLICK)*f=r_plain;
+  } else u_cbtn(u_cut(&q,'r',ui.big?44:26),UC_FILL,0);
+  u_cut(&q,'r',4);
+  int n=u_combo(q,dialog && !ui.big?"Source":0,mask?modes:names,4,f->kind);
+  if(n>=0)f->kind=n;
+  if(f->kind>=INK_GRAD)lib_pattern(u_row(r),f);
+  if(dialog || f->kind>=INK_GRAD) {
+    u_cut(r,'t',3),u_fillsample(u_cut(r,'t',ui.big?46:32),f,mask),u_cut(r,'t',4);
+  }
+  u_slidei(u_row(r),"Opacity",&f->opacity,1,100,"%.0f%%");
+  if(f->kind==INK_GRAD) {
+    if(u_check(u_row(r),"Radial",f->radial))f->radial^=1;
+    if(!f->radial)u_slidei(u_row(r),"Angle",&f->angle,-180,180,"%+.0f\302\260");
+  }
+  if(f->kind!=INK_TILE)return;
+  if((n=u_combo(u_row(r),0,colours,3,f->colour))>=0)f->colour=n;
+  u_slidei(u_row(r),"Scale",&f->scale,1,800,"%.0f%%");
+  u_slidei(u_row(r),"Angle",&f->angle,-180,180,"%+.0f\302\260");
+  if(dialog) {
+    q=u_row(r);
+    u_slidei(u_col(q,0,2,4),0,&f->x,-IMG_MAX,IMG_MAX,"X  %+.0f px");
+    u_slidei(u_col(q,1,2,4),0,&f->y,-IMG_MAX,IMG_MAX,"Y  %+.0f px");
+  }
+  q=u_row(r);
+  if(u_check(u_col(q,0,2,2),"Interpolate",f->smooth))f->smooth^=1;
+  if(ui.hot==ui.id)u_tip(W_HOT,"Interpolate pixels when scaling or rotating");
+  if(u_check(u_col(q,1,2,2),"Area origin",f->local))f->local^=1;
+  if(ui.hot==ui.id)u_tip(W_HOT,"Align to the filled area instead of the canvas");
+}
 static void u_settings(R *r) {
   int f, n, tool = u_choice(A.tool), stroke = u_stroketool(tool), group = 0, open = 1; Brush *b = tool_brush(tool);
   R head = u_cut(r, 't', ui.big ? 40 : 24);
@@ -2308,7 +2379,8 @@ static void u_settings(R *r) {
     if (u_lineable(tool) && (VEC || tool>=T_PEN)) u_linebutton(u_cut(&head,'r',ui.big?120:76),tool);
     u_icon(u_cut(&head, 'l', 24), tool, 0), u_text(head, u_tools[tool].name, 0, 0x1f4d7a);
     if (tool == T_STAMP) { stamp_panel(r); return; }
-    if(tool==T_WAND || (tool==T_BUCKET && !VEC))if(u_check(u_row(r),"Smooth edges",!A.hardedge))A.hardedge^=1;
+    if(tool==T_BUCKET && !u_vectorgrid())u_fillopts(r,&A.bucket,0);
+    if(tool==T_WAND || (tool==T_BUCKET && !u_vectorgrid()))if(u_check(u_row(r),"Smooth edges",!A.hardedge))A.hardedge^=1;
     if(tool==T_RECTSEL || tool==T_LASSO) {
       u_pickshape(u_row(r),tool,1);
       if(tool==T_RECTSEL && A.marquee<SEL_ROW) {
@@ -2326,10 +2398,10 @@ static void u_settings(R *r) {
       if (u_tip(u_btn(q, I_VECTOR, "New vector layer", 0), "Keep shapes and text editable on a vector layer") & W_CLICK) ui.cmd = UC_LVEC + 1;
       if (needs) return;
     }
-    if (tool == T_GRAD || (tool >= T_ARROW && tool <= T_INK) || (VEC && tool == T_BUCKET)) u_paints(r);
+    if (tool == T_GRAD || (tool >= T_ARROW && tool <= T_INK) || (u_vectorgrid() && tool == T_BUCKET)) u_paints(r);
   }
   FR(i, LEN(u_opts)) if (u_opts[i].tools >> tool & 1) {
-    if((tool==T_BUCKET && VEC) || (u_opts[i].off==AO(gap) && !A.contig))continue;
+    if((tool==T_BUCKET && u_vectorgrid()) || (u_opts[i].off==AO(gap) && !A.contig))continue;
     if (u_opts[i].off == AO(width) && u_istext(tool)) continue;
     int ty = u_opts[i].type, o = u_opts[i].off; if (u_opts[i].group != group) group = u_opts[i].group, open = u_head(r, u_groups[group], 7 + group);
     if (!open || (!ui.o.input && ((o==BO(tsize) || o==BO(tdens)) && !(A.devices&DEV_TILT)))) { ui.id+=4; continue; }
@@ -2372,6 +2444,7 @@ static void u_settings(R *r) {
     static const char *const names[] = {"Replace", "Add", "Subtract", "Intersect"};
     n = u_combo(u_row(r), "Selection", names, 4, ui.selmode); if (n >= 0) ui.selmode = n;
     R q=u_row(r);
+    if(!u_vectorgrid())u_cbtn(u_cut(&q,'r',ui.big?38:24),UC_FILL,0);
     int back=!D.sel && r_previous();
     if(u_btn(u_col(q,0,3,2),-1,back?"Reselect":"Deselect",D.sel||back?0:OFF)&W_CLICK)ui.cmd=(back?UC_RESELECT:UC_NONE)+1;
     if(u_tip(u_btn(u_col(q,1,3,2),-1,"Refine...",D.sel?0:OFF),u_f("Refine selection   %s",u_chord(UC_REFINE)))&W_CLICK)ui.cmd=UC_REFINE+1;
@@ -2960,6 +3033,10 @@ static int u_fgraphic(int k) {
   }
 }
 static int u_fheight(void) {
+  if(ui.dlg==DLG_FILL) {
+    int k=u_pour.value.kind,n=k==INK_TILE?8:k==INK_GRAD?5:2;
+    return MIN((ui.big?u_fshort()?166:196:138)+n*(ui.big?u_fshort()?38:42:20),MAX(218,u_froom()));
+  }
   if(ui.dlg==DLG_REFINE)return MIN(ui.big?u_fshort()?366:428:246,MAX(218,u_froom()));
   if(u_adj.on && !fx_stage.n)return ui.big?178:118;
   int n=0;
@@ -3197,6 +3274,10 @@ static void u_refopts(R c) {
   u_scrolled(8,c,s,old);
 }
 static void u_dialog(int d, int arg) {
+  if(d==DLG_FILL) {
+    if(!r_begin(O_FILL,0))return;
+    u_pour=(__typeof__(u_pour)){.value=A.bucket,.box=D.sel?r_maskbox(D.sel):CANVAS};
+  }
   if(d==DLG_REFINE) {
     ras_commit();
     if(!D.sel)return;
@@ -3219,11 +3300,11 @@ static void u_dialog(int d, int arg) {
   if (d == DLG_RENAME) u_copy(ui.file,sizeof LY.name,LY.name),ui.dv[0]=1;
   if (d == DLG_EXPORT || d == DLG_SAVE || d == DLG_IMPORT) {
     ui.folded=0;
-    if (d==DLG_EXPORT) A.embed=0;
+    if (d==DLG_EXPORT) A.embed=0,lib_outinit();
     u_copy(ui.file,sizeof ui.file,tab_name(tab_index())), *ui.search = 0;
     const Fmt *m; if (d != DLG_SAVE) for (int i = 0; (m = fmt_at(i)); i++) if ((d == DLG_EXPORT ? !!m->save : !!m->load) && (m->flags & FM_IMAGE) && !strncmp(m->ext, "png", 3)) { ui.fk = i; break; }
   }
-  if(d==DLG_REFINE)ui.dv[0]=1,ui.dv[3]=0;
+  if(d==DLG_REFINE || d==DLG_FILL)ui.dv[0]=1,ui.dv[3]=0;
   if (d==DLG_FILT) {
     ui.dv[0]=1,ui.dv[1]=ui.dv[3]=ui.dv[7]=0;
     if(arg<0)u_adjstart(0);else u_fload(arg,1);
@@ -3270,6 +3351,10 @@ static void u_close(int ok) {
   if (u_anim.back && ui.big) ui.sheet=u_anim.back;
   if (d==DLG_EXPORT && !ok) A.embed=0;
   if (ok && (d==DLG_EXPORT || d==DLG_IMPORT) && !fmt_at(ui.fk)) { ui.dlg=d,toast("Choose a format"); return; }
+  if(d==DLG_FILL && r_op.k==O_FILL) {
+    if(ok)u_fillpreview(1),A.bucket=u_pour.value,r_end();
+    else ras_cancel();
+  }
   if (d==DLG_REFINE) u_refclose(ok);
   if (d==DLG_FILT) u_fpreview(ok?1:-1);
   if (d == DLG_SHEET || (ok && d == DLG_EXPORT && fmt_at(ui.fk) && fmt_at(ui.fk)->flags & (FM_ANIM | FM_IMAGE))) {
@@ -3318,7 +3403,7 @@ static void u_close(int ok) {
     }
     char was[sizeof A.file]; memcpy(was, A.file, sizeof was);
     snprintf(A.file, sizeof A.file, "%s", *s ? s : "Untitled");
-    if (d == DLG_SAVE) u_save(); else file_save(ui.fk), memcpy(A.file, was, sizeof was),A.embed=0;
+    if (d == DLG_SAVE) u_save(); else lib_outsave(ui.fk), memcpy(A.file, was, sizeof was),A.embed=0;
   }
   if (d == DLG_IMPORT) { const Fmt *f=fmt_at(ui.fk); file_pick(f && (f->flags & FM_FONT) ? 6 : 1); }
 }
@@ -3374,7 +3459,8 @@ static int u_formats(R r, int save, R find) {
   if (!brief || !save) find=u_cut(&r,'t',brief&&ui.big ? 32 : ui.row),u_cut(&r,'t',4);
   u_fmtfind(find);
   int out=save && m && strcmp(m->ext,"pdf") && (m->flags&(FM_ANIM|FM_IMAGE)), bundle=save && m && fmt_bundle(m) && limited;
-  if (out || bundle || !brief) {
+  int asset=save && m && (m->flags&(FM_BRUSH|FM_PALETTE));
+  if (out || bundle || asset || !brief) {
     R row=u_cut(&r,'b',ui.big ? brief?33:39 : 22);
     if (out && strcmp(m->ext,"fli")) {
       R b=u_cut(&row,'r',ui.big ? 116:108);
@@ -3384,7 +3470,8 @@ static int u_formats(R r, int save, R find) {
       }
       u_cut(&row,'r',6);
     } else ui.id++;
-    if (bundle) u_embed(row);
+    if(asset)lib_outopts(row,m);
+    else if (bundle) u_embed(row);
     else {
       ui.id++;
       if (out) {
@@ -3791,7 +3878,7 @@ static void u_linedlg(R r) {
 }
 static void u_dlg(void) {
   R find={0};
-  static const struct { const char *title, *ok; short w, h; } t[] = {{0}, {"New canvas", "Create", 592, 432}, {"Canvas size", "Apply", 318, 214}, {"Filter", "Apply", 334, 184}, {"Export", "Export", 564, 510}, {"Import", "Choose files...", 564, 510}, {"Input settings", 0, 414, 366}, {"Keyboard shortcuts", 0, 664, 510}, {"About PaintTM", 0, 340, 196}, {"Save project as", "Save", 386, 146}, {"Workspace settings", 0, 372, 376}, {"Grid and tiling",0,384,386}, {"Map layer to palette","Apply",354,282}, {"Slice into frames","Slice",426,380}, {"Output size","Done",406,348},{"Rename layer","Rename",326,126},{"Frame duration","Apply",360,210},{"Frame tags","Apply",398,310},{"Onion skin settings",0,324,173},{"Close document",0,358,144},{"Line settings",0,358,326},{"Refine selection","Apply",334,246}};
+  static const struct { const char *title, *ok; short w, h; } t[] = {{0}, {"New canvas", "Create", 592, 432}, {"Canvas size", "Apply", 318, 214}, {"Filter", "Apply", 334, 184}, {"Export", "Export", 564, 510}, {"Import", "Choose files...", 564, 510}, {"Input settings", 0, 414, 366}, {"Keyboard shortcuts", 0, 664, 510}, {"About PaintTM", 0, 340, 196}, {"Save project as", "Save", 386, 146}, {"Workspace settings", 0, 372, 376}, {"Grid and tiling",0,384,386}, {"Map layer to palette","Apply",354,282}, {"Slice into frames","Slice",426,380}, {"Output size","Done",406,348},{"Rename layer","Rename",326,126},{"Frame duration","Apply",360,210},{"Frame tags","Apply",398,310},{"Onion skin settings",0,324,173},{"Close document",0,358,144},{"Line settings",0,358,326},{"Refine selection","Apply",334,246},{"Fill","Apply",334,298}};
   int d = ui.dlg, f, ok = 0, brief=u_brief(),preview=u_previewing(); Sym *doc = D.s; if (!d) return;
   R scr = {0, 0, ui.w, ui.h}, w = u_mid(scr, MIN((d == DLG_NEW && ui.fk ? 346 : t[d].w) * (ui.big && d == DLG_NEW ? 1.28f : ui.big && d == DLG_SIZE ? 1.1f : 1), ui.w / ui.k - 12), MIN(d==DLG_PEN?u_inputheight():d==DLG_LINE?u_lineheight():preview ? u_fheight() : (d == DLG_NEW && ui.fk ? 322 : d == DLG_SHEET && !u_sheetfmt(fmt_at(ui.fk)) ? 196 : t[d].h) * (ui.big ? d == DLG_LAYOUT ? 1.72f : 1.4f : 1), ui.h / ui.k - 12)), c, q, old = ui.clip;
   if ((u_wid(scr)&W_HOT) && preview && u_has(ui.cv,ui.x,ui.y)) ui.cur=CUR_HAND;
@@ -3810,7 +3897,7 @@ static void u_dlg(void) {
   if (f&(W_HOT|W_HELD)) ui.cur=CUR_MOVE;
   if (f & W_DRAG && !u_win.sec) ui.dpos.x += ui.x - ui.lx, ui.dpos.y += ui.y - ui.ly;
   R x = u_cut(&q, 'r', ui.big ? 40 : 34); x.y1 -= DP(6); f = u_tip(u_wid(x),"Close   Esc"); u_skin(x,f&W_HOT ? 8:7), u_iconx(x,I_CLOSE,~0u,0); if (f & W_CLICK) { u_close(0); return; }
-  q.x0 += DP(8), q.y1 -= DP(3), u_text(q, d==DLG_FILT ? (u_adj.on?u_f("Adjustments    %s",LY.name):u_f("Filter    %s",D.sel?"Selection":LY.name)) : d == DLG_NEW && ui.fk ? "New sprite" : t[d].title, 0, TXT); c = (R){c.x0 + DP(5), c.y0, c.x1 - DP(5), c.y1 - DP(5)}, u_box(c, 2, HX(0xfbfdff), HX(0xf1f6fb), HX(0x7c95b0)), c = u_in(c, DP(brief ? 6 : 11));
+  q.x0 += DP(8), q.y1 -= DP(3), u_text(q, d==DLG_FILL ? (r_op.under?"Fill layer mask":D.sel?"Fill selection":"Fill layer") : d==DLG_FILT ? (u_adj.on?u_f("Adjustments    %s",LY.name):u_f("Filter    %s",D.sel?"Selection":LY.name)) : d == DLG_NEW && ui.fk ? "New sprite" : t[d].title, 0, TXT); c = (R){c.x0 + DP(5), c.y0, c.x1 - DP(5), c.y1 - DP(5)}, u_box(c, 2, HX(0xfbfdff), HX(0xf1f6fb), HX(0x7c95b0)), c = u_in(c, DP(brief ? 6 : 11));
   if (t[d].ok) { q = u_cut(&c, 'b', ui.big ? brief ? 34 : 40 : 24); if (u_btn(u_cut(&q, 'r', preview && c.x1-c.x0<DP(260) ? 64:84), -1, "Cancel", 0) & W_CLICK) { u_close(0); return; } u_cut(&q, 'r', 8); if (u_btn(u_cut(&q, 'r', d == DLG_IMPORT ? 116 : preview && c.x1-c.x0<DP(260) ? 64:84), -1, t[d].ok, (d==DLG_EXPORT || d==DLG_IMPORT) && ui.fk<0 ? OFF : ON) & W_CLICK) ok = 1;
     if (preview) {
       if(u_check(q,"Preview",ui.dv[0])) {
@@ -3888,6 +3975,9 @@ static void u_dlg(void) {
     int n = u_combo(u_row(&c),"Dither",modes,3,ui.dv[0]); if (n >= 0) ui.dv[0]=n;
     u_text(u_row(&c),u_f("%d colours   %s",lib_palette(0),D.sel ? "Selection" : LY.name),0,DIM);
     u_mapimage(c,ui.dv[0]);
+  } else if(d==DLG_FILL) {
+    R old=ui.clip,s=u_scroll(8,c);
+    u_fillopts(&s,&u_pour.value,1),u_scrolled(8,c,s,old);
   } else if(d==DLG_REFINE) { u_refopts(c);
   } else if (d==DLG_FILT) { u_fopts(c);
   } else if (d == DLG_EXPORT || d == DLG_IMPORT) { ok |= u_formats(c, d == DLG_EXPORT, find);
@@ -4034,7 +4124,7 @@ static const char *u_group(int i) {
   if (ui.pid < 0) return "";
   if (i>=UC_F_HUE && i<=UC_F_VIGNETTE) return u_fgroups[i-UC_F_HUE];
   static const struct { int lo, hi; const char *name; } g[] = {
-    {UC_DUPDOC,UC_NEXTDOC,"Documents"},{UC_GROW,UC_SELLAY,"Selection"},{UC_MARQUEE,UC_REFINE,"Selection"},{UC_CFLIPH,UC_CROTL,"Flip and rotate"},
+    {UC_DUPDOC,UC_NEXTDOC,"Documents"},{UC_GROW,UC_SELLAY,"Selection"},{UC_MARQUEE,UC_REFINE,"Selection"},{UC_FILL,UC_DEFINE,"Fill"},{UC_CFLIPH,UC_CROTL,"Flip and rotate"},
     {UC_LSHOW,UC_LCLIP,"Layer options"},{UC_LFLIPH,UC_LFLIPV,"Flip"},{UC_MSET,UC_MDROP,"Layer mask"},
     {UC_FRONT,UC_BACK,"Arrange"},{UC_UNION,UC_SECT,"Combine paths"},{UC_PATHXOR,UC_PATHXOR,"Combine paths"},
     {UC_PATHJOIN,UC_PATHSEPARATE,"Combine paths"},{UC_SMOOTH,UC_STRAIGHT,"Edit paths"},{UC_OUTLINE,UC_UNIFORM,"Edit paths"},
@@ -4825,7 +4915,7 @@ static void u_touchquick(R r) {
   }
   if (u_masking(t)) {
     if (u_btn(u_in(u_cut(&r, 'l', 73), DP(3)), I_MASK, "Mask", ON) & W_CLICK) ui.cmd = UC_MEDIT + 1;
-    if (r.x1 - r.x0 < DP(306)) { u_bsize(u_in(r,DP(3)),b,1); return; }
+    if (t<=T_ERASER && r.x1 - r.x0 < DP(306)) { u_bsize(u_in(r,DP(3)),b,1); return; }
   }
   R a = u_in(u_cut(&r, 'l', CL((r.x1 - r.x0) / (3.5f * ui.k), 56, 134)), DP(3));
   if (u_sampling(t)) {
@@ -5226,7 +5316,10 @@ API(app_key) void app_key(int k, int mods, int down) {
   if (k == K_ESC && (ui.dlg || ui.fly || ui.sheet || (ui.o.hide & HIDE_ALL))) { if (ui.dlg) u_close(0); else ui.fly = ui.sheet = 0, ui.o.hide &= ~HIDE_ALL; return; }
   if (ui.dlg) {
     if (k==K_ENTER) u_close(1);
-    else if(ui.dlg==DLG_REFINE && !mods) {
+    else if(ui.dlg==DLG_FILL && !mods) {
+      if(k=='p')ui.dv[0]^=1;
+      if(k=='r')u_pour.value=r_plain;
+    } else if(ui.dlg==DLG_REFINE && !mods) {
       if(k=='p')ui.dv[0]^=1;
       if(k=='r')u_ref.value=r_natural;
     } else if (ui.dlg==DLG_FILT && !mods) {
@@ -5339,7 +5432,7 @@ static void u_layout(void) {
 API(app_resize) void app_resize(int w, int h, float scale) { u_focus=ui.edit,u_dropwindow(); ui.pop = 0, ui.w = w = MAX(w, 1), ui.h = h = MAX(h, 1), ui.ds = CL(scale, 1, 4), ui.s = (Surf){realloc(ui.s.p, (size_t)w * h * 4), w, h, {0, 0, w, h}}, u_layout(); }
 API(app_init) void app_init(int w, int h, float scale) {
   ui.z = ui.fit = 1, ui.saved = ui.drag = ui.gi = -1, ui.ratio = ui.dopt = ui.aspect = 1, ui.o.ver = U_PREF;
-  A = (App){.corner=16,.edge=2,.force={1,0,.5f},.phi=1, .style_alpha = 1, .style_fxcol = 0xff000000, .tool = T_PENCIL, .col = {0xff000000, ~0u}, .fill = {P_SOLID, {~0u, 0xffe8b04a}, ID}, .line = {P_SOLID, {0xff000000, 0xffe8b04a}, ID}, .width = 4, .sides = 5, .inner = .45f, .tsize = 48, .tol = 32, .contig = 1, .loop = 1, .quality = 90, .press = 1};
+  A = (App){.bucket=r_plain,.corner=16,.edge=2,.force={1,0,.5f},.phi=1, .style_alpha = 1, .style_fxcol = 0xff000000, .tool = T_PENCIL, .col = {0xff000000, ~0u}, .fill = {P_SOLID, {~0u, 0xffe8b04a}, ID}, .line = {P_SOLID, {0xff000000, 0xffe8b04a}, ID}, .width = 4, .sides = 5, .inner = .45f, .tsize = 48, .tol = 32, .contig = 1, .loop = 1, .quality = 90, .press = 1};
   u_hue.c = 1, u_hue.h = .586f, u_hue.s = .8f, u_hue.mix[0] = HX(0x2a7fc9), u_hue.mix[1] = HX(0xffd34d), app_resize(w, h, scale), u_reset(), u_layout(), u_defaults(), doc_new(ui.big ? 900 : 1280, ui.big && h > w ? 1200 : 960), lib_init(); FR(i, 2) ui.seen[i] = ui.seen[i + 2] = A.col[i];
 }
 static void u_damage(void) {
@@ -5382,6 +5475,7 @@ API(app_frame) Frame *app_frame(double ms) {
   if (!r_refining && (D.sel || r_op.k == O_SEL) && ms >= ui.antms) ui.antms = (floor(ms / 120) + 1) * 120, ui.wake = 1;
   if (ui.wake) {
     ui.wake=0, ui.quick=ui.grab>IN_UI && ui.grab!=IN_SIZE && ui.nd==0;
+    if(ui.dlg==DLG_FILL)u_fillpreview(ui.dv[0]);
     u_sync(),u_damage();
     if (hover && ui.hot==U_CANVAS && !ui.fresh && !ui.nd) ui.quick=2;
     if (ui.fresh && !ui.quick) { if (ms > ui.revms) ui.rev++, ui.fresh = 0, ui.revms = ms + (A.play ? 500 : 60); else ui.wake = 1; }
