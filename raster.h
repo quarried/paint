@@ -783,6 +783,7 @@ static float pen_curve(Pressure q,float p) {
   return q.press==1||q.press<=0?k:powf(k,q.press);
 }
 static float pen_press(float p) {
+  if (A.sensor!=DEV_FORCE && A.sensor!=DEV_PEN) return p;
   return pen_curve(A.sensor==DEV_FORCE?A.force:(Pressure){A.press,A.plo,A.phi},p);
 }
 static float pen_axis(float a,M i) {

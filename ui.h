@@ -762,29 +762,98 @@ static inline USample u_spanpos(int64_t t, int n, int sharp) {
   return (USample){i+(f==256), f&255};
 }
 static int u_same(const u32 *s,int n) {
-  u32 z = *s, acc = 0; FR(i,n) acc |= z^s[i]; return !acc;
+  u32 z = *s, acc = 0;if(s[n/2]!=z || s[n-1]!=z)return 0; FR(i,n) acc |= z^s[i]; return !acc;
 }
-static void u_rowspan(u32 *o, int a, int b, int y, int q, int cq, int opaque, const u32 *s, int w, const USample *xmap, USample v) {
-  const u32 *t = s+v.i*w, *u = t+(v.f?w:0); int f = v.f;
-  if (opaque && b-a >= 64) {
-    int x = xmap[a].i, z = xmap[b-1].i, i = MIN(x,z), n = MIN(w-1,MAX(x,z)+1)-i;
-    if (t[i] == u[i] && u_same(t+i,n+1) && (!f || u_same(u+i,n+1))) {
-      u32 c = t[i]; for (int j = a; j < b; j++) o[j] = c;
+typedef u16 UV8 __attribute__((vector_size(16)));
+typedef u32 UV4 __attribute__((vector_size(16)));
+static inline UV4 u_read4(const u32 *p) { UV4 v;memcpy(&v,p,16);return v; }
+static inline UV4 u_fade(UV4 a,UV4 b,UV8 k) {
+  UV8 u=(UV8)a,v=(UV8)b,x=u&255,y=u>>8;
+  x=(x<<8)+((v&255)-x)*k+128,y=(y<<8)+((v>>8)-y)*k+128;
+  return (UV4)((x>>8)|(y&65280));
+}
+static inline UV4 u_under(UV4 c,UV4 d) {
+  UV4 t=255-(c>>24);UV8 a=(UV8)(t|(t<<16)),v=(UV8)d;
+  UV8 x=(v&255)*a+128,y=(v>>8)*a+128;
+  return c+(UV4)((x+(x>>8))>>8|((y+(y>>8))&65280));
+}
+static inline UV4 u_samp4(const u32 *p,I4 i,UV8 t) {
+  UV4 l,r;
+  memcpy(&l,p+i[0],8);memcpy((u8*)&l+8,p+i[1],8);
+  memcpy(&r,p+i[2],8);memcpy((u8*)&r+8,p+i[3],8);
+  return u_fade(__builtin_shufflevector(l,r,0,2,4,6),__builtin_shufflevector(l,r,1,3,5,7),t);
+}
+typedef struct { u32 *p;int y; } URow;
+static void u_fast(u32 *o,int a,int b,int y,int q,int cq,int opaque,const u32 *s,int w,const USample *map,USample v,URow *cache,u32 *checker) {
+  int f=v.f;
+  if(opaque) {
+    const u32 *t=s+v.i*w,*u=t+(f?w:0);
+    int x=map[a].i,z=map[b-1].i,i=MIN(x,z),n=MIN(w-1,MAX(x,z)+1)-i;
+    if(t[i]==u[i] && u_same(t+i,n+1) && (!f||u_same(u+i,n+1))){
+      for(int j=a;j<b;j++)o[j]=t[i];
       return;
     }
   }
-  for (int x = a; x < b; x++) {
-    int i = xmap[x].i, g = xmap[x].f;
-    u32 c = t[i];
-    if (g && t[i+1] != c) c = u_lerp(c,t[i+1],g);
-    if (f) {
-      u32 d = u[i];
-      if (g && u[i+1] != d) d = u_lerp(d,u[i+1],g);
-      if (c != d) c = u_lerp(c,d,f);
+  FR(row,1+!!f) {
+    int i=v.i+row;URow *c=cache+(i&1);if(c->y==i)continue;
+    const u32 *p=s+(size_t)i*w;u32 *out=c->p;
+    int x=a;
+    if(w>=2)for(;x<=b-4;x+=4) {
+      I4 l,m;
+      memcpy(&l,map+x,16);memcpy(&m,map+x+2,16);
+      I4 ix=__builtin_shufflevector(l,m,0,2,4,6),last=ix==w-1;
+      UV4 f=(UV4)(__builtin_shufflevector(l,m,1,3,5,7)-(last&-256));
+      UV4 z=u_samp4(p,ix+last,(UV8)(f|f<<16));
+      memcpy(out+x,&z,16);
     }
-    o[x] = c>>24 == 255 ? c : over(((cq<0 ? x/q+y/q : (i^v.i)>>cq)&1) ? ~0u : HX(0xdde3ea),c);
+    for(;x<b;x++) {
+      int j=map[x].i,g=map[x].f;
+      out[x]=g?u_lerp(p[j],p[j+1],g):p[j];
+    }
+    c->y=i;
+  }
+  const u32 *p=cache[v.i&1].p,*t=cache[!(v.i&1)].p;
+  if(!f&&opaque){memcpy(o+a,p+a,4*(b-a));return;}
+  int flip=(cq<0?y/q:v.i>>cq)&1;
+  u32 inv=flip?(~0u^HX(0xdde3ea)):0;
+  int j=a;
+  for(;j<=b-4;j+=4) {
+    UV4 z=u_read4(p+j);
+    if(f)z=u_fade(z,u_read4(t+j),(UV8){0}+(u16)f);
+    if(!opaque)z=u_under(z,u_read4(checker+j)^inv);
+    memcpy(o+j,&z,16);
+  }
+  for(;j<b;j++){
+    u32 c=f?u_lerp(p[j],t[j],f):p[j];
+    o[j]=opaque?c:over(checker[j]^inv,c);
   }
 }
+typedef int64_t USpan2 __attribute__((vector_size(16)));
+static inline I4 u_uv(USpan2 x,USpan2 dx) {
+  return __builtin_shufflevector((I4)(x>>16),(I4)((x+dx)>>16),0,2,4,6);
+}
+static inline I4 u_lim4(I4 x,int n) {
+  x&=x>0;
+  I4 m=x>n;
+  return (x&~m)|(m&n);
+}
+static inline UV8 u_coeff(I4 f,int sharp) {
+  UV4 u=(UV4)u_lim4((((f-128)*sharp)>>8)+128,256);
+  return (UV8)(u|u<<16);
+}
+static void u_skew(u32 *o,int n,const u32 *s,int w,int h,int64_t u,int64_t v,int64_t du,int64_t dv,int sharp,const u32 *checker) {
+  u-=1<<23,v-=1<<23;
+  USpan2 x={u,u+du},y={v,v+dv},dx=(USpan2){2*du,2*du},dy=(USpan2){2*dv,2*dv};
+  for(int i=0;i<n;i+=4,x+=dx+dx,y+=dy+dy) {
+    I4 a=u_lim4(u_uv(x,dx),(w-1)*256),b=u_lim4(u_uv(y,dy),(h-1)*256);
+    I4 j=(a>>8)+((a>>8)==w-1),k=(b>>8)+((b>>8)==h-1),at=j+k*w;
+    UV8 f=u_coeff(a-(j<<8),sharp),g=u_coeff(b-(k<<8),sharp);
+    UV4 z=u_fade(u_samp4(s,at,f),u_samp4(s+w,at,f),g);
+    if(checker)z=u_under(z,u_read4(checker+i));
+    memcpy(o+i,&z,16);
+  }
+}
+static inline u32 u_gridpixel(u32 c) {return u_lerp(c,CH(c,0)+2*CH(c,1)+CH(c,2)>508?HX(0x11263a):~0u,56);}
 static void u_blit(R r, M m, int nav) {
   float z = hypotf(m.a, m.b), sh = 9 * ui.k; int l = u_level(z), w = u_mip[l].w, h = u_mip[l].h; const u32 *s = u_mip[l].p;
   enum { ONE = 1 << 24 }; int k = ONE >> l, sharp = (int)(MAX(1, z * (1 << l)) * 256), q = DP(8), grid = ui.o.grid && !nav && z >= 6 ? (int)(ONE * MIN(ui.lw / z, .16f)) : 0;
@@ -794,8 +863,17 @@ static void u_blit(R r, M m, int nav) {
   int64_t us = (int64_t)D.w * k, vs = (int64_t)D.h * k;
   M v = inv(m); int64_t du = (int64_t)roundf(v.a * k), dv = (int64_t)roundf(v.b * k); r = isect(r, ui.s.clip);
   static USample *map; static int space;
-  int axis = !wrap && !grid && !v.b && !v.c && r.y1-r.y0 > 3, mapped = 0;
-  if (axis && r.x1 > space) { void *p = realloc(map,sizeof *map*r.x1); if (p) map = p, space = r.x1; else axis = 0; }
+  if(empty(r))return;
+  int axis = !wrap && !v.b && !v.c && r.y1-r.y0 > 3, mapped=0,ng=0;
+  int skew=!axis&&!nearest&&!wrap&&w>=2&&h>=2&&r.x1-r.x0>=64;
+  if ((axis||skew) && r.x1 > space) { void *p=realloc(map,(sizeof *map+16)*r.x1);if(p)map=p,space=r.x1;else axis=skew=0; }
+  u32 *checker=axis||skew?(u32*)(map+space):0;
+  int *lines=axis?(int*)(checker+3*space):0;
+  if(skew&&D.bg>>24!=255)for(int x=r.x0;x<r.x1;x++){
+    checker[x]=(x/q)&1?~0u:HX(0xdde3ea);
+    checker[x+space]=checker[x]^(~0u^HX(0xdde3ea));
+  }
+  URow rows[]={{axis?checker+space:0,-1},{axis?checker+2*space:0,-1}};
   for (int y = r.y0; y < r.y1; y++) {
     u32 *o = ui.s.p + (size_t)y * ui.w; V a = app(v, (V){.5f, y + .5f}); float lo = r.x0, hi = r.x1;
     FR(i, 2) { float c = i ? a.y : a.x, d = i ? v.b : v.a, n = i ? D.h : D.w;
@@ -814,6 +892,13 @@ static void u_blit(R r, M m, int nav) {
           if (a.y * z < -sh || (a.y - D.h) * z > sh) continue;
           x0 = MAX(x0, (int)floorf(MIN(m.e, m.e + m.a * D.w) - sh)), x1 = MIN(x1, (int)ceilf(MAX(m.e, m.e + m.a * D.w) + sh));
         }
+        else FR(i,2) {
+          float t=i?a.y:a.x, k=i?v.b:v.a,n=i?D.h:D.w;
+          if(fabsf(k)<1e-8f)continue;
+          float b=(-sh/z-t)/k,e=(n+sh/z-t)/k;
+          int lo=(int)floorf(CL(MIN(b,e),-1,ui.w))-1,hi=(int)ceilf(CL(MAX(b,e),-1,ui.w))+1;
+          x0=MAX(x0,lo),x1=MIN(x1,hi);
+        }
         for (int x = x0; x < x1; x++) {
           float u = a.x + v.a * x, t = a.y + v.b * x, dx = MAX(MAX(-u, u - D.w), 0) * z, dy = MAX(MAX(-t, t - D.h), 0) * z;
           if (dx < sh && dy < sh) { float e = MAX(0, 1 - sqrtf(dx * dx + dy * dy) / sh); o[x] = u_lerp(base, HX(0x22344d), (int)(e * e * (t > D.h ? 96 : 58))); }
@@ -826,12 +911,26 @@ static void u_blit(R r, M m, int nav) {
       if (!mapped) {
         int64_t t = U;
         for (int x = xa; x < xb; x++, t += du) map[x] = nearest ? (USample){CL((int)(t>>24),0,w-1),0} : u_spanpos(t,w,sharp);
+        if(grid) {
+          t=U;
+          for(int x=xa;x<xb;x++,t+=du)if((t&(ONE-1))<grid)lines[ng++]=x;
+        }
+        if(D.bg>>24!=255)for(int x=xa;x<xb;x++)checker[x]=((cq<0?x/q:map[x].i>>cq)&1)?~0u:HX(0xdde3ea);
         mapped = 1;
       }
       USample row = nearest ? (USample){CL((int)(Q>>24),0,h-1),0} : u_spanpos(Q,h,sharp);
       if (m.a == 1 && !l && !row.f && D.bg>>24 == 255 && !map[xa].f && map[xa].i+xb-xa <= w) memcpy(o+xa,s+(size_t)row.i*w+map[xa].i,(xb-xa)*4);
-      else u_rowspan(o,xa,xb,y,q,cq,D.bg>>24 == 255,s,w,map,row);
+      else u_fast(o,xa,xb,y,q,cq,D.bg>>24==255,s,w,map,row,rows,checker);
+      if(grid) {
+        if((Q&(ONE-1))<grid)for(int x=xa;x<xb;x++)o[x]=u_gridpixel(o[x]);
+        else FR(i,ng)o[lines[i]]=u_gridpixel(o[lines[i]]);
+      }
       continue;
+    }
+    if(skew) {
+      int n=(xb-xa)&-4;
+      u_skew(o+xa,n,s,w,h,U,Q,du,dv,sharp,D.bg>>24==255?0:checker+xa+((y/q)&1)*space);
+      xa+=n,U+=du*n,Q+=dv*n;
     }
     for (int x = xa; x < xb; x++, U += du, Q += dv) {
       u32 c;
@@ -855,7 +954,7 @@ static void u_blit(R r, M m, int nav) {
         }
       }
       if (c >> 24 < 255) c = over((cq < 0 ? x/q+y/q : (U^Q)>>(24+cq)) & 1 ? ~0u : HX(0xdde3ea), c);
-      if (grid && ((U & (ONE - 1)) < grid || (Q & (ONE - 1)) < grid)) c = u_lerp(c, (CH(c, 0) + 2 * CH(c, 1) + CH(c, 2) > 508) ? HX(0x11263a) : ~0u, 56);
+      if (grid && ((U & (ONE - 1)) < grid || (Q & (ONE - 1)) < grid)) c = u_gridpixel(c);
       o[x] = c;
     }
   }
@@ -2897,7 +2996,7 @@ static void u_fmtfind(R r) {
     if (u_tip(u_btn(q,I_CLOSE,0,FLAT),"Clear search")&W_CLICK) *ui.search=0,u_sc[7].off=0;
   } else ui.id++,u_iconx(q,T_ZOOM,HX(DIM),0);
 }
-static int u_formats(R r, int save) {
+static int u_formats(R r, int save, R find) {
   static const struct { const char *title; int icon,tab; } groups[] = {
     {"Images",I_RASTER,1},{"Icons and cursors",T_ARROW,1},{"High dynamic range",T_DODGE,1},{"Documents",I_PROPS,1},
     {"More image formats",I_RASTER,1},{"Animation",I_FILM,2},{"Projects",I_LAYERS,3},{"Vector",T_PEN,3},
@@ -2917,9 +3016,8 @@ static int u_formats(R r, int save) {
     if (tab!=ui.cat) ui.cat=tab, u_sc[7].off=0, ui.folded=0, *ui.search=0;
     u_cut(&r,'t',5);
   } else ui.id+=LEN(tabs);
-  if (!brief || !save) {
-    u_fmtfind(u_cut(&r,'t',brief&&ui.big ? 32 : ui.row)), u_cut(&r,'t',4);
-  }
+  if (!brief || !save) find=u_cut(&r,'t',brief&&ui.big ? 32 : ui.row),u_cut(&r,'t',4);
+  u_fmtfind(find);
   int out=save && m && strcmp(m->ext,"pdf") && (m->flags&(FM_ANIM|FM_IMAGE)), bundle=save && m && fmt_bundle(m) && limited;
   if (out || bundle || !brief) {
     R row=u_cut(&r,'b',ui.big ? brief?33:39 : 22);
@@ -3153,11 +3251,15 @@ static void u_record(int ev) {
         p.plo=u_cal.lo,p.phi=u_cal.hi,u_pressure(force,p);
         toast(u_f("%s calibrated    %.1f%% to %.1f%%",force?"Force Touch":"Pen",100*p.plo,100*p.phi));
         ui.prefms=ui.ms+250,u_cal.mode=0;
-      } else toast("Try a wider range or adjust the sliders"),u_cal.mode=1;
+      } else toast(u_cal.hi?"Try a wider range or adjust the sliders":u_cal.active==DEV_FORCE?"No Force Touch data. Try the native app or Safari":"No pen pressure data"),u_cal.mode=1;
     }
     if (ev==3) u_cal.mode=0;
     u_cal.active=0;
   }
+}
+static int u_inputheight(void) {
+  int active=ui.o.input || (A.devices&(DEV_PEN|DEV_FORCE));
+  return ui.big ? active ? ui.o.input?608:564 : 410 : active ? 366:252;
 }
 static void u_input(R c) {
   static const char *const taper[]={"Natural pressure","Mouse and basic pens","Always use speed"};
@@ -3184,15 +3286,18 @@ static void u_input(R c) {
   }
   Pressure profile=u_profile(force);
   u_cut(&s,'t',5);
-  float h=CL((c.y1-s.y0-u_sc[8].off)/ui.k-(advanced ? 8 : 5)*(ui.row+3)-30,ui.big ? 84:79,ui.big ? 146:122);
+  int rows=1+2*(touch||advanced)+(pressure?2+advanced+(advanced||force):0);
+  int room=c.y1-s.y0-(int)u_sc[8].off-rows*(DP(ui.row)+DP(ui.big?2:1))-DP(ui.big?28:22);
+  if (pressure && (force || u_cal.mode)) room-=DP(ui.big?26:21);
+  float h=CL(room/ui.k,ui.big?84:79,ui.big?178:188);
   q=u_cut(&s,'t',h);
   R pad=q,g={0};
   if (pressure) g=u_cut(&pad,'l',MIN(h,(q.x1-q.x0)/ui.k*.41f)),u_cut(&pad,'l',7);
   int f=u_tip(u_wid(pad),"Test pressure without marking the picture");
   if (f&W_DOWN) {
     ui.own=1;
-    if (A.sensor==source) {
-      u_cal.active=source,u_cal.lo=1,u_cal.hi=0;
+    if (A.sensor==source || (force && !A.sensor)) {
+      u_cal.active=source,u_cal.lo=1,u_cal.hi=u_cal.raw=0;
       if (u_cal.mode) u_cal.mode=2;
       u_record(0);
     } else if (u_cal.mode) toast(force?"Use the trackpad to calibrate":"Use the pen to calibrate");
@@ -3231,19 +3336,23 @@ static void u_input(R c) {
     }
     u_cut(&q,'r',5);
     if (u_tip(u_btn(u_cut(&q,'l',ui.big?95:107),-1,u_cal.mode?"Cancel":"Calibrate",u_cal.mode?ON:0),"Press lightly in the test area, vary pressure and lift to save")&W_CLICK) u_cal.mode=!u_cal.mode,u_cal.choice=source;
-    float a=100*(u_cal.mode==2 ? u_cal.lo:profile.plo), b=100*(u_cal.mode==2 ? u_cal.hi:profile.phi);
+    int reading=u_cal.mode==2&&u_cal.hi>=u_cal.lo;
+    float a=100*(reading?u_cal.lo:profile.plo),b=100*(reading?u_cal.hi:profile.phi);
     u_text(q,u_f("%.0f%% to %.0f%%",a,b),1,DIM);
     if (force || u_cal.mode) {
       q=u_cut(&s,'t',ui.big?26:21);
-      u_textx(q,"Press only as firmly as feels comfortable",1,HX(u_cal.mode?ACC:DIM),ui.em*.93f);
+      const char *t=u_cal.mode?"Vary pressure comfortably and lift to save":"Press only as firmly as feels comfortable";
+      u_textx(q,t,1,HX(u_cal.mode?ACC:DIM),MIN(ui.em*.93f,ui.em*(q.x1-q.x0)/u_tw(t,ui.em)));
     }
-    if (u_cal.mode) u_textx(u_cut(&s,'t',ui.big?24:19),"Vary pressure in the pad. Lift to save.",1,HX(ACC),ui.em*.92f);
     u_slide(u_row(&s),"Curve",&profile.press,.25f,4,"%.2f",2);
+    float lo=100*profile.plo,hi=100*profile.phi;
     if (advanced) {
-      float lo=100*profile.plo, hi=100*profile.phi;
-      if (u_slide(u_row(&s),"Minimum",&lo,0,95,"%.0f%%",1)) profile.plo=.01f*lo,profile.phi=MAX(profile.phi,profile.plo+.05f);
-      if (u_slide(u_row(&s),"Maximum",&hi,5,100,"%.0f%%",1)) profile.phi=.01f*hi,profile.plo=MIN(profile.plo,profile.phi-.05f);
-    } else ui.id+=2;
+      if(u_slide(u_row(&s),"Minimum",&lo,0,95,"%.0f%%",1))profile.plo=.01f*lo,profile.phi=MAX(profile.phi,profile.plo+.05f);
+    } else ui.id++;
+    if (advanced||force) {
+      if(u_slide(u_row(&s),force?"Full at":"Maximum",&hi,5,100,"%.0f%%",1))profile.phi=.01f*hi,profile.plo=MIN(profile.plo,profile.phi-.05f);
+      if(force&&ui.hot==ui.id)u_tip(W_HOT,"Reduce this to reach full pressure with a lighter touch");
+    } else ui.id++;
     if (ui.mode==M_ACT) u_pressure(force,profile);
   } else ui.id+=5,u_textx(q,"Try a pen to see its controls.",1,HX(DIM),ui.em*.96f);
   if ((n=u_combo(u_row(&s),"Taper",taper,3,A.taper))>=0) A.taper=n;
@@ -3325,9 +3434,10 @@ static void u_linedlg(R r) {
   u_scrolled(8,r,s,old);
 }
 static void u_dlg(void) {
-  static const struct { const char *title, *ok; short w, h; } t[] = {{0}, {"New canvas", "Create", 592, 432}, {"Canvas size", "Apply", 318, 204}, {"Filter", "Apply", 334, 184}, {"Export", "Export", 564, 510}, {"Import", "Choose files...", 564, 510}, {"Input settings", 0, 414, 366}, {"Keyboard shortcuts", 0, 664, 510}, {"About PaintTM", 0, 340, 196}, {"Save project as", "Save", 386, 146}, {"Workspace settings", 0, 372, 376}, {"Grid and tiling",0,384,362}, {"Map layer to palette","Apply",354,282}, {"Slice into frames","Slice",426,374}, {"Output size","Done",406,348},{"Rename layer","Rename",326,126},{"Frame duration","Apply",360,204},{"Frame tags","Apply",398,310},{"Onion skin settings",0,324,173},{"Close document",0,358,144},{"Line settings",0,358,326}};
+  R find={0};
+  static const struct { const char *title, *ok; short w, h; } t[] = {{0}, {"New canvas", "Create", 592, 432}, {"Canvas size", "Apply", 318, 214}, {"Filter", "Apply", 334, 184}, {"Export", "Export", 564, 510}, {"Import", "Choose files...", 564, 510}, {"Input settings", 0, 414, 366}, {"Keyboard shortcuts", 0, 664, 510}, {"About PaintTM", 0, 340, 196}, {"Save project as", "Save", 386, 146}, {"Workspace settings", 0, 372, 376}, {"Grid and tiling",0,384,386}, {"Map layer to palette","Apply",354,282}, {"Slice into frames","Slice",426,380}, {"Output size","Done",406,348},{"Rename layer","Rename",326,126},{"Frame duration","Apply",360,210},{"Frame tags","Apply",398,310},{"Onion skin settings",0,324,173},{"Close document",0,358,144},{"Line settings",0,358,326}};
   int d = ui.dlg, f, ok = 0, brief=u_brief(); Sym *doc = D.s; if (!d) return;
-  R scr = {0, 0, ui.w, ui.h}, w = u_mid(scr, MIN((d == DLG_NEW && ui.fk ? 346 : t[d].w) * (ui.big && d == DLG_NEW ? 1.28f : ui.big && d == DLG_SIZE ? 1.1f : 1), ui.w / ui.k - 12), MIN(d==DLG_LINE?u_lineheight():d==DLG_FILT ? u_fheight() : (d == DLG_NEW && ui.fk ? 322 : d == DLG_SHEET && !u_sheetfmt(fmt_at(ui.fk)) ? 196 : t[d].h) * (ui.big ? d == DLG_LAYOUT ? 1.72f : 1.4f : 1), ui.h / ui.k - 12)), c, q, old = ui.clip;
+  R scr = {0, 0, ui.w, ui.h}, w = u_mid(scr, MIN((d == DLG_NEW && ui.fk ? 346 : t[d].w) * (ui.big && d == DLG_NEW ? 1.28f : ui.big && d == DLG_SIZE ? 1.1f : 1), ui.w / ui.k - 12), MIN(d==DLG_PEN?u_inputheight():d==DLG_LINE?u_lineheight():d==DLG_FILT ? u_fheight() : (d == DLG_NEW && ui.fk ? 322 : d == DLG_SHEET && !u_sheetfmt(fmt_at(ui.fk)) ? 196 : t[d].h) * (ui.big ? d == DLG_LAYOUT ? 1.72f : 1.4f : 1), ui.h / ui.k - 12)), c, q, old = ui.clip;
   if ((u_wid(scr)&W_HOT) && d==DLG_FILT && u_has(ui.cv,ui.x,ui.y)) ui.cur=CUR_HAND;
   if (d==DLG_SKIN && !ui.big) w.y1=w.y0+MIN(w.y1-w.y0,DP(65+4*(ui.row+1)));
   if (u_win.paint!=Z_DLG && d!=DLG_LINE && d!=DLG_SKIN && d != DLG_FILT && d != DLG_TILE && d != DLG_SLICE) u_box(scr, 0, 0x38402c1a, 0x38402c1a, 0);
@@ -3359,7 +3469,7 @@ static void u_dlg(void) {
   }
   if (d == DLG_SAVE || d == DLG_EXPORT) {
     q = u_cut(&c,'t',brief && ui.big ? 32 : ui.row);
-    if (brief) { u_fmtfind(u_cut(&q,'r',(q.x1-q.x0)*.42f/ui.k)), u_cut(&q,'r',5); }
+    if (brief) { find=u_cut(&q,'r',(q.x1-q.x0)*.42f/ui.k), u_cut(&q,'r',5); }
     else u_text(u_cut(&q,'l',50),"Name",0,TXT);
     const Fmt *m = fmt_at(ui.fk);
     if (m) {
@@ -3378,11 +3488,12 @@ static void u_dlg(void) {
     else if (c.y1 - c.y0 > DP(ui.big ? 345 : 245)) q = u_cut(&c, 't', ui.row * 4 + 24), u_cut(&c, 't', 8);
     else {
       static const char *const tabs[] = {"Dimensions", "Presets"};
+      if (ui.edit) ui.cat=ui.edit!=ui.form[0] && ui.edit!=ui.form[1] && ui.edit!=ui.form[2];
       ui.cat = u_tabs(u_cut(&c, 't', ui.big ? 38 : 24), tabs, 2, ui.cat), u_cut(&c, 't', 5);
       if (ui.cat) { lib_panel(LB_CANVAS, c); if (ok) u_close(1); return; }
       q = c, c.y1 = c.y0;
     }
-    if (!empty(c)) lib_panel(LB_CANVAS, c);
+    if (!empty(c)) lib_panel(LB_CANVAS, c),ui.id++;
     c = q; if (D.s != doc) { ui.dlg = 0, u_zoom(0); return; }
   }
   if (d == DLG_NEW || d == DLG_SIZE) {
@@ -3419,7 +3530,7 @@ static void u_dlg(void) {
     u_text(u_row(&c),u_f("%d colours   %s",lib_palette(0),D.sel ? "Selection" : LY.name),0,DIM);
     u_mapimage(c,ui.dv[0]);
   } else if (d==DLG_FILT) { u_fopts(c);
-  } else if (d == DLG_EXPORT || d == DLG_IMPORT) { ok |= u_formats(c, d == DLG_EXPORT);
+  } else if (d == DLG_EXPORT || d == DLG_IMPORT) { ok |= u_formats(c, d == DLG_EXPORT, find);
   } else if (d==DLG_DURATION) {
     static const int ms[]={16,33,50,80,100,125,250,500};
     R s=u_scroll(8,c);

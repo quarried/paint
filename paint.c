@@ -178,7 +178,7 @@ const mods=e=>e.shiftKey|(e.ctrlKey||e.metaKey)<<1|e.altKey<<2
 let force=0, forceClick=0, pressure=1, lastPoint
 const forceValue=v=>{
   const lo=MouseEvent.WEBKIT_FORCE_AT_MOUSE_DOWN||1,hi=MouseEvent.WEBKIT_FORCE_AT_FORCE_MOUSE_DOWN||2
-  return Math.max(.08,Math.min(1,(v-lo)/Math.max(.1,hi-lo)))
+  return Math.max(.005,Math.min(1,(v-lo)/Math.max(.1,hi-lo)))
 }
 c.addEventListener('webkitmouseforcewillbegin',e=>{e.preventDefault();forceClick=1;force=0})
 c.addEventListener('webkitmouseforcechanged',e=>{
@@ -188,10 +188,13 @@ c.addEventListener('webkitmouseforcechanged',e=>{
 })
 const ptr=(k,e)=>{
   const pen=e.pointerType=='pen', touch=e.pointerType=='touch'
-  if (pen) penAt=e.timeStamp
+  if (pen) {
+    penAt=e.timeStamp
+    if(!k)E.app_device(e.persistentDeviceId||0)
+  }
   if(k==0||pen) E.app_pen(pen&&e.tiltX||0,pen&&e.tiltY||0,pen&&e.twist||0)
   if(k<2){
-    pressure=pen?e.pressure:!touch&&forceClick?force||forceValue(e.webkitForce||1):e.pressure>0&&e.pressure!=.5?e.pressure:1
+    pressure=pen?e.pressure:!touch&&forceClick?force||(e.webkitForce?forceValue(e.webkitForce):.08):e.pressure>0&&e.pressure!=.5?e.pressure:1
     lastPoint=e
   }
   E.app_sample(k,e.clientX*scale,e.clientY*scale,pressure,e.button==5||e.buttons&32?5:Math.max(e.button,0),mods(e),pen?1:touch?2:forceClick?32:0,e.timeStamp)
@@ -391,6 +394,9 @@ exit
 #include "raster.h"
 #include "flash.h"
 #include "ui.h"
+#ifdef __wasm__
+#pragma clang attribute push(__attribute__((minsize)),apply_to=function)
+#endif
 #include "colors.h"
 #include "brushes.h"
 #include "library.h"
@@ -407,6 +413,9 @@ exit
 #include "odg.h"
 #include "stamp.h"
 #include "io.h"
+#ifdef __wasm__
+#pragma clang attribute pop
+#endif
 HOST(host_set_text) void host_set_text(const char *);
 HOST(host_get_text) void host_get_text(void);
 HOST(host_copy) void host_copy(const void *, int);
@@ -436,9 +445,15 @@ API(app_rgba) void app_rgba(const char *name, const u32 *p, int w, int h) {
   i_mode = 0;
 }
 API(app_finger) int app_finger(void) { return A.finger; }
+API(app_device) void app_device(u32 id) {
+  static u32 last;
+  if(!id || id==last)return;
+  last=id,A.devices&=~(DEV_PRESSURE|DEV_TILT|DEV_TWIST|DEV_ERASER);
+  app_pen(0,0,0);
+}
 API(app_sample) void app_sample(int ev, float x, float y, float p, int btn, int mods,int device,double ms) {
   static float px,py,vel,pressure,last;
-  static int varies,kind;
+  static int kind;
   static double at;
   if (!isfinite(x+y+p+ms)) return;
   int tip=device==DEV_PEN || device==DEV_FORCE;
@@ -456,13 +471,13 @@ API(app_sample) void app_sample(int ev, float x, float y, float p, int btn, int 
     if (btn==5) A.devices|=DEV_ERASER;
     if (A.tilt>.001f) A.devices|=DEV_TILT;
     if (A.twist) A.devices|=DEV_TWIST;
-    if (pen_active && ev==1 && last>0 && p>0 && fabsf(last-p)>.0002f) varies=1,A.devices|=DEV_PRESSURE;
+    if (pen_active && ev==1 && last>0 && p>0 && fabsf(last-p)>.0002f) A.devices|=DEV_PRESSURE;
   }
   if (device==DEV_TOUCH && !ev) btn=A.finger==2 || (!A.finger && A.devices&DEV_PEN) ? 6:7;
   if (A.devices!=was) ui.wake=1;
   if (ev<2) {
     A.raw=CL(p,0.f,1.f);
-    int simulated=device==DEV_PEN && !varies && (p==.5f || p==1 || (!p && !last && ev==1 && (x!=px || y!=py)));
+    int simulated=device==DEV_PEN && !(A.devices&DEV_PRESSURE) && (p==.5f || p==1 || (!p && !last && ev==1 && (x!=px || y!=py)));
     if (ev==1 && !pen_active) pressure=1;
     else if (!ui.dlg && (A.taper==2 || (A.taper && (simulated || device==DEV_TOUCH || !device)))) {
       float dx=x-px,dy=y-py,dt=CL(ms-at,1.,60.);
@@ -840,6 +855,13 @@ int main(int argc, char **argv) {
       case SDL_EVENT_PINCH_UPDATE:
         if (!h.n) { float x,y; SDL_GetMouseState(&x,&y); app_pad(x*k,y*k,e.pinch.scale,0); } break;
 #endif
+      case SDL_EVENT_PEN_PROXIMITY_IN:
+        app_device(e.pproximity.which),memset(ax,0,sizeof ax);
+        break;
+      case SDL_EVENT_PEN_PROXIMITY_OUT:
+        if(h.pen)app_sample(2,ui.x,ui.y,0,0,m,DEV_PEN,ms);
+        h.pen=0,memset(ax,0,sizeof ax),app_pen(0,0,0);
+        break;
       case SDL_EVENT_PEN_AXIS:
         if ((unsigned)e.paxis.axis<SDL_PEN_AXIS_COUNT) {
           ax[e.paxis.axis]=e.paxis.value;
