@@ -16,7 +16,9 @@ Open the release `index.html` locally or upload it to a static host. It contains
 
 Use a POSIX shell on macOS or Linux, or MSYS2 on Windows. The desktop build uses ImageIO on macOS and can use SDL3_image on Linux.
 
-Pushing a release tag builds and attaches only `index.html`. For a portable copy choose **Help → Save offline app**. For an installable app with offline navigation, serve the contents of `pwa/` together over HTTPS.
+Pushing a release tag builds and attaches only `index.html`. The build uses Zopfli for tighter compression when available.
+
+**Help → Install or download** offers a portable HTML copy and a site ZIP. Neither contains your artwork. For offline navigation, extract the ZIP into its own folder on an HTTPS host or serve the contents of `pwa/` together. Visit once online, then install from the browser. On iPhone or iPad use **Share → Add to Home Screen**.
 
 ## Paint
 

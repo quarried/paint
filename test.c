@@ -9,9 +9,10 @@ static void host_save(const char *k,const void *p,int n) {
   snprintf(filename,sizeof filename,"%s",k);
   file.n=0,put(&file,p,n);
 }
+static int offline_test(int mode) { return mode; }
 static void input(void) {
   FR(web,2) {
-    offline_copy=web?u_defaults:0;
+    offline_copy=web?offline_test:0;
     u_defaults();
     FR(i,LEN(u_keys))if(u_keys[i])FR(j,i)assert(u_keys[i]!=u_keys[j]);
   }

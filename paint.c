@@ -28,8 +28,8 @@ case "$1" in
   *) echo 'sh paint.c [native | web | pwa | all | test | run [file...]]'; exit ;;
 esac
 command -v zig >/dev/null || { echo "Web builds need the Zig C compiler" >&2; exit 1; }
-zig cc -target wasm32-wasi -mexec-model=reactor $flags -msimd128 -s -Wl,--export=malloc,--export=free -Wl,-z,stack-size=1048576 -o "$t/w" paint.c
-gzip -9nc "$t/w" > "$t/g"
+zig cc -target wasm32-wasi -mexec-model=reactor $flags -fno-unroll-loops -mllvm -inline-threshold=65 -msimd128 -s -Wl,--export=malloc,--export=free -Wl,-z,stack-size=1048576 -o "$t/w" paint.c
+if command -v zopfli >/dev/null; then zopfli -c --i5 "$t/w"; else gzip -9nc "$t/w"; fi > "$t/g"
 { cat <<'HTML'
 <!doctype html><html lang=en><meta charset=utf-8><title>PaintTM</title>
 <meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,interactive-widget=resizes-content">
@@ -124,13 +124,36 @@ const download=(name,data)=>{
   a.download=name; a.href=URL.createObjectURL(data)
   try { a.click() } finally { setTimeout(()=>URL.revokeObjectURL(a.href),30000) }
 }
-const shell = new Blob(['<!doctype html><html lang=en><head>',...Array.from(document.head.querySelectorAll('meta,title,style,link[rel=icon][href^="data:"]'),e=>e.outerHTML),
-  '</head><body>',...['c','k','f','boot','w'].map(id=>$(id).outerHTML),'</body></html>'],{type:'text/html'})
+const src=$('w').textContent
+const shell=['<!doctype html><html lang=en><head>',...Array.from(document.head.querySelectorAll('meta,title,style,link[rel=icon][href^="data:"]'),e=>e.outerHTML),
+  '</head><body>',...['c','k','f','boot'].map(id=>$(id).outerHTML),'<script type=wasm id=w>',src,'</scr'+'ipt></body></html>']
+let install,installed=navigator.standalone||matchMedia('(display-mode:standalone)').matches
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();install=e})
+addEventListener('appinstalled',()=>{installed=true;install=null})
+const offline=mode=>{
+  if(!mode){
+    if(location.protocol=='file:')return 1
+    if(installed)return navigator.serviceWorker?.controller?.scriptURL==new URL('paint-sw.js',location).href?6:2
+    if(install)return 3
+    if(navigator.maxTouchPoints&&/iP(hone|ad|od)|Mac/.test(navigator.platform))return 4
+    return /Mac/.test(navigator.platform)&&/Version\/.*Safari/.test(navigator.userAgent)?5:0
+  }
+  try{
+    if(mode==1)download('PaintTM.html',new Blob(shell,{type:'text/html'}))
+    if(mode==2){
+      const a=enc.encode(shell.join('')),p=put(a)
+      try{return E.app_site(p,a.length)}finally{E.free(p)}
+    }
+    if(mode==3){install.prompt().catch(()=>E.app_notice(4));install=null}
+    return 1
+  }catch{return 0}
+}
 const env = {
   host_set_text: p=>{try{navigator.clipboard.writeText(str(p)).catch(()=>E.app_notice(3))}catch{E.app_notice(3)}},
   host_get_text: async()=>{try{const v=await navigator.clipboard.readText();if(E.app_typing())type(v)}catch{E.app_notice(3)}},
   host_open: () => { file.mode=E.app_mode(0); file.accept=file.mode==6?'.ttf,.ttc,.otf,.otc,.woff':''; file.click() },
-  host_offline: () => download('PaintTM.html',shell),
+  host_offline:offline,
+  host_package:(p,n)=>download('PaintTM.zip',blob(p,n,'application/zip')),
   host_save: (n,p,l) => {
     const name=str(n)
     download(name,blob(p,l,({png:'image/png',jpg:'image/jpeg',gif:'image/gif',svg:'image/svg+xml',pdf:'application/pdf',html:'text/html'})[name.split('.').pop()]||'application/octet-stream'))
@@ -144,7 +167,6 @@ const env = {
   }
 }
 try {
-  const src=$('w').textContent
   $('w').remove()
   let b
   if(Uint8Array.fromBase64)b=Uint8Array.fromBase64(src)
@@ -362,38 +384,7 @@ mv "$t/index.html" index.html
 echo "built index.html ($(( $(wc -c < index.html) / 1024 )) KiB)"
 if [ "$1" = pwa ] || [ "$1" = all ]; then
   LC_ALL=C "$hostcc" -DPTM_ICONS -Os -fno-strict-aliasing paint.c -o "$t/icons" -lm
-  (cd "$t" && ./icons)
-  cat > "$t/paint.webmanifest" <<'MANIFEST'
-{"id":"./","name":"PaintTM","short_name":"PaintTM","start_url":"./index.html","scope":"./","display":"standalone","background_color":"#c8def2","theme_color":"#c8def2","lang":"en","categories":["graphics","productivity"],"icons":[{"src":"paint-192.png","type":"image/png","sizes":"192x192","purpose":"any maskable"},{"src":"paint-512.png","type":"image/png","sizes":"512x512","purpose":"any maskable"}]}
-MANIFEST
-  sed '/^<link rel=icon /c\
-<link rel=icon href=paint-48.png><link rel=apple-touch-icon href=paint-192.png><link rel=manifest href=paint.webmanifest>' index.html > "$t/index.html"
-  cat >> "$t/index.html" <<'OFFLINE'
-<script>if(isSecureContext&&location.protocol!='file:'&&'serviceWorker' in navigator)navigator.serviceWorker.register('paint-sw.js',{updateViaCache:'none'}).catch(e=>console.warn(e))</script>
-OFFLINE
-  ver=$(cat "$t/index.html" "$t/paint.webmanifest" "$t"/paint-*.png | cksum | cut -d' ' -f1)
-  {
-    echo "const version='$ver'"
-    cat <<'WORKER'
-const base=self.registration.scope,prefix='PaintTM '+base+' ',key=prefix+version
-const files=['index.html','paint.webmanifest','paint-48.png','paint-192.png','paint-512.png'].map(t=>new URL(t,base).href)
-self.oninstall=e=>e.waitUntil((async()=>{
-  const c=await caches.open(key)
-  await c.addAll(files.map(url=>new Request(url,{cache:'reload'})))
-  await self.skipWaiting()
-})())
-self.onactivate=e=>e.waitUntil((async()=>{
-  for(const k of await caches.keys())if(k.startsWith(prefix)&&k!=key)await caches.delete(k)
-  await self.clients.claim()
-})())
-self.onfetch=e=>{
-  if(e.request.method!='GET')return
-  const u=new URL(e.request.url);u.search='';u.hash=''
-  const k=u.href==base?files[0]:u.href
-  if(files.includes(k))e.respondWith(caches.open(key).then(c=>c.match(k)).then(r=>r||fetch(e.request)))
-}
-WORKER
-  } > "$t/paint-sw.js"
+  (cd "$t" && ./icons) < index.html
   mkdir -p pwa
   mv "$t/index.html" "$t/paint.webmanifest" "$t"/paint-*.png "$t/paint-sw.js" pwa/
   echo "built pwa/ for static hosting"
@@ -507,8 +498,11 @@ API(app_nav) void app_nav(int pad,float x,float y,float dx,float dy,float zoom,f
   rad = u_detent(&u_padspin,rad,1);
   if (pad) app_pad(x,y,zoom,rad); else app_gest(x,y,dx,dy,zoom,rad);
 }
+#if defined(PTM_ICONS) || defined(__wasm__)
+#include "site.h"
+#endif
 #ifdef __wasm__
-HOST(host_offline) void host_offline(void);
+HOST(host_offline) int host_offline(int);
 API(app_icon) u32 *app_icon(int n) {
   if (n!=192 && n!=512) return 0;
   Surf a=sg_icon(n,0);
@@ -537,7 +531,7 @@ API(app_title) const char *app_title(void) {
 }
 API(app_pixels) int app_pixels(void) { return LY.kind != L_VECTOR; }
 API(app_typing) int app_typing(void) { return ui.bind || ui.edit || u_typing(); }
-API(app_notice) void app_notice(int error) { toast(error == 1 ? "Local storage unavailable. Save a project to keep your work" : error == 3 ? "Clipboard unavailable. Try the keyboard shortcut" : "Could not read this file"); }
+API(app_notice) void app_notice(int error) { toast(error == 1 ? "Local storage unavailable. Save a project to keep your work" : error == 3 ? "Clipboard unavailable. Try the keyboard shortcut" : error == 4 ? "Try installing from the browser menu" : "Could not read this file"); }
 API(app_flush) void app_flush(void) {
   u_flush(); if (l_due) lib_save();
   if (r_op.k || F.down) return;
@@ -555,17 +549,6 @@ static void host_set_text(const char *s) {}
 static void host_get_text(void) {}
 #ifdef PTM_ICONS
 static void host_save(const char *k,const void *p,int n) {}
-int main(void) {
-  int size[]={48,192,512};
-  FR(i,LEN(size)) {
-    int n=size[i]; Surf a=sg_icon(n,i==0); if (!a.p) return 1;
-    FR(j,n*n) a.p[j]=unpremul(a.p[j]);
-    Buf b={0}; png_write(&b,&(Img){a.p,n,n}); free(a.p);
-    char path[32]; snprintf(path,sizeof path,"paint-%d.png",n); FILE *f=fopen(path,"wb");
-    if (!f || b.cap<0 || !b.n || fwrite(b.p,1,b.n,f)!=(size_t)b.n || fclose(f)) return 1;
-    free(b.p);
-  }
-}
 #endif
 #elif !defined(__wasm__)
 #include <SDL3/SDL.h>

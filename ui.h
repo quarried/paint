@@ -1052,7 +1052,7 @@ static void ov_handle(V p, int kind) {
 #define VEC (LY.kind == L_VECTOR)
 enum { MN_FILE, MN_EDIT, MN_CANVAS, MN_LAYER, MN_FILTER, MN_MODIFY, MN_PIXEL, MN_TIME, MN_VIEW, MN_HELP, MN_N };
 static const char *const u_menus[] = {"File", "Edit", "Canvas", "Layer", "Filter", "Modify", "Pixel", "Timeline", "View", "Help"};
-enum { DLG_NEW = 1, DLG_SIZE, DLG_FILT, DLG_EXPORT, DLG_IMPORT, DLG_PEN, DLG_KEYS, DLG_ABOUT, DLG_SAVE, DLG_LAYOUT, DLG_TILE, DLG_MAP, DLG_SLICE, DLG_SHEET, DLG_RENAME, DLG_DURATION, DLG_TAG, DLG_SKIN, DLG_CLOSE, DLG_LINE, DLG_REFINE, DLG_FILL };
+enum { DLG_NEW = 1, DLG_SIZE, DLG_FILT, DLG_EXPORT, DLG_IMPORT, DLG_PEN, DLG_KEYS, DLG_ABOUT, DLG_SAVE, DLG_LAYOUT, DLG_TILE, DLG_MAP, DLG_SLICE, DLG_SHEET, DLG_RENAME, DLG_DURATION, DLG_TAG, DLG_SKIN, DLG_CLOSE, DLG_LINE, DLG_REFINE, DLG_FILL, DLG_OFFLINE };
 static int u_previewing(void) { return ui.dlg==DLG_FILT || ui.dlg==DLG_REFINE || ui.dlg==DLG_FILL; }
 enum { HIDE_ALL = 1, HIDE_LEFT = 2, HIDE_MID = 4, HIDE_TIME = 8, HIDE_DOCK = 16, HIDE_NAV = 32, HIDE_COLOR = 64 };
 enum { SH_TOOLS = 1, SH_COLOR, SH_BRUSH, SH_LAYERS, SH_PROPS, SH_TIME };
@@ -1367,7 +1367,7 @@ static void u_frepeat(void);
   X(VIEW, LSTYLE, -1, "Style library", 0, 0, 1 + (ui.fly == LB_STYLE + 1), u_fly(LB_STYLE)) \
   X(VIEW, RESET, -1, "-Reset workspace", 0, 0, 1, u_reset()) \
   X(HELP, KEYS, I_KBD, "Keyboard shortcuts", K_F1, 0, 1, u_dialog(DLG_KEYS, 0)) \
-  X(HELP, OFFLINE, I_SAVE, "Save offline app", 0, 0, !!offline_copy, offline_copy()) \
+  X(HELP, OFFLINE, I_SAVE, "Install or download...", 0, 0, !!offline_copy, u_dialog(DLG_OFFLINE,0)) \
   X(HELP, LICENCE, I_PROPS, "Open source licences", 0, 0, 1, app_licence()) \
   X(HELP, ABOUT, -1, "About PaintTM", 0, 0, 1, u_dialog(DLG_ABOUT, 0)) \
   X(N, SWAP, I_SWAP, "Swap colours", 'x', 0, 1, u_swap()) \
@@ -3878,7 +3878,7 @@ static void u_linedlg(R r) {
 }
 static void u_dlg(void) {
   R find={0};
-  static const struct { const char *title, *ok; short w, h; } t[] = {{0}, {"New canvas", "Create", 592, 432}, {"Canvas size", "Apply", 318, 214}, {"Filter", "Apply", 334, 184}, {"Export", "Export", 564, 510}, {"Import", "Choose files...", 564, 510}, {"Input settings", 0, 414, 366}, {"Keyboard shortcuts", 0, 664, 510}, {"About PaintTM", 0, 340, 196}, {"Save project as", "Save", 386, 146}, {"Workspace settings", 0, 372, 376}, {"Grid and tiling",0,384,386}, {"Map layer to palette","Apply",354,282}, {"Slice into frames","Slice",426,380}, {"Output size","Done",406,348},{"Rename layer","Rename",326,126},{"Frame duration","Apply",360,210},{"Frame tags","Apply",398,310},{"Onion skin settings",0,324,173},{"Close document",0,358,144},{"Line settings",0,358,326},{"Refine selection","Apply",334,246},{"Fill","Apply",334,298}};
+  static const struct { const char *title, *ok; short w, h; } t[] = {{0}, {"New canvas", "Create", 592, 432}, {"Canvas size", "Apply", 318, 214}, {"Filter", "Apply", 334, 184}, {"Export", "Export", 564, 510}, {"Import", "Choose files...", 564, 510}, {"Input settings", 0, 414, 366}, {"Keyboard shortcuts", 0, 664, 510}, {"About PaintTM", 0, 340, 196}, {"Save project as", "Save", 386, 146}, {"Workspace settings", 0, 372, 376}, {"Grid and tiling",0,384,386}, {"Map layer to palette","Apply",354,282}, {"Slice into frames","Slice",426,380}, {"Output size","Done",406,348},{"Rename layer","Rename",326,126},{"Frame duration","Apply",360,210},{"Frame tags","Apply",398,310},{"Onion skin settings",0,324,173},{"Close document",0,358,144},{"Line settings",0,358,326},{"Refine selection","Apply",334,246},{"Fill","Apply",334,298},{"Install or download",0,334,201}};
   int d = ui.dlg, f, ok = 0, brief=u_brief(),preview=u_previewing(); Sym *doc = D.s; if (!d) return;
   R scr = {0, 0, ui.w, ui.h}, w = u_mid(scr, MIN((d == DLG_NEW && ui.fk ? 346 : t[d].w) * (ui.big && d == DLG_NEW ? 1.28f : ui.big && d == DLG_SIZE ? 1.1f : 1), ui.w / ui.k - 12), MIN(d==DLG_PEN?u_inputheight():d==DLG_LINE?u_lineheight():preview ? u_fheight() : (d == DLG_NEW && ui.fk ? 322 : d == DLG_SHEET && !u_sheetfmt(fmt_at(ui.fk)) ? 196 : t[d].h) * (ui.big ? d == DLG_LAYOUT ? 1.72f : 1.4f : 1), ui.h / ui.k - 12)), c, q, old = ui.clip;
   if ((u_wid(scr)&W_HOT) && preview && u_has(ui.cv,ui.x,ui.y)) ui.cur=CUR_HAND;
@@ -4105,6 +4105,31 @@ static void u_dlg(void) {
     }
     if (last == -2) u_text(u_row(&s), "No matching actions", 1, DIM);
     u_scrolled(8, c, s, old);
+  } else if(d==DLG_OFFLINE && offline_copy) {
+    int mode=offline_copy(0),save=0;
+    static const char *const status[]={"Install from your browser if available","This copy opens offline","Paint is installed","Install Paint","Share > Add to Home Screen","File > Add to Dock","Paint is ready offline"};
+    int h=(c.y1-c.y0)/ui.k;
+    float row=MIN(ui.big?42:26,h*.2f),gap=MIN(ui.big?10:7,h*.05f);
+    q=u_cut(&c,'t',row);
+    if(mode==3) {
+      if(u_btn(q,I_PLUS,status[3],ON)&W_CLICK)save=3;
+    } else u_textx(q,status[mode],1,HX(0x1f4d7a),MIN(ui.em,ui.em*(q.x1-q.x0-4)/u_tw(status[mode],ui.em)));
+    FR(i,2) {
+      u_cut(&c,'t',gap);
+      q=u_cut(&c,'t',(h-row)*.5f-gap);
+      if(u_btn(q,-1,0,0)&W_CLICK)save=i+1;
+      u_icon(u_cut(&q,'l',ui.big?42:35),i?I_EXPORT:I_SAVE,0);
+      q.x1-=DP(5);
+      R title=q;title.y1=q.y0=(q.y0+q.y1)/2;
+      title.y0+=DP(4),q.y1-=DP(4);
+      u_text(title,i?"Save offline site (.zip)":"Save offline app (.html)",0,TXT);
+      const char *t=i?"Unzip on an HTTPS host":"One file without your artwork";
+      u_textx(q,t,0,HX(DIM),MIN(ui.em*.92f,ui.em*(q.x1-q.x0-4)/u_tw(t,ui.em)));
+    }
+    if(save) {
+      if(offline_copy(save))u_close(0);
+      else toast("Could not prepare Paint. Try again");
+    }
   } else if (d == DLG_ABOUT) {
     q=u_cut(&c,'t',38), u_iconx(u_cut(&q,'l',34),T_BRUSH,HX(0x1f4d7a),HX(0xb3d6f2)), u_textx(q,"PaintTM",0,HX(0x1f4d7a),24*ui.k);
     u_text(u_cut(&c,'t',22),"Paint, draw and animate.",0,TXT);
@@ -4318,7 +4343,7 @@ static void u_popups(void) {
         if (st==2) u_box(u_mid(k,20,20),2,HX(0xe3f1fc),HX(0xcfe6f8),HX(0x9cc6e6));
         if (u_cxicon(a.id)>=0) u_icon(k,u_cxicon(a.id),!st); else if (st==2) u_iconx(k,I_CHECK,HX(0x1c5f9e),0);
         r.x1-=DP(6); const char *key=u_cxkey(a.id);
-        if (a.id==UC_OFFLINE) u_tip(f,"Download a self-contained copy of Paint without your artwork");
+        if (a.id==UC_OFFLINE) u_tip(f,"Install Paint or save an offline copy without your artwork");
         if (a.id==UC_PLACE) u_tip(f,"Insert the layers of another project in an editable group");
         if (a.id==UC_IMPORT) u_tip(f,"Place each image on a layer, or load brushes, palettes and fonts");
         if (*key && r.x1-r.x0>u_tw(key,ui.em)+u_tw(u_mlabel(a),ui.em)+DP(4)) u_text(u_cut(&r,'r',u_tw(key,ui.em)/ui.k+2),key,2,st?DIM:PALE);
