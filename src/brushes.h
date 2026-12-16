@@ -40,6 +40,7 @@ static V b_place(int kind, float s) {
 static const struct { char op; u8 n; } b_ops[] = {{'s', 6}, {'v', 4}, {'p', 5}, {'n', 4}, {'w', 5}, {'x', 3}, {'o', 4}, {'h', 0}, {'d', 7}, {'l', 8}, {'C', 6}, {'K', 1}, {'G', 2}, {'I', 0}, {'W', 2}};
 static u8 *b_draw(const char *s, int wrap) {
   enum { SZ = BN * BN }; float *t = calloc(SZ, sizeof *t), *q = malloc(SZ * sizeof *q), tau = 6.2831853f; u8 *out = malloc(SZ);
+  if (!t || !q || !out) return free(t),free(q),free(out),NULL;
   b_seed = 2166136261u; for (const char *p = s; *p; p++) b_seed = (b_seed ^ (u8)*p) * 16777619u;
   while (*s) {
     char mode = strchr("*-+", *s) ? *s++ : 0, op = *s++; float a[8] = {0}; int k = 0; while (b_ops[k].op != op) k++;
@@ -205,7 +206,7 @@ static int b_trail(int id) { return id>=B_SINGLE && id<B_EXTRA; }
 static int b_start(int g) { return LEN(b_tips)+(g?12*(g+1):0); }
 static int b_sticker(int id,int dab) { int g=id-B_SINGLE; return b_start(g)+(u32)dab%(g?12:24); }
 static Tip b_badge(const char *s) {
-  enum { N = 144, Z = N/24 }; Surf t = r_surf(N,N);
+  enum { N = 144, Z = N/24 }; Surf t = r_surf(N,N); if (!t.p) return (Tip){0};
   while (*s) {
     u32 c = b_col[strchr(b_letters,*s++)-b_letters]; V p[40]; int n = 0;
     if (*s == '^') {
@@ -218,11 +219,12 @@ static Tip b_badge(const char *s) {
     R r = r_vbox(p,n); Paint paint = {P_LINEAR,{mix(c,~0u,26),mix(c,HX(0x210637),30)},{0,r.y1-r.y0,r.x0-r.x1,0,r.x1,r.y0}};
     cov_begin(r); FR(i,n) cov_line(p[i],p[(i+1)%n]); cov_end(&t,&paint,ID,1,0);
   }
-  u8 *a = malloc(N*N); FR(i,N*N) a[i] = t.p[i]>>24; return (Tip){N,N,a,t.p};
+  u8 *a = malloc(N*N); if (!a) return free(t.p),(Tip){0}; FR(i,N*N) a[i] = t.p[i]>>24; return (Tip){N,N,a,t.p};
 }
 static struct { Tip *t; u32 *hash; int n; } b_store[2];
 typedef struct { u16 n,rank[4]; u8 mode[4]; u16 frame[]; } BPipe;
 static BPipe *b_pipe(int id) {
+  if (id<B_TIPS) return 0;
   int i=id-B_TIPS;
   if ((u32)i>=b_store[0].n || b_store[0].t[i].w) return 0;
   return (BPipe *)b_store[0].t[i].a;
@@ -250,6 +252,7 @@ static int tip_pick(int id,int dab,float pressure,float turn,float tilt,float le
 static Tip b_made[2][MAX(B_TIPS, LEN(b_grains))];
 static int b_ready(int kind, int id) { if (!kind && b_trail(id)) id=b_sticker(id,0); return id >= (kind ? LEN(b_grains) : B_TIPS) || b_made[kind][id].a; }
 static const Tip *b_get(int kind, int id) {
+  if (id<0) id=0;
   if (!kind) { if (b_trail(id)) id=b_sticker(id,0); BPipe *p=b_pipe(id); if (p) id=p->frame[0]; }
   int n = kind ? LEN(b_grains) : B_TIPS, i = id - n;
   if (i >= 0 && i < b_store[kind].n) return b_store[kind].t + i;
@@ -264,8 +267,12 @@ static const Tip *b_get(int kind, int id) {
     if (*spec=='@') *t=b_badge(spec+1),free(t->c),t->c=0;
     else *t=(Tip){BN,BN,b_draw(spec,0),0};
   }
-  if (!kind && id >= LEN(b_tips) && id < B_SINGLE && !t->a) *t = b_badge(b_stickers[id-LEN(b_tips)].art);
-  if (!t->a) *t = (Tip){BN, BN, b_draw(kind ? b_grains[t - b_made[1]].draw : b_tips[t - b_made[0]], kind), 0};
+  else if (!kind && id >= LEN(b_tips) && id < B_SINGLE && !t->a) *t = b_badge(b_stickers[id-LEN(b_tips)].art);
+  else if (!t->a) *t = (Tip){BN, BN, b_draw(kind ? b_grains[t - b_made[1]].draw : b_tips[t - b_made[0]], kind), 0};
+  if (!t->a) {
+    static u8 dot=255; static const Tip fallback={1,1,&dot};
+    return io_limit(),&fallback;
+  }
   return t;
 }
 static const Tip *tip_get(int id) { return b_get(0, id); }
@@ -277,22 +284,45 @@ static void b_revert(int count[2]) {
     Tip *t=b_store[g].t+--b_store[g].n; b_bytes-=b_cost(*t), free(t->a), free(t->c);
   }
 }
-static int b_add(int kind, const u8 *a, const u32 *c, int w, int h) {
-  int f = 1, n = kind ? LEN(b_grains) : B_TIPS, i = 0; if (!a || !z_dim(w,h)) return 0;
-  while (MAX(w, h) > B_SIDE * f) f++;
-  Tip t = {(w+f-1)/f,(h+f-1)/f}; size_t z = (size_t)t.w * t.h; t.a = malloc(z); if (c) t.c = malloc(z * 4);
-  if (!t.a || (c && !t.c)) return free(t.a), free(t.c), 0;
-  if (f==1) { memcpy(t.a,a,z); if (c) memcpy(t.c,c,z*4); } else
-  FR(y, t.h) FR(x, t.w) {
-    u32 s[5] = {0}, k = 0; for (int v = y * f; v < MIN(h, y * f + f); v++) for (int u = x * f; u < MIN(w, x * f + f); u++, k++) { size_t at = (size_t)v * w + u; s[4] += a[at]; if (c) { u32 p=kind?premul(c[at]):c[at]; FR(q, 4) s[q] += CH(p, q); } }
-    t.a[(size_t)y * t.w + x] = s[4] / k; if (c) { u32 p=RGBA(s[0] / k, s[1] / k, s[2] / k, s[3] / k); t.c[(size_t)y * t.w + x]=kind?unpremul(p):p; }
+static int b_next(int n) { return !n?8:n<8 || (n&(n-1))?0:n*2; }
+static int b_keep(int kind,Tip t,u32 hash) {
+  int i=b_store[kind].n,cap=b_next(i);
+  if (i>=B_MAX || b_bytes+b_cost(t)>MEM_MAX/4 || (cap && (!resize_array(&b_store[kind].t,cap,sizeof t) || !resize_array(&b_store[kind].hash,cap,sizeof hash))))
+    return free(t.a),free(t.c),io_limit();
+  b_store[kind].t[i]=t,b_store[kind].hash[i]=hash,b_store[kind].n++,b_bytes+=b_cost(t);
+  return (kind?LEN(b_grains):B_TIPS)+i;
+}
+enum { IT_AUTO, IT_DARK, IT_LIGHT, IT_ALPHA, IT_COLOR };
+static int b_build(int kind,const u8 *a,const u32 *c,int w,int h,int how,int color) {
+  if ((u32)kind>1 || !z_dim(w,h) || (how?!c:!a) || !io_ok()) return 0;
+  int n=kind?LEN(b_grains):B_TIPS,i=0,f=(MAX(w,h)+B_SIDE-1)/B_SIDE;
+  Tip t={(w+f-1)/f,(h+f-1)/f}; size_t z=(size_t)t.w*t.h;
+  t.a=malloc(z); if (color) t.c=malloc(z*4);
+  if (!t.a || (color && !t.c)) return free(t.a),free(t.c),io_limit();
+  if (f==1 && !how) { memcpy(t.a,a,z); if (c) memcpy(t.c,c,z*4); }
+  else FR(y,t.h) FR(x,t.w) {
+    u32 s[5]={0},k=0;
+    for (int v=y*f;v<MIN(h,y*f+f);v++) for (int u=x*f;u<MIN(w,x*f+f);u++,k++) {
+      int j=v*w+u; u32 p=c?c[j]:0;
+      if (how) {
+        int l=(CH(p,0)*77+CH(p,1)*150+CH(p,2)*29)>>8;
+        s[4]+=(how==IT_DARK?255-l:how==IT_LIGHT?l:255)*(p>>24)/255;
+      } else s[4]+=a[j];
+      if (color) {
+        if (kind?f>1:how!=0) p=premul(p);
+        FR(q,4) s[q]+=CH(p,q);
+      }
+    }
+    int j=y*t.w+x; t.a[j]=s[4]/k;
+    if (color) { u32 p=RGBA(s[0]/k,s[1]/k,s[2]/k,s[3]/k); t.c[j]=kind && f>1?unpremul(p):p; }
   }
+  c=t.c;
   u32 g = 2166136261u ^ t.w; for (size_t j = 0; j < z; j++) g = (g ^ t.a[j]) * 16777619u, g = c ? (g ^ t.c[j]) * 16777619u : g;
   while (i < b_store[kind].n && !(b_store[kind].hash[i] == g && b_store[kind].t[i].w == t.w && b_store[kind].t[i].h == t.h && !b_store[kind].t[i].c == !c && !memcmp(b_store[kind].t[i].a, t.a, z) && (!c || !memcmp(b_store[kind].t[i].c, t.c, z * 4)))) i++;
-  if (i < b_store[kind].n || i >= B_MAX || b_bytes + b_cost(t) > MEM_MAX/4) return free(t.a), free(t.c), i < b_store[kind].n ? n + i : 0;
-  b_bytes+=b_cost(t), GROW(b_store[kind].t, i), GROW(b_store[kind].hash, i); b_store[kind].t[i] = t, b_store[kind].hash[i] = g, b_store[kind].n++;
-  return n + i;
+  if (i<b_store[kind].n) return free(t.a),free(t.c),n+i;
+  return b_keep(kind,t,g);
 }
+static int b_add(int kind,const u8 *a,const u32 *c,int w,int h) { return b_build(kind,a,c,w,h,0,!!c); }
 static int b_animated(BPipe *p) {
   int n=p->n,prod=1;
   FR(i,4) {
@@ -308,10 +338,7 @@ static int b_animated(BPipe *p) {
   }
   Tip t={0,n,(u8 *)p}; size_t size=b_cost(t); int i=b_store[0].n;
   FR(j,i) if (!b_store[0].t[j].w && b_store[0].t[j].h==n && !memcmp(b_store[0].t[j].a,p,size)) return free(p),B_TIPS+j;
-  if (i>=B_MAX || b_bytes+size>MEM_MAX/4) return free(p),0;
-  b_bytes+=size,GROW(b_store[0].t,i),GROW(b_store[0].hash,i);
-  b_store[0].t[i]=t,b_store[0].hash[i]=0,b_store[0].n++;
-  return B_TIPS+i;
+  return b_keep(0,t,0);
 }
 static int tip_add(const u8 *a, const u32 *c, int w, int h) { return b_add(0, a, c, w, h); }
 static int grain_add(const u8 *a, int w, int h) { return b_add(1, a, 0, w, h); }
@@ -411,22 +438,23 @@ static void brushes_init(void) {
   A.b[T_SELPEN] = A.b[T_SELERASE] = (Brush){.size = 30, .minsize = 1, .dens = 1, .mindens = 1, .hard = .95f, .space = .05f, .tool = T_PENCIL, .name = "Selection"};
 }
 
-enum { IT_AUTO, IT_DARK, IT_LIGHT, IT_ALPHA, IT_COLOR };
-static int b_img(const Img *m, int how, int grain) {
-  if (!m->p || !z_dim(m->w, m->h)) return 0;
-  int al = 0, ch = 0, rgb=0, n = m->w * m->h; u8 *a = malloc((size_t)n); u32 *c = 0; if (!a) return 0;
-  FR(i, n) { u32 p = m->p[i]; al |= p >> 24 < 250, rgb |= (p&0xffffff)!=0x10101*(p&255) || p>>24<255, ch += p >> 24 > 99 && MAX(CH(p, 0), MAX(CH(p, 1), CH(p, 2))) - MIN(CH(p, 0), MIN(CH(p, 1), CH(p, 2))) > 24; }
-  if (how == IT_AUTO) how = ch > n / 50 ? IT_COLOR : al ? IT_ALPHA : IT_DARK;
-  FR(i, n) { u32 p = m->p[i]; int l = (CH(p, 0) * 77 + CH(p, 1) * 150 + CH(p, 2) * 29) >> 8; a[i] = (how == IT_DARK ? 255 - l : how == IT_LIGHT ? l : 255) * (p >> 24) / 255; }
-  if (!grain && how == IT_COLOR) { c = malloc((size_t)n * 4); if (!c) return free(a), 0; FR(i, n) c[i] = premul(m->p[i]); }
-  int id = b_add(grain,a,grain && rgb?m->p:c,m->w,m->h);
-  return free(a), free(c), id;
+static int b_img(const Img *m,int how,int grain) {
+  if (!m->p || !z_dim(m->w,m->h) || !io_ok()) return 0;
+  int al=0,ch=0,rgb=0,n=m->w*m->h;
+  if (grain || how==IT_AUTO) FR(i,n) {
+    u32 p=m->p[i]; al|=p>>24<250,rgb|=(p&0xffffff)!=0x10101*(p&255) || p>>24<255;
+    ch+=p>>24>99 && MAX(CH(p,0),MAX(CH(p,1),CH(p,2)))-MIN(CH(p,0),MIN(CH(p,1),CH(p,2)))>24;
+    if (how!=IT_AUTO && rgb) break;
+  }
+  if (how==IT_AUTO) how=ch>n/50?IT_COLOR:al?IT_ALPHA:IT_DARK;
+  return b_build(grain,0,m->p,m->w,m->h,how,grain?rgb:how==IT_COLOR);
 }
 static Brush b_new(const char *name, float size, int tip) {
   Brush b = {.tool = T_PENCIL, .size = size, .minsize = .1f, .dens = 1, .hard = 1, .space = .1f, .tip = tip};
   return snprintf(b.name, sizeof b.name, "%s", name), b;
 }
 static void b_bound(Brush *b) {
+  b->angle=c_num(b->angle);
   b->jhue=CL(b->jhue,0,2), b->size=CL(b->size,.5f,2000), b->space=CL(b->space,0,4), b->scatter=CL(b->scatter,0,8);
   b->gscale=b->gscale ? CL(b->gscale,.1f,4) : 0, b->angle-=floorf(b->angle);
   b->tool=MIN(b->tool,T_ERASER), b->mode=b->mode<B_N?b->mode:0, b->follow=MIN(b->follow,3), b->count=MIN(b->count,16);
@@ -434,7 +462,11 @@ static void b_bound(Brush *b) {
   float *x[]={&b->minsize,&b->dens,&b->mindens,&b->hard,&b->blend,&b->dilute,&b->persist,&b->tex,&b->round,&b->jsize,&b->jangle,&b->jround,&b->jdens,&b->jsat,&b->jval,&b->taperi,&b->tapero,&b->tsize,&b->tdens};
   FR(i,LEN(x)) *x[i]=c_unit(*x[i]);
 }
-static void b_push(Buf *buf, Brush b) { b_bound(&b); size_t n=strlen(b.name); memset(b.name+n,0,sizeof b.name-n); if (buf->n<65535*(int)sizeof b) put(buf,&b,sizeof b); else buf->cap=-1; }
+static void b_push(Buf *buf, Brush b) {
+  if (buf->n>=65535*(int)sizeof b || !io_ok()) { buf->cap=-1,io_limit(); return; }
+  b_bound(&b); b.name[sizeof b.name-1]=0; size_t n=strlen(b.name);
+  memset(b.name+n,0,sizeof b.name-n),put(buf,&b,sizeof b);
+}
 static u32 b_pattern(const Tip *t,int i) { return t->c?t->c[i]:0xff000000u+0x10101u*(255-t->a[i]); }
 static const char *b_surface(int id) {
   FR(i,L.n[LB_GRAIN])if(L.grain[i].id==id && *L.grain[i].name)return L.grain[i].name;
@@ -448,7 +480,7 @@ static int b_guess(const char *s) {
   return 0;
 }
 static Tip b_tip(Brush b, u8 **tmp) {
-  *tmp=0; if (b.tip) return *tip_get(b.tip);
+  *tmp=0; b_bound(&b); if (b.tip) return *tip_get(b.tip);
   int n=CL((int)(b.size+.5f),1,B_SIDE), h=MAX(1,(int)((b.round?b.round:1)*n+.5f)); u8 *a=*tmp=malloc((size_t)n*h);
   if (!a) return (Tip){0};
   FR(y,h) FR(x,n) {

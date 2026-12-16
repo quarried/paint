@@ -191,12 +191,16 @@ static int c_line(Rd *r, char *s, int cap) {
   if (r->i < r->n && r->p[r->i++]=='\r' && r->i<r->n && r->p[r->i]=='\n') r->i++;
   return 1;
 }
+static u8 *c_zipentry(const u8 *e,Rd raw,int m,int *size,int limit) {
+  u32 z; memcpy(&z,e+24,4);
+  if (z>(u32)limit || (!m && raw.n>limit)) return io_limit(),NULL;
+  return z_extract(e,raw,m,size);
+}
 static u8 *c_zip(const u8 *d, int n, const char *file, int *size, int limit) {
+  if (size) *size=0;
+  if (!d || n<22 || !io_ok()) return 0;
   Rd dir = z_dir(d,n), raw; char s[256]; int m; const u8 *e;
-  while ((e=z_entry(&dir,n,s,&raw,&m))) if (!strcmp(s,file)) {
-    u32 z; memcpy(&z,e+24,4);
-    return z <= (u32)limit && (m || raw.n<=limit) ? z_extract(e,raw,m,size) : 0;
-  }
+  while ((e=z_entry(&dir,n,s,&raw,&m))) if (!strcmp(s,file)) return c_zipentry(e,raw,m,size,limit);
   return 0;
 }
 static float c_num(double x) { return x>=-1e7 && x<=1e7 ? (float)x : 0; }
@@ -213,7 +217,7 @@ static float c_val(const char *s, const char *name, float def) {
 }
 static void c_utf16(Rd *r, u32 n, char *s, int cap) {
   int j = 0;
-  if (n > (u32)(r->n-r->i)/2) r->err = 1, n = 0;
+  if ((u32)r->i>(u32)r->n || n>(u32)(r->n-r->i)/2) r->err=1,n=0;
   for (; n; n--) {
     int c = rd16b(r);
     if (c>=0xd800 && c<=0xdbff && n>1) { int lo = rd16b(r); n--, c = lo>=0xdc00 && lo<0xe000 ? 65536 + (c-0xd800)*1024 + lo-0xdc00 : 0xfffd; }
@@ -239,7 +243,7 @@ static int c_u16(Buf *b, const char *s) {
   if (b) put16b(b,0);
   return n;
 }
-static float c_unit(float x) { return CL(x,0,1); }
+static float c_unit(float x) { return x>0?MIN(1,x):0; }
 static int c_byte(float x) { return (int)(c_unit(x)*255+.5f); }
 static u32 c_rgb(float x, float y, float z) { return RGBA(c_byte(x),c_byte(y),c_byte(z),255); }
 static float c_xyz(float x) { return x>.206897f ? x*x*x : (x-16.f/116)/7.787f; }
@@ -253,13 +257,13 @@ static u32 c_model(int m, float a, float b, float c, float d) {
 }
 static void c_push(Buf *b, u32 c, const char *s) {
   Color t = {c}; if (s) c_copy(t.name,sizeof t.name,s,strlen(s));
-  if (b->n >= 65535*(int)sizeof t) b->cap=-1; else put(b,&t,sizeof t);
+  if (b->n>=65535*(int)sizeof t) b->cap=-1,io_limit(); else put(b,&t,sizeof t);
 }
 static int c_adobe(const char *name, const u8 *d, int n) {
   Buf b={0}; Rd r={d,n}; char s[28];
   if (n>=12 && !memcmp(d,"ASEF",4)) {
     r.i=8; u32 count=rd32b(&r); if (count>(u32)n/6) return 0;
-    FR(i,(int)count) {
+    for (int i=0;i<(int)count && b.cap>=0 && io_ok();i++) {
       int type=rd16b(&r), size=rd32b(&r); const u8 *p=rdn(&r,size); if (!p) break;
       if (type!=1) continue;
       Rd a={p,size}; int len=rd16b(&a); c_utf16(&a,len,s,28);
@@ -298,7 +302,7 @@ static int c_ase(Buf *b) {
     FR(j,3) { float y=CH(x.c,j)/255.f; u32 a; memcpy(&a,&y,4), put32b(b,a); }
     put16b(b,2);
   }
-  return !!t.n;
+  return t.n && b->cap>=0;
 }
 static int c_aco(Buf *b) {
   Set t=L.set[lib_set(LB_COLOR)]; if (t.n>65535) return 0;
@@ -309,12 +313,12 @@ static int c_aco(Buf *b) {
       if (v) put32b(b,c_u16(0,x.name)), c_u16(b,x.name);
     }
   }
-  return !!t.n;
+  return t.n && b->cap>=0;
 }
 static int c_act(Buf *b) {
   Set t=L.set[lib_set(LB_COLOR)]; int a=-1;
   FR(i,256) { u32 c=i<t.n?L.color[t.first+i].c:0; put(b,&c,3); if (i<t.n && (c>>24)<128 && a<0) a=i; }
-  return put16b(b,MIN(256,t.n)), put16b(b,a), !!t.n;
+  return put16b(b,MIN(256,t.n)), put16b(b,a), t.n && b->cap>=0;
 }
 static void c_hex(Buf *b, const char *s, int argb, const char *name) {
   s+=*s=='#'; int k=strspn(s,"0123456789AaBbCcDdEeFf");
@@ -333,14 +337,14 @@ static int c_pal(const char *name, const u8 *d, int n) {
     FR(i,z) c_push(&b,rd32(&r)|0xff000000,0);
   } else if (n>=22 && !memcmp(d,"SLCC\0\1",6)) {
     r.i=6; u32 k=rd32(&r); if (k>(u32)n || !rdn(&r,k) || rd32(&r)!=4) return 0;
-    u32 z=rd32(&r); rd32(&r); if (z>65535) return 0;
+    u32 z=rd32(&r); rd32(&r); if (z>65535) return io_limit();
     FR(i,(int)z) { int m=rd32(&r); const u8 *p=rdn(&r,m); if (m<4 || !p) return free(b.p),0; c_push(&b,RGBA(p[0],p[1],p[2],p[3]),0); }
   } else if (i_ext("gpl pal hex txt soc css",name)) {
     int off=!memcmp(d,"\xef\xbb\xbf",3)?3:0; r.i=off;
     int rgb=(n>=off+12 && !memcmp(d+off,"GIMP Palette",12)) || (n>=off+8 && !memcmp(d+off,"JASC-PAL",8));
     int pdn=i_ext("txt",name), soc=i_ext("soc",name), css=i_ext("css",name);
     if (!rgb && i_ext("gpl pal",name)) return 0;
-    while (c_line(&r,s,sizeof s)) {
+    while (b.cap>=0 && io_ok() && c_line(&r,s,sizeof s)) {
       char *p=s+strspn(s," "), *end; if (!*p || *p==';') continue;
       if (rgb) {
         int x[3], ok=1;
@@ -377,7 +381,7 @@ static int c_text(Buf *b, int k) {
     if (k==4) putfmt(b,"  --paint-%d: #%02x%02x%02x%02x;\n",i+1,r,g,z,a);
   }
   if (k==4) putfmt(b,"}\n");
-  return !!t.n;
+  return t.n && b->cap>=0;
 }
 static int c_gpl(Buf *b) { return c_text(b,0); }
 static int c_jasc(Buf *b) { return c_text(b,1); }
@@ -392,7 +396,7 @@ static int c_books(const char *name, const u8 *d, int n) {
   if (!txt) return 0;
   Buf b={0}; char *p=txt, *e, title[28]={0};
   if (!k) {
-    while ((p=strchr(p,'{')) && (e=strpbrk(++p,"{}"))) {
+    while (b.cap>=0 && io_ok() && (p=strchr(p,'{')) && (e=strpbrk(++p,"{}"))) {
       if (*e=='{') { p=e; continue; }
       *e=0;
       float v=c_val(p,"brightness",-1);
@@ -402,7 +406,7 @@ static int c_books(const char *name, const u8 *d, int n) {
       }
       p=e+1;
     }
-  } else while ((p=strchr(p,'<'))) {
+  } else while (b.cap>=0 && io_ok() && (p=strchr(p,'<'))) {
     if (!strncmp(p,"<ColorSetEntry ",15)) *title=0, xml_attr(p,"name",title,28);
     if (!strncmp(p,"<color>",7)) *title=0;
     if (!strncmp(p,"<dc:title>",10) || (!*title && !strncmp(p,"<dc:identifier>",15))) {
@@ -438,7 +442,9 @@ static int c_swatches(Buf *b) {
     float h=!d?0:v==r?(g-a)/(float)d:v==g?2+(a-r)/(float)d:4+(r-g)/(float)d;
     putfmt(&x,"%s{\"hue\":%.8g,\"saturation\":%.8g,\"brightness\":%.8g,\"alpha\":%.8g}",i?",":"",(h+6*(h<0))/6,v?d/(float)v:0,v/255.f,(c>>24)/255.f);
   }
-  return putfmt(&x,"]}]"),zip_add(&z,"Swatches.json",x.p,x.n,0),free(x.p),zip_end(&z),*b=z.b,!!t.n;
+  putfmt(&x,"]}]");
+  if (x.cap<0) return free(x.p),0;
+  return zip_add(&z,"Swatches.json",x.p,x.n,0),free(x.p),zip_end(&z),*b=z.b,t.n && b->cap>=0;
 }
 static int c_ggr(const char *name, const u8 *d, int n) {
   if (n<18 || memcmp(d,"GIMP Gradient",13)) return 0;
@@ -446,14 +452,14 @@ static int c_ggr(const char *name, const u8 *d, int n) {
   c_line(&r,s,512), c_line(&r,s,512);
   if (!strncmp(s,"Name: ",6)) c_copy(g.name,28,s+6,strlen(s+6)), c_line(&r,s,512);
   if (!*g.name) i_stem(g.name,28,name);
-  long z=strtol(s,0,10); if (z<1 || z>65536) return 0;
+  long z=strtol(s,0,10); if (z<1 || z>65536) return z<1?0:io_limit();
   FR(i,z) {
     if (!c_line(&r,s,512)) return 0;
     char *p=s,*end; int x[11];
     FR(j,11) { x[j]=c_byte(c_num(strtod(p,&end))); if (p==end) return 0; p=end; }
     u32 a=RGBA(x[3],x[4],x[5],x[6]);
     if (!i) g.p.c[0]=a;
-    else if ((i*(PX+1))/z!=((i-1)*(PX+1))/z && x[0] && x[0]<255 && (!g.p.n || x[0]>g.p.at[g.p.n-1]))
+    else if (g.p.n<PX && (i*(PX+1))/z!=((i-1)*(PX+1))/z && x[0] && x[0]<255 && (!g.p.n || x[0]>g.p.at[g.p.n-1]))
       g.p.at[g.p.n]=x[0], g.p.cx[g.p.n++]=a;
     g.p.c[1]=RGBA(x[7],x[8],x[9],x[10]);
   }
@@ -499,6 +505,7 @@ static int c_kpl(Buf *b) { return c_xml(b,1); }
 static int c_sbz(Buf *b) { return c_xml(b,2); }
 static int c_cls(Buf *b) {
   Set s=L.set[lib_set(LB_COLOR)]; Buf q={0}; int m=c_u16(&q,s.name)-1,n=(int)strlen(s.name);
+  if (q.cap<0) return free(q.p),0;
   put(b,"SLCC\0\1",6),put32(b,8+m+n),put16(b,m);
   FR(i,m) put8(b,q.p[2*i] || q.p[2*i+1]>=128?'?':q.p[2*i+1]);
   free(q.p),put32(b,0),put16(b,n),put(b,s.name,n),put32(b,4),put32(b,s.n),put32(b,s.n*12);

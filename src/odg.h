@@ -1,5 +1,8 @@
 static const char od_ns[]=" xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" office:version=\"1.3\"";
 typedef struct { Zip zip; Buf style,doc,manifest,grad; int id,pic,flat; } ODW;
+static int od_ready(ODW *o) {
+  return io_ok() && o->doc.cap>=0 && o->style.cap>=0 && o->manifest.cap>=0 && o->grad.cap>=0 && o->zip.b.cap>=0 && o->zip.dir.cap>=0;
+}
 static double od_mm(float pixels) { return pixels*(25.4/96); }
 static int od_unit(float v) { return (int)roundf(CL(v,-4e7f,4e7f)*(2540.f/96)); }
 static u32 od_rgb(u32 c) { return __builtin_bswap32(c)>>8; }
@@ -49,8 +52,9 @@ static void od_text(ODW *o,const Shape *s,M m) {
          (m.e-width*s->align*.5)*.75,(m.f-z)*.75,width*.75,(1.45*z+rows*m.d)*.75);
   putfmt(b,"><draw:text-box><text:p text:style-name=\"p%d\">",id);
   const char *a=t_str(s);
-  while (*a) {
+  while (*a && b->cap>=0) {
     int n=strcspn(a,"\n\t ");
+    if (n>T_MAX) { b->cap=-1; return; }
     if (n) { char t[T_MAX+1]; memcpy(t,a,n),t[n]=0,j_escape(b,t),a+=n; }
     if (*a) { int c=*a++; putfmt(b,c=='\n'?"<text:line-break/>":c=='\t'?"<text:tab/>":"<text:s/>"); }
   }
@@ -79,6 +83,7 @@ static void od_shape(ODW *o,const Shape *shape,M m,float alpha) {
     return;
   }
   alpha=CL(alpha*p.alpha,0.f,1.f),m=mul(m,p.m);
+  if (!vg_valid(m) || !od_ready(o)) { b->cap=-1; return; }
   if (text && (!p.nn || font_index(p.font)>=T_FACES) && m.a>0 && m.a==m.d && !m.b && !m.c && p.fill.kind==P_SOLID && !p.line.kind && alpha==1 && (p.fill.c[0]>>24)==255) { od_text(o,&p,m); return; }
   if (text && p.nn) {
     p=t_path(&p),m=mul(m,p.m),p.line=(Paint){0};
@@ -95,7 +100,7 @@ static void od_shape(ODW *o,const Shape *shape,M m,float alpha) {
     putfmt(b,"<draw:path draw:style-name=\"s%d\"",o->id);
     od_box(b,a.x,a.y,w*(96.f/2540),h*(96.f/2540));
     putfmt(b," svg:viewBox=\"0 0 %d %d\" svg:d=\"",w,h);
-    FR(i,p.nn) {
+    for (int i=0;i<p.nn && b->cap>=0;i++) {
       int j=f_next(&p,i);
       if (!i || p.n[i].brk) {
         V u=app(m,(V){p.n[i].x,p.n[i].y});
@@ -122,7 +127,7 @@ static void od_entry(ODW *o,const char *name,const char *mime) {
 static void od_image(ODW *o,Img m,int x,int y,float alpha) {
   Buf *b=&o->doc,p={0};
   if (m.p) png_write(&p,&m),free(m.p);
-  if (!p.n || p.cap<0) { b->cap=-1; free(p.p); return; }
+  if (!p.n || p.cap<0 || !io_ok() || (o->flat && p.n>MEM_MAX/4*3)) { b->cap=-1; free(p.p); return; }
   od_graphic(o,(Paint){0},(Paint){0},ID,alpha,0,(LineStyle){0});
   putfmt(b,"<draw:frame draw:style-name=\"s%d\"",o->id),od_box(b,x,y,m.w,m.h);
   if (o->flat) putfmt(b,"><draw:image><office:binary-data>"),vg_b64(b,p.p,p.n),putfmt(b,"</office:binary-data></draw:image>");
@@ -136,7 +141,7 @@ static void od_image(ODW *o,Img m,int x,int y,float alpha) {
 static void od_layers(ODW *o,int lo,int hi,int f) {
   int depth=hi>lo?CS.l[hi-1].depth:0; Buf *b=&o->doc;
   if (depth>48) { b->cap=-1; return; }
-  for (int i=lo,j;i<hi && b->cap>=0;i=j+1) {
+  for (int i=lo,j;i<hi && od_ready(o);i=j+1) {
     j=r_next(CS.l,i,hi,depth); Layer *l=CS.l+j; if (!l->vis || !l->op) continue;
     if (l->kind==L_FOLDER) { od_layers(o,i,j,f); continue; }
     Cel *c=0; M m; float a=1,op=l->op/255.f;
@@ -147,13 +152,13 @@ static void od_layers(ODW *o,int lo,int hi,int f) {
       if (s->kind==S_SYM || s->tint>>24 || s->glow || s->shadow || s->blur || pd_fade(&s->line) || pd_fade(&s->fill)) path=0;
     }
     putfmt(b,"<draw:g draw:name=\""),j_escape(b,l->name),putfmt(b,"\">");
-    if (path) FR(t,c->ns) od_shape(o,c->s+t,m,a*op);
+    if (path) for (int t=0;t<c->ns && od_ready(o);t++) od_shape(o,c->s+t,m,a*op);
     else { int x,y; Img img=j_img(j,f,&x,&y); od_image(o,img,x,y,op); }
     putfmt(b,"</draw:g>");
   }
 }
 static int od_write(Buf *b,int flat,int pres) {
-  if (CS.nf<1 || CS.nf>16384) return 0;
+  if (!pd_pagesize(CS.nf)) return 0;
   const char *mime=pres?"application/vnd.oasis.opendocument.presentation":"application/vnd.oasis.opendocument.graphics";
   const char *kind=pres?"presentation":"drawing", *xml="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
   ODW d={.flat=flat}; Zip *z=&d.zip; Buf *s=&d.grad,*p=&d.doc,*e=&d.manifest,*q=&d.style,x={0};
@@ -182,20 +187,24 @@ static int od_write(Buf *b,int flat,int pres) {
       od_layers(&d,0,CS.nl,f);
     }
     putfmt(p,"</draw:page>\n");
-    if (p->cap<0 || s->cap<0 || z->b.cap<0) break;
+    if (!od_ready(&d)) goto fail;
   }
   putfmt(p,"</office:%s></office:body></office:document%s>",kind,flat?"":"-content");
   putfmt(s,"</office:styles><office:automatic-styles><style:page-layout style:name=\"Page\"><style:page-layout-properties fo:page-width=\"%.6fmm\" fo:page-height=\"%.6fmm\" style:print-orientation=\"%s\" fo:margin=\"0mm\"/></style:page-layout>",od_mm(D.w),od_mm(D.h),D.w>D.h?"landscape":"portrait");
   if (flat) put(s,q->p,q->n);
   putfmt(s,"</office:automatic-styles><office:master-styles><style:master-page style:name=\"Default\" style:page-layout-name=\"Page\"/></office:master-styles>");
+  if (!od_ready(&d)) goto fail;
   if (flat) *b=*s,put(b,p->p,p->n);
   else {
     putfmt(s,"</office:document-styles>"),putfmt(e,"</manifest:manifest>");
     putfmt(&x,"%s<office:document-content%s><office:automatic-styles>",xml,od_ns),put(&x,q->p,q->n),putfmt(&x,"</office:automatic-styles>"),put(&x,p->p,p->n);
+    if (x.cap<0 || !od_ready(&d)) goto fail;
     zip_add(z,"styles.xml",s->p,s->n,0),zip_add(z,"content.xml",x.p,x.n,0),zip_add(z,"META-INF/manifest.xml",e->p,e->n,0),zip_end(z);
     *b=z->b,free(s->p);
   }
-  return free(p->p),free(e->p),free(q->p),free(x.p),q->cap>=0 && x.cap>=0 && b->cap>=0 && p->cap>=0 && s->cap>=0 && e->cap>=0;
+  goto done;
+fail: free(s->p),free(z->b.p),free(z->dir.p),b->cap=-1;
+done: free(p->p),free(e->p),free(q->p),free(x.p); return b->cap>=0 && io_ok();
 }
 static int od_save(Buf *b) { return od_write(b,0,0); }
 static int od_slides(Buf *b) { return od_write(b,0,1); }
@@ -216,7 +225,7 @@ static int od_tags(ODR *o,const char *s) {
       g->t[stack[--depth]].end=g->n;
     } else if (s[1]!='?' && s[1]!='!') {
       if (g->n>=524288 || depth==LEN(stack)) return 0;
-      int i=g->n; R_PUSH(g->t,g->n,(VGTag){s,i+1});
+      int i=g->n; if (!R_PUSH(g->t,g->n,(VGTag){s,i+1})) return 0;
       VGTag *t=g->t+i;
       if (j_tag(s,"<office:presentation") || j_tag(s,"<office:drawing")) o->doc=i;
       const char *attr=(j_tag(s,"<draw:gradient")||j_tag(s,"<draw:stroke-dash"))?"draw:name":!strncmp(s,"<style:",7)?"style:name":0;
@@ -330,7 +339,7 @@ static M od_matrix(const char *s) {
   }
   return m;
 }
-static void od_dimensions(ODR *o,int page) {
+static int od_dimensions(ODR *o,int page) {
   VGTag *t=o->tags.t;
   int master=od_lookup(o,t[page].tag,"draw:master-page-name","<style:master-page");
   int layout=master<0?-1:od_lookup(o,t[master].tag,"style:page-layout-name","<style:page-layout");
@@ -338,7 +347,9 @@ static void od_dimensions(ODR *o,int page) {
   if (i<0) i=o->tags.points-1;
   float w=i<0?0:vg_at(t[i].tag,"fo:page-width",0,1),h=i<0?0:vg_at(t[i].tag,"fo:page-height",0,1);
   if (w<=0 || h<=0) w=794,h=1123;
+  if (!(w<IMG_MAX+.5f && h<IMG_MAX+.5f)) return io_limit();
   o->limit.w=MAX(o->limit.w,(int)roundf(w)),o->limit.h=MAX(o->limit.h,(int)roundf(h));
+  return 1;
 }
 static Paint od_fill(ODR *o,const ODStyle *v,Shape *s) {
   if (!v->fill) return (Paint){0};
@@ -361,22 +372,23 @@ static Paint od_fill(ODR *o,const ODStyle *v,Shape *s) {
 }
 static int od_svg(ODR *o,const char *s,M m,float x,float y,float w,float h,float alpha) {
   VG g={0}; VGState v; int W,H,start=CS.nl;
-  if (!vg_setup(&g,s,&v,&W,&H)) return vg_free(&g),0;
+  if (!vg_setup(&g,s,&v,&W,&H) || !z_dim(W,H) || !io_ok()) return vg_free(&g),0;
   M a=mul(m,(M){w>0?w/W:1,0,0,h>0?h/H:1,x,y});
   v.m=mul(a,v.m),v.alpha*=alpha;
   v.layer=vg_layer((VGState){.alpha=1,.vis=1},0,L_VECTOR);
   int ok=v.layer>=0 && vg_valid(v.m) && vg_visit(&g,0,v,0);
   vg_free(&g);
-  if (!ok) { while (CS.nl>start) r_lfree(CS.l+--CS.nl); return 0; }
+  if (!ok || !io_ok()) { while (CS.nl>start) r_lfree(CS.l+--CS.nl); return 0; }
   if (g.bg) {
     Cel *c=CS.l[start].k->c;
     Shape q={.kind=S_PATH,.m=a,.alpha=1,.fill=f_solid(g.bg)}; pd_rect(&q,0,0,W,H);
-    R_PUSH(c->s,c->ns,q),memmove(c->s+1,c->s,(c->ns-1)*sizeof *c->s),*c->s=q;
+    if (!io_ok() || !R_PUSH(c->s,c->ns,q)) return shape_free(&q),0;
+    memmove(c->s+1,c->s,(c->ns-1)*sizeof *c->s),*c->s=q;
   }
   int page=o->draw.page;
   if (page) for (int i=start;i<CS.nl;i++) {
     Layer *l=CS.l+i; if (!l->nk) continue;
-    Key *k=j_key(l,page); if (!k) return 0;
+    Key *k=j_key(l,page); if (!k || !k->c || !io_ok()) return 0;
     Cel *blank=k->c; k->c=l->k->c,l->k->c=blank;
   }
   o->draw.layer=CS.nl-1,o->draw.force=1;
@@ -390,20 +402,25 @@ static int od_bitmap(ODR *o,int idx,M m,float x,float y,float w,float h,ODStyle 
     int bin=od_child(o,idx,"<office:binary-data");
     if (bin>=0) {
       const char *b=strchr(o->tags.t[bin].tag,'>')+1; int len=strcspn(b,"<");
-      if (len<1<<28 && (p=malloc(len+1))) n=j_un64(b,len,p,len),p[n]=0;
+      if (len>=1<<28) return io_limit();
+      int cap=3*(len/4+1);
+      if (!(p=malloc(cap+1))) return 0;
+      n=j_un64(b,len,p,cap),p[n]=0;
     }
   }
   Img im={0};
-  if ((o->bytes+=n)>MEM_MAX) return free(p),0;
+  if (!io_ok() || (o->bytes+=n)>MEM_MAX) return free(p),io_limit();
+  if (!p) return o->limit.lost=1,1;
   if (n>6 && (*p=='<' || *p==239 || pd_white(*p))) {
     int ok=od_svg(o,(const char *)p,m,x,y,w,h,v.alpha);
     if (!ok) o->limit.lost=1;
-    return free(p),1;
+    return free(p),io_ok();
   }
   int ok=n>8 && (*p==137 ? png_read(p,n,&im) : *p==255 ? jpg_read(p,n,&im) : *p=='R' ? i2_webp(p,n,&im) :
          *p=='I' || *p=='M' ? i2_tif(p,n,&im) : i2_bmp(p,n,&im));
   free(p);
-  if (!ok || !im.p) return free(im.p),o->limit.lost=1,1;
+  if (!ok || !im.p) return free(im.p),o->limit.lost=1,io_ok();
+  if ((o->limit.pixels+=(u64)im.w*im.h)>1ull<<31) return free(im.p),io_limit();
   if (w<=0) w=im.w;
   if (h<=0) h=im.h;
   M k=mul(m,(M){w/im.w,0,0,h/im.h,x,y});
@@ -417,7 +434,8 @@ static int od_text_in(ODR *o,int idx,M m,float x,float y,float w,float h,ODStyle
   for (int i=idx+1;i<t[idx].end;i++) if (j_tag(t[i].tag,"<text:p") || j_tag(t[i].tag,"<text:h")) {
     ODStyle z=v; od_style(o,&z,t[i].tag,"text:style-name",0);
     for (int j=i+1;j<t[i].end;j++) if (j_tag(t[j].tag,"<text:span")) { od_style(o,&z,t[j].tag,"text:style-name",0); break; }
-    const char *p=strchr(t[i].tag,'>'); if (p[-1]=='/') { at+=z.size*1.2f; continue; }
+    const char *p=strchr(t[i].tag,'>'); if (!p) return 0;
+    if (p[-1]=='/') { at+=z.size*1.2f; continue; }
     char raw[T_MAX*6+9]="<s a=\""; int n=6;
     for (p++;*p && n<T_MAX*6;p++) {
       if (*p=='<') {
@@ -435,7 +453,7 @@ static int od_text_in(ODR *o,int idx,M m,float x,float y,float w,float h,ODStyle
     Shape q={.kind=S_TEXT,.size=z.size,.font=z.font,.align=z.align,.alpha=1,.fill=f_solid(z.color),.track=CL(z.spacing/z.size,-1,1),.leading=z.leading};
     char text[T_MAX+1];
     if (xml_attr(raw,"a",text,sizeof text) && *text) {
-      t_assign(&q,text);
+      t_assign(&q,text); if (!q.text) return 0;
       float lead=z.size*(z.center?.38f:1);
       q.m=mul(m,(M){1,0,0,1,x+w*z.align*.5f,at+(z.center?h*.5f:0)+lead});
       if (q.font>=T_FACES) t_layout(&q,ID,T_MAX,0,&q);
@@ -498,7 +516,7 @@ static int od_walk(ODR *o,int root,M parent,int depth) {
   for (int i=root+1;i<t[root].end;i=t[i].end) {
     const char *s=t[i].tag;
     if (strncmp(s,"<draw:",6) || j_eq(s,"presentation:placeholder","true") || j_eq(s,"draw:display","none")) continue;
-    if (++o->limit.ops>4000000) return 0;
+    if (!io_ok() || ++o->limit.ops>4000000) return io_limit();
     M m=mul(parent,od_matrix(s)); if (!vg_valid(m)) return 0;
     if (j_tag(s,"<draw:g")) {
       char old[sizeof d->layername]; memcpy(old,d->layername,sizeof old);
@@ -534,11 +552,12 @@ static int od_document(ODR *o) {
   if (o->doc<1) return 0;
   FR(i,o->tags.n) if (j_tag(t[i].tag,"<style:page-layout-properties")) { o->tags.points=i+1; break; }
   for (int i=o->doc+1;i<t[o->doc].end;i=t[i].end) if (j_tag(t[i].tag,"<draw:page")) {
-    od_dimensions(o,i);
-    if (++f->pages>16384 || f->ops>4000000) return 0;
+    if (!od_dimensions(o,i) || ++f->pages>16384 || f->ops>4000000) return io_limit();
   }
-  if (!f->pages || !z_dim(f->w,f->h) || (u64)f->w*f->h*f->pages>1ull<<33) return 0;
-  doc_begin(f->w,f->h),CS.nf=as_image()?1:f->pages,D.fps=1;
+  if (!f->pages) return 0;
+  if (!z_dim(f->w,f->h) || (u64)f->w*f->h*f->pages>1ull<<33) return io_limit();
+  doc_begin(f->w,f->h); if (!io_ok()) return doc_end(0),0;
+  CS.nf=as_image()?1:f->pages,D.fps=1;
   int ok=1; *d=(PDraw){.f=f};
   for (int i=o->doc+1;ok && d->page<CS.nf && i<t[o->doc].end;i=t[i].end) if (j_tag(t[i].tag,"<draw:page")) {
     d->layer=-1,*d->layername=0,d->force=0;
@@ -551,8 +570,8 @@ static int od_document(ODR *o) {
     if (ok) ok=od_walk(o,i,ID,0) && pd_page_end(d);
     d->page++;
   }
-  if (!CS.nl && !f->lost) lay_new(L_VECTOR,"Drawing");
-  ok=j_end(ok,0);
+  if (ok && !CS.nl && !f->lost) ok=!!lay_new(L_VECTOR,"Drawing");
+  ok=j_end(ok && io_ok(),0) && io_ok();
   if (ok && f->lost && !as_image()) toast("Some objects could not be imported"),j_lost=1;
   return ok;
 }
@@ -564,9 +583,10 @@ static int od_load(const char *name,const u8 *data,int n) {
     char *type=(char *)zip_get(data,n,"mimetype",0);
     if (type && !strstr(type,"opendocument.graphics") && !strstr(type,"opendocument.presentation")) return free(type),0;
     free(type);
-    content=(char *)zip_get(data,n,"content.xml",0);
+    int a=0,b=0; content=(char *)zip_get(data,n,"content.xml",&a);
     if (!content) return 0;
-    styles=(char *)zip_get(data,n,"styles.xml",0);
+    styles=(char *)zip_get(data,n,"styles.xml",&b);
+    if ((u64)a+b>MEM_MAX/2) return free(content),free(styles),0;
   } else {
     if (n>1<<28 || (*data!='<' && *data!=239 && !pd_white(*data))) return 0;
     char sig[2049]; int k=MIN(n,2048); memcpy(sig,data,k),sig[k]=0;
@@ -574,7 +594,7 @@ static int od_load(const char *name,const u8 *data,int n) {
     content=malloc(n+1); if (!content) return 0;
     memcpy(content,data,n),content[n]=0,o.flat=1;
   }
-  int ok=(!styles || od_tags(&o,styles)) && od_tags(&o,content) && od_document(&o);
+  int ok=io_ok() && (!styles || od_tags(&o,styles)) && od_tags(&o,content) && od_document(&o);
   return free(styles),free(content),free(o.tags.t),ok;
 }
 static const Fmt odg_fmts[]={

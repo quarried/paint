@@ -1,4 +1,5 @@
-static const struct { const char *name,*fields; } cl_tables[]={
+typedef struct { const char *name,*fields; } ClTable;
+static const ClTable cl_tables[]={
   {"sqlite_schema",""},
   {"ExternalTableAndColumnName","tTableName tColumnName"},
   {"RemovedExternal","bExternalID"},

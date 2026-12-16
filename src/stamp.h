@@ -612,14 +612,12 @@ static void sg_preview(Stamp d,M m,Surf *s) {
 static u32 sg_hash(int pg,int k) {
   return UH(0x6bddd782,pg,k,sg.group,VEC,sg.sides,sg.depth,sg.mode,sg.flip,(int)sg.tilt+180,(int)sg.aspect,(int)(sg.rim*10),(int)sg.opacity,A.col[0],A.col[1],u_hash(&A.fill,sizeof(Paint)));
 }
-static void sg_thumb(R r,int k,int quick) {
-  int pg=sg.page;
+static void sg_thumb_at(R r,int pg,int k,int j) {
   u32 h=sg_hash(pg,k);
   if (!u_show(r,h)) return;
   int n=MIN(r.x1-r.x0,r.y1-r.y0);
   if (n<=0) return;
-  static struct { int n;u32 key;Surf o; } icon[13];
-  int j=quick?12:k;
+  static struct { int n;u32 key;Surf o; } icon[13+SG_N];
   Surf *s=&icon[j].o;
   if(!s->p || icon[j].key!=h || n!=icon[j].n) {
     free(s->p);*s=r_surf(n,n); if(!s->p)return;
@@ -639,9 +637,15 @@ static void sg_thumb(R r,int k,int quick) {
     *p=over(*p,s->p[(j-y)*n+i-x]);
   }
 }
+static void sg_art(R r,int i) {
+  static const u8 item[]={1,0,0,1,0,2,0,0,0,0,0,1,0,0,1,2,0,0,0,1};
+  int h=ui.big?26:19;
+  sg_thumb_at(u_mid(r,h,h),i,item[i],13+i);
+}
 static void stamp_panel(R *r) {
   R row=u_row(r); int pg=sg.page, m=sg.item;
   int v=u_groupcombo(row,sg_pages,sg_groups,LEN(sg_names),pg);
+  if(ui.pop==2&&ui.pl==sg_pages)u_pic.draw=sg_art;
   if (v>=0 && pg!=v) {
     if ((pg<SG_SMILE)!=(v<SG_SMILE)) sg.mode=0;
     sg.page=v,sg.item=0;
@@ -653,7 +657,7 @@ static void stamp_panel(R *r) {
       int k=y*4+x;R b=u_col(q,x,4,1);
       int f=u_tip(u_btn(b,-1,0,k==m?ON:0),sg_names[pg][k]);
       if (f&(W_CLICK|W_RIGHT)){sg.item=k;if (ui.big && (f&W_CLICK)) ui.sheet=0;}
-      sg_thumb(u_in(b,DP(2)),k,0);
+      sg_thumb_at(u_in(b,DP(2)),pg,k,k);
     }
     u_cut(r,'t',1);
   }
@@ -664,6 +668,8 @@ static void stamp_panel(R *r) {
   if (pg==SG_STAR||pg==SG_GARDEN||(!pg&&(m==1||m==3||m==5||m==6))||(pg==SG_DASH&&m==11))u_slidei(u_row(r),pg==SG_GARDEN?"Spread":"Depth",&sg.depth,10,90,"%.0f%%");
   static const char *const shapes[]={"Solid ink","Outline","Two colours","Current fill"},*const art[]={"Original","Flat colour","Ink tint","Colouring page"};
   v=u_combo(u_row(r),"Paint",pg<SG_SMILE?shapes:art,4,sg.mode);
+  PICKS(shapes,T_RECT,I_OUTLINE,I_PAINTS,T_BUCKET);
+  PICKS(art,T_STAMP,I_F_TINT,T_PICK,I_F_LINEART);
   if (v>=0)sg.mode=v;
   u_slide(u_row(r),"Outline",&sg.rim,0,3,"%.1f x",1);
   u_slide(u_row(r),"Angle",&sg.tilt,-180,180,"%.0f\302\260",1);
@@ -677,7 +683,7 @@ static void stamp_quick(R r) {
   r=u_in(r,DP(3));
   R a=u_cut(&r,'l',CL((r.x1-r.x0)*.46f/ui.k,48,134));u_cut(&r,'l',5);
   if(u_btn(a,-1,0,0)&W_CLICK)ui.sheet=SH_BRUSH,ui.o.tab[1]=0;
-  a=u_in(a,DP(2));sg_thumb(u_cut(&a,'l',34),sg.item,1);
+  a=u_in(a,DP(2));sg_thumb_at(u_cut(&a,'l',34),sg.page,sg.item,12);
   if(a.x1-a.x0>DP(40))u_text(a,sg_names[sg.page][sg.item],1,TXT);
   u_slide(r,0,&sg.size,1,2048,"Size %.0f",3);
 }

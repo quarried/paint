@@ -115,7 +115,67 @@ const offline=mode=>{
     return 1
   }catch{return 0}
 }
+const fonts=[], fontRefs=new Map, fontDir=document.createElement('input')
+fontDir.type='file'
+fontDir.multiple=true
+const fontFlags=+(typeof window.queryLocalFonts=='function')|('webkitdirectory' in fontDir)<<1
+let fontTicket=0
+const fontBytes=async(f,use)=>{
+  if(!f||f.size<12||f.size>134217728)return 0
+  const p=put(new Uint8Array(await f.arrayBuffer()))
+  try{return use(p,f.size)}finally{E.free(p)}
+}
+const fontRead=async(i,t)=>{
+  fontTicket=t
+  try{
+    const f=fonts[i],b=f instanceof Blob?f:await f.blob()
+    if(t!=fontTicket)return
+    if(await fontBytes(b,(p,n)=>{if(t==fontTicket)E.app_font_data(t,p,n);return 1}))return
+  }catch{}
+  if(t==fontTicket)E.app_font_data(t,0,0)
+}
+const fontGather=async files=>{
+  let ok=1
+  try {
+    for(const f of files||await queryLocalFonts()){
+      const id=files?[f.webkitRelativePath||f.name,f.size,f.lastModified].join('\0'):f.postscriptName
+      if(files&&!/\.(tt[fc]|ot[fc]|woff)$/i.test(f.name))continue
+      const i=fontRefs.get(id)??fonts.length
+      if(i>=32768)break
+      if(files){
+        try{if(!await fontBytes(f,(p,n)=>E.app_font_list(p,n,i)))continue}catch{continue}
+      }else{
+        const a=enc.encode([f.fullName||f.family,f.family,f.style,f.postscriptName,''].join('\0')),p=put(a)
+        try{if(!E.app_font_name(p,a.length,i))continue}finally{E.free(p)}
+      }
+      fonts[i]=f;fontRefs.set(id,i)
+    }
+  }catch{ok=0}
+  E.app_font_end(ok)
+}
+const fontHost=(cmd,i,t)=>{
+  if(!cmd)return fontFlags
+  if(cmd==3)fontRead(i,t)
+  else if(cmd==1)fontGather()
+  else {
+    fontDir.webkitdirectory=true
+    fontDir.value=''
+    let done=false
+    const end=()=>{
+      if(done)return
+      done=true;removeEventListener('focus',back)
+      if(fontDir.files.length)fontGather([...fontDir.files])
+      else E.app_font_end(-1)
+    }
+    const back=()=>setTimeout(end,500)
+    fontDir.onchange=fontDir.oncancel=end
+    if(!('oncancel' in fontDir))addEventListener('focus',back)
+    try{fontDir.click()}catch{end()}
+  }
+  return 1
+}
 const env = {
+  host_fonts:fontHost,
   host_set_text: p=>{try{navigator.clipboard.writeText(str(p)).catch(()=>E.app_notice(3))}catch{E.app_notice(3)}},
   host_get_text: async()=>{try{const v=await navigator.clipboard.readText();if(E.app_typing())type(v)}catch{E.app_notice(3)}},
   host_open: () => { file.mode=E.app_mode(0); file.accept=file.mode==6?'.ttf,.ttc,.otf,.otc,.woff':''; file.click() },
@@ -159,9 +219,10 @@ const recover=async(k,name=k)=>{
   const b=await read(k)
   if(b?.byteLength)try{give('\x01'+name,new Uint8Array(b),0)}catch{E.app_notice(2)}
 }
-for (const k of ['ui','library','tabs'])await recover(k)
+for (const k of ['ui','library','faces','tabs'])await recover(k)
 for (let i=0,p;p=E.app_recover(i);i++)await recover(str(p),'autosave')
 ready=1
+if(fontFlags&1)navigator.permissions?.query({name:'local-fonts'}).then(p=>{if(p.state=='granted')E.app_font_auto()}).catch(()=>{})
 new ResizeObserver(size).observe(c)
 onresize=size
 const mods=e=>e.shiftKey|(e.ctrlKey||e.metaKey)<<1|e.altKey<<2
@@ -343,7 +404,7 @@ if(isSecureContext && location.protocol!='file:' && !document.querySelector('lin
       const i=document.createElement('canvas'), p=E.app_icon(n)
       i.width=i.height=n
       if(p)i.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(mem(),p,n*n*4),n,n),0,0)
-      E.free(p)
+      E.app_release(p)
       return {src:i.toDataURL(),sizes:n+'x'+n,type:'image/png',purpose:'any maskable'}
     })
     const start_url=location.origin+location.pathname

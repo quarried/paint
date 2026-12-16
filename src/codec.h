@@ -3,12 +3,15 @@ typedef uint64_t u64;
 static int z_dim(int w, int h) { return w > 0 && h > 0 && w <= IMG_MAX && h <= IMG_MAX && w * h <= PIX_MAX; }
 
 static int z_room(Buf *b, int n) {
-  if (b->cap < 0 || n < 0 || n > MEM_MAX - b->n) return b->cap = -1, 0;
+  if (b->cap < 0 || !io_ok())return b->cap=-1,0;
+  if ((u32)b->n>MEM_MAX || (u32)n>MEM_MAX-b->n) return b->cap=-1,io_limit();
   if (b->n + n <= b->cap) return 1;
-  int c = MIN(MEM_MAX, MAX(b->n + n, b->cap / 2 * 3) + 256); void *p = realloc(b->p, c);
+  int need=b->n+n,c=MIN(MEM_MAX,MAX(need,b->cap/2*3)+256);
+  if(io.depth && (size_t)(c-b->cap)>io_left()/2)c=need;
+  void *p = realloc(b->p,c);
   return b->cap = p ? c : -1, p && (b->p = p);
 }
-static void put(Buf *b, const void *s, int n) { if (n > 0 && z_room(b, n)) s ? memcpy(b->p + b->n, s, n) : memset(b->p + b->n, 0, n), b->n += n; }
+static void put(Buf *b, const void *s, int n) { if (n && z_room(b, n)) s ? memcpy(b->p + b->n, s, n) : memset(b->p + b->n, 0, n), b->n += n; }
 static void put8(Buf *b, int v) { if (b->n < b->cap || z_room(b, 1)) b->p[b->n++] = v; }
 static void put16(Buf *b, int v) { put8(b, v), put8(b, v >> 8); }
 static void put16b(Buf *b, int v) { put8(b, v >> 8), put8(b, v); }
@@ -16,11 +19,12 @@ static void put32(Buf *b, u32 v) { put(b, &v, 4); }
 static void put32b(Buf *b, u32 v) { put32(b, __builtin_bswap32(v)); }
 static void putfmt(Buf *b, const char *f, ...) {
   va_list a; va_start(a, f); int n = vsnprintf(0, 0, f, a); va_end(a);
-  if (n < 0 || !z_room(b, n + 1)) return;
+  if ((u32)n>=MEM_MAX) {b->cap=-1;io_limit();return;}
+  if (!z_room(b, n + 1)) return;
   va_start(a, f), vsnprintf((char *)b->p + b->n, n + 1, f, a), va_end(a), b->n += n;
 }
 static const u8 *rdn(Rd *r, int n) {
-  if (n < 0 || r->i < 0 || r->i > r->n || n > r->n - r->i || !r->p) return r->err = 1, r->i = r->n, (u8 *)0;
+  if (r->err || n < 0 || r->i < 0 || r->i > r->n || n > r->n - r->i || !r->p) return r->err = 1, r->i = r->n, (u8 *)0;
   return r->i += n, r->p + r->i - n;
 }
 static int rd8(Rd *r) { const u8 *p = rdn(r, 1); return p ? *p : 0; }
@@ -43,7 +47,7 @@ static void md5(const void *d, int n, u8 out[16]) {
   if (r) memcpy(t, p + n - r, r);
   t[r] = 128, memcpy(t + e - 8, &bits, 8);
   for (int i = 0; i < n - r + e; i += 64) {
-    u32 a = h[0], b = h[1], c = h[2], f, g = h[3]; memcpy(w, i < n - r ? p + i : t + i - (n - r), 64);
+    u32 a = h[0], b = h[1], c = h[2], f, g = h[3]; memcpy(w, i < n - r ? p + i : t + (i - (n - r)), 64);
     FR(k, 64) {
       int q = k / 16, s = "\7\14\21\26\5\11\16\24\4\13\20\27\6\12\17\25"[q * 4 + k % 4], j = (k * "\1\5\3\7"[q] + "\0\1\5\0"[q]) & 15;
       f = a + w[j] + m[k] + (q == 0 ? (b & c) | (~b & g) : q == 1 ? (b & g) | (c & ~g) : q == 2 ? b ^ c ^ g : c ^ (b | ~g));
@@ -136,7 +140,8 @@ static u32 z_adler(u32 seed, const u8 *p, int n) {
   return b << 16 | a;
 }
 static u8 *z_inflate(const u8 *p, int n, int raw, int *out, int max) {
-  if (!p || max < 0 || n < (raw ? 2 : 8) || n > MEM_MAX) return 0;
+  if (!p || max < 0 || n < (raw ? 2 : 8) || n > MEM_MAX || !io_ok()) return 0;
+  if(io.depth && (u32)max>io.expanded)max=(int)io.expanded;
   z_in s = {p, raw ? n : n - 4}; Buf o = {0}; z_huff h[2]; u16 sym[320]; u8 len[320]; int last = 0, ok = 1;
   if (!raw) s.i = 2, ok = (p[0] & 15) == 8 && p[0] < 128 && !((p[0] << 8 | p[1]) % 31) && !(p[1] & 32);
   if (max <= (MEM_MAX >> 3) && (max <= 131072 || n * 128ll >= max) && !z_room(&o, max + 259)) return 0;
@@ -176,7 +181,7 @@ static u8 *z_inflate(const u8 *p, int n, int raw, int *out, int max) {
     }
   }
   if (ok && !raw) { Rd r = {p, n, s.i - (s.c - s.pad) / 8}; ok = z_adler(1, o.p, o.n) == rd32b(&r) && !r.err; }
-  if (!ok || !z_room(&o, 1)) return free(o.p), (u8 *)0;
+  if (!io_charge(o.n) || !ok || !z_room(&o, 1)) return free(o.p), (u8 *)0;
   o.p[o.n] = 0; if (out) *out = o.n;
   return o.p;
 }
@@ -274,13 +279,14 @@ static void z_stream(z_out *o, const u8 *p, int n, int last) {
   free(t);
 }
 static void zlib(Buf *b, const u8 *p, int n, int raw) {
+  if((u32)n>MEM_MAX || (!p&&n) || !io_ok() || b->cap<0) {b->cap=-1;return;}
   z_out o = {b}; if (!raw) put16b(b, 0x789c);
   z_stream(&o, p, n, 1), z_flush(&o);
   if (!raw) put32b(b, z_adler(1, p, n));
 }
 
 static u8 *unpackbits(const u8 *p, int n, int want) {
-  if (want < 0 || want >= MEM_MAX || n < 0 || want / 64 > n) return 0;
+  if (!p || want < 0 || want >= MEM_MAX || n < 0 || want / 64 > n || !io_charge(want)) return 0;
   u8 *o = malloc(want + 1); Rd r = {p, n}; int at = 0; if (!o) return 0;
   while (at < want && !r.err) {
     int c = (int8_t)rd8(&r), l = MIN(c < 0 ? 1 - c : c + 1, want - at); if (c == -128) continue;
@@ -291,7 +297,8 @@ static u8 *unpackbits(const u8 *p, int n, int want) {
   return o[want] = 0, o;
 }
 static u8 *z_unlzw(const u8 *p, int n, int bits, int msb, int *out, int max) {
-  if (!p || bits < 1 || bits > 11 || max < 0 || n < 1) return 0;
+  if (!p || bits < 1 || bits > 11 || max < 0 || n < 1 || !io_ok()) return 0;
+  if(io.depth && (u32)max>io.expanded)max=(int)io.expanded;
   int at[4096], len[4096], clr = 1 << bits, next = clr + 2, w = bits + 1, prev = 0, c = 0, i = 0, ok = 0; u32 v = 0; Buf o = {0};
   for (;;) {
     for (; c < w && i < n; c += 8) v = msb ? v << 8 | p[i++] : v | (u32)p[i++] << c;
@@ -305,20 +312,22 @@ static u8 *z_unlzw(const u8 *p, int n, int bits, int msb, int *out, int max) {
     u8 *d = o.p + o.n; if (k < clr) *d = k; else { const u8 *s = o.p + at[k]; FR(j, l) d[j] = s[j]; }
     o.n += prev = l;
   }
-  if (!ok || !z_room(&o, 1)) return free(o.p), (u8 *)0;
+  if (!io_charge(o.n) || !ok || !z_room(&o, 1)) return free(o.p), (u8 *)0;
   o.p[o.n] = 0; if (out) *out = o.n;
   return o.p;
 }
 static u8 *unlzw(const u8 *p, int n, int bits, int msb, int *out) { return z_unlzw(p, n, bits, msb, out, MEM_MAX - 1); }
 
 static Rd z_dir(const u8 *z, int n) {
+  if(!z || n<22 || n>MEM_MAX || !io_ok())return (Rd){0};
   for (int i = n - 22; i >= MAX(0, n - 22 - 65535); i--) if (!memcmp(z + i, "PK\5\6", 4)) {
     Rd r = {z, n, i + 12}; u32 len = rd32(&r), at = rd32(&r); if (len > (u32)i || at > (u32)i - len) return (Rd){0};
-    return (Rd){z, i, at};
+    return (Rd){z, at+len, at};
   }
   return (Rd){0};
 }
 static const u8 *z_entry(Rd *d, int n, char *name, Rd *raw, int *method) {
+  if(!io_ok() || d->n>n)return 0;
   const u8 *e = rdn(d, 46); if (!e || memcmp(e, "PK\1\2", 4)) return 0;
   Rd h = {e, 46, 8}; int enc = rd16(&h) & 1, m = rd16(&h); h.i = 20; u32 len = rd32(&h); h.i = 28; int nn = rd16(&h), skip = rd16(&h); skip += rd16(&h), h.i = 42; u32 at = rd32(&h);
   const u8 *s = rdn(d, nn); if (!s || !rdn(d, skip)) return 0;
@@ -331,7 +340,9 @@ static int zip_at(const u8 *z, int n, int i, char name[256], Rd *raw, int *metho
 static u8 *z_extract(const u8 *e, Rd raw, int m, int *out) {
   u32 sum, want; u8 *p = 0; int len = 0;
   memcpy(&sum, e + 16, 4), memcpy(&want, e + 24, 4);
-  if (want >= MEM_MAX || !raw.p) return 0;
+  if (!raw.p || raw.err || !io_ok()) return 0;
+  if (want>=MEM_MAX || want>=io_left() || (io.depth && want>io.expanded))return io_limit(),(u8 *)0;
+  if (!m && !io_charge(want))return 0;
   if (!m && (u32)raw.n == want && (p = malloc(raw.n + 1))) memcpy(p, raw.p, len = raw.n), p[len] = 0;
   if (m == 8) p = z_inflate(raw.p, raw.n, 1, &len, want);
   if (p && ((u32)len != want || crc(p, len) != sum)) free(p), p = 0;
@@ -345,7 +356,7 @@ static u8 *zip_get(const u8 *z, int n, const char *name, int *out) {
 }
 static void zip_add(Zip *z, const char *name, const void *d, int n, int store) {
   Buf c = {0}; int at = z->b.n, l = strlen(name);
-  if (l > 65535 || n < 0 || z->n == 65535 || z->b.cap < 0 || z->dir.cap < 0) { z->b.cap = -1; return; }
+  if (l > 65535 || (u32)n>MEM_MAX || (!d&&n) || z->n>=65535 || z->b.cap<0 || z->dir.cap<0 || !io_ok()) { z->b.cap = -1; return; }
   if (!store) zlib(&c, d, n, 1);
   int m = !store && c.n < n && c.cap >= 0 ? 8 : 0, size = m ? c.n : n; u32 sum = crc(d, n);
   FR(i, 2) {
@@ -461,6 +472,7 @@ static void z_pngdata(Buf *b, const Img *m, int bp, int seq) {
   if (b->cap >= 0) { u32 l = __builtin_bswap32(b->n - at - 8); memcpy(b->p + at, &l, 4), put32b(b, crc(b->p + at + 4, b->n - at - 4)); }
 }
 static void png_write(Buf *b, const Img *m) {
+  if(!m->p || !z_dim(m->w,m->h) || !io_ok()) { b->cap=-1;return; }
   u32 all = ~0u; FR(i, m->w * m->h) all &= m->p[i];
   int bp = 3 + (all >> 24 < 255);
   z_pnghead(b, m->w, m->h, bp), z_pngdata(b, m, bp, -1), z_png(b, "IEND", 0, 0);
@@ -634,6 +646,7 @@ static int jpg_read(const u8 *d, int n, Img *m) {
 
 static inline void z_jput(z_out *o, u32 v, int n) { o->v = o->v << n | v, o->c += n; while (o->c >= 8) { u8 b = o->v >> (o->c -= 8); put8(o->b, b); if (b == 255) put8(o->b, 0); } }
 static void jpg_write(Buf *b, const Img *m, int quality) {
+  if(!m->p || !z_dim(m->w,m->h) || !io_ok()) { b->cap=-1;return; }
   static const u8 base[2][64] = {
     {16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99},
     {17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99}};

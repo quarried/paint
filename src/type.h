@@ -2,20 +2,23 @@ typedef struct { const u8 *p; int n,size,last; } TIndex;
 typedef struct { Rd data; TIndex chars,global,local,fd; int set,enc,sel,vs,v2; } TCff;
 enum { T_FACES = 7 };
 typedef struct {
-  u32 id; char name[72]; int em, ng, nh, longloc, fmt, nc, nk;
+  u32 id,legacy; int listed; void *host; char name[96],family[96],style[64],ps[96]; int em, ng, nh, longloc, fmt, nc, nk;
   Rd glyf, loca, cmap, hmtx, kern; TCff cff;
 } TFont;
+static int font_preview;
 static TFont t_fonts[LEN(font_names)];
 static u32 font_id(int i) { return (unsigned)i >= (u32)font_count ? 0 : i < T_FACES ? (u32)i : t_fonts[i].id; }
 static u32 font_index(u32 id) {
   if (id < T_FACES) return id;
-  for (int i = T_FACES; i < font_count; i++) if (id == t_fonts[i].id) return i;
+  if(id==FONT_TEMP)return font_preview?LEN(t_fonts)-1:0;
+  for (int i = T_FACES; i < font_count; i++) if (id == t_fonts[i].id || id == t_fonts[i].legacy) return i;
   return 0;
 }
 static int t_short(Rd r, int i) { r.i = i; return rd16b(&r); }
 static u32 t_long(Rd r, int i) { r.i = i; return rd32b(&r); }
 static Rd t_span(Rd d, u32 off, u32 n) { return off <= (u32)d.n && n <= (u32)d.n-off ? (Rd){d.p+off,(int)n} : (Rd){0}; }
 static Rd t_tab(Rd d, int at, const char *tag) {
+  if(at<0 || at>d.n-12)return (Rd){0};
   d.i = at+4; int n = rd16b(&d); if (n > 1024) return (Rd){0};
   d.i += 6;
   FR(i,n) {
@@ -105,7 +108,7 @@ static void t_seg(TPen *t,int move,float x,float y,float a,float b,float c,float
   if (move) t->first=s->nn;
   else s->n[s->nn-1].ox=a*t->k,s->n[s->nn-1].oy=-b*t->k;
   t->x+=(x+a+c)*t->k,t->y-=(y+b+d)*t->k;
-  R_PUSH(s->n,s->nn,(Node){.x=t->x,.y=t->y,.ix=-c*t->k,.iy=d*t->k,.brk=move,.w=1});
+  if(!R_PUSH(s->n,s->nn,(Node){.x=t->x,.y=t->y,.ix=-c*t->k,.iy=d*t->k,.brk=move,.w=1}))t->fuel=-1;
 }
 static void t_curve(TPen *t,float *v) { t_seg(t,0,v[2],v[3],v[0],v[1],v[4],v[5]); }
 static int t_ops(TPen *t,int op) {
@@ -235,6 +238,29 @@ static int t_kern(TFont *f, int a, int b) {
   while (l < r) { int i = (l+r)>>1; u32 k = t_long(f->kern,18+6*i); if (k == p) return (int16_t)t_short(f->kern,22+6*i); if (p > k) l = i+1; else r = i; }
   return 0;
 }
+static void t_names(TFont *f,Rd n,const char *name) {
+  int nn=MIN(t_short(n,2),MIN((n.n-6)/12,4096)),base=t_short(n,4),best[4]={0};
+  char *out[]={f->name,f->family,f->style,f->ps};
+  int cap[]={sizeof f->name,sizeof f->family,sizeof f->style,sizeof f->ps};
+  FR(i,nn) {
+    int p=6+i*12,platform=t_short(n,p),kind=t_short(n,p+6);
+    int k=kind==4?0:kind==1||kind==16?1:kind==2||kind==17?2:kind==6?3:-1;
+    if(k<0 || (platform!=0 && platform!=3 && platform!=1))continue;
+    int score=(kind>6)*8+(platform!=1)*2+(t_short(n,p+4)==1033)*4+1;
+    if(score<=best[k])continue;
+    Rd a=t_span(n,base+t_short(n,p+10),t_short(n,p+8));int j=0;
+    while(a.i<a.n && j<=cap[k]-5) {
+      int c=platform==1?rd8(&a):rd16b(&a);
+      if(c>=0xd800 && c<=0xdbff) {
+        int t=rd16b(&a);if(t<0xdc00 || t>0xdfff)continue;
+        c=65536+((c-0xd800)<<10)+(t-0xdc00);
+      }
+      if(c>=32 && (c<0xd800 || c>0xdfff))j+=utf_write(out[k]+j,c);
+    }
+    if(j)out[k][j]=0,best[k]=score;
+  }
+  if(!*f->name)snprintf(f->name,sizeof f->name,"%.*s",(int)strcspn(name,"."),*f->family?f->family:name);
+}
 static int t_face(TFont *f, Rd d, int at, const char *name) {
   if (at < 0 || at > d.n-12 || (t_long(d,at) != 65536 && memcmp(d.p+at,"true",4) && memcmp(d.p+at,"OTTO",4))) return 0;
   Rd h = t_tab(d,at,"head"), n = t_tab(d,at,"name"), m = t_tab(d,at,"cmap");
@@ -263,16 +289,7 @@ static int t_face(TFont *f, Rd d, int at, const char *name) {
     f->fmt = t, f->cmap = a, f->nc = nc, best = score;
   }
   if (!best) return 0;
-  int nn = t_short(n,2), base = t_short(n,4); best = 0;
-  FR(i,nn) {
-    int p = 6+i*12, plat = t_short(n,p), id = t_short(n,p+6);
-    if ((plat && plat != 3) || (id != 1 && id != 4)) continue;
-    int score = id*2 + (t_short(n,p+4) == 1033); if (score <= best) continue;
-    Rd l = t_span(n,base+t_short(n,p+10),t_short(n,p+8)); int j = 0;
-    while (l.i+2 <= l.n && j < (int)sizeof f->name-4) { int c = rd16b(&l); if (c >= 32) j += utf_write(f->name+j,c); }
-    if (j) f->name[j] = 0, best = score;
-  }
-  if (!*f->name) snprintf(f->name,sizeof f->name,"%.*s",(int)strcspn(name,"."),name);
+  t_names(f,n,name);
   return 1;
 }
 static Buf t_woff(Rd d) {
@@ -294,27 +311,39 @@ static Buf t_woff(Rd d) {
   return b;
   fail: free(b.p); return (Buf){0};
 }
-static void u_restyle(int);
-static int t_load(const char *name, const u8 *p, int n) {
-  static int total;
-  if (n < 12 || n > 1<<26 || (memcmp(p,"\0\1\0\0",4) && memcmp(p,"true",4) && memcmp(p,"OTTO",4) && memcmp(p,"ttcf",4) && memcmp(p,"wOFF",4))) return 0;
-  u32 hash = crc(p,n); Buf b = {0};
-  if (!memcmp(p,"wOFF",4)) b = t_woff((Rd){p,n}); else put(&b,p,n);
-  if (b.cap < 0 || b.n < 12 || total+b.n > 1<<27) return free(b.p),0;
-  Rd d = {b.p,b.n}; int ttc = !memcmp(d.p,"ttcf",4), a = ttc ? (int)t_long(d,8) : 1, add = 0; u32 id = 0;
-  if (a <= 128) FR(i,a) {
-    u32 u = (hash ^ i*2654435761u) | 0x80000000u;
-    if (font_index(u)) { if (!id) id = u; continue; }
-    if (font_count == LEN(t_fonts)) break;
-    TFont *f = t_fonts+font_count; *f = (TFont){.id = u};
-    if (!t_face(f,d,ttc?(int)t_long(d,12+4*i):0,name)) continue;
-    font_names[font_count++] = f->name, add++;
-    if (!id) id = u;
-  }
-  if (add) total += b.n; else free(b.p);
-  if (id) { A.font = id; if (A.tool == T_TEXT) u_restyle(FS_FONT); }
-  return !!id;
+typedef struct { int pos,id;float x; } TChar;
+typedef struct { Shape *s;int fail,first; } TPath;
+static void t_pathpoint(TPath *t,V v,V h,int move) {
+  Shape *s=t->s;
+  if(t->fail||s->nn>=262144||!isfinite(v.x+v.y+h.x+h.y)||fabsf(v.x)+fabsf(v.y)>1e6f||
+     !R_PUSH(s->n,s->nn,(Node){v.x,v.y,h.x,h.y,0,0,1,move}))t->fail=1;
 }
+static void t_move(TPath *t,V p) { t->first=t->s->nn,t_pathpoint(t,p,(V){0},1); }
+static void t_lineto(TPath *t,V p) { t_pathpoint(t,p,(V){0},0); }
+static void t_cubicto(TPath *t,V a,V b,V p) {
+  if(t->fail||t->s->nn<=t->first)return;
+  Node *z=t->s->n+t->s->nn-1;
+  z->ox=a.x-z->x,z->oy=a.y-z->y,t_pathpoint(t,p,(V){b.x-p.x,b.y-p.y},0);
+}
+static void t_quadto(TPath *t,V a,V p) {
+  if(t->fail||t->s->nn<=t->first)return;
+  Node *z=t->s->n+t->s->nn-1;
+  t_cubicto(t,f_lv((V){z->x,z->y},a,2.f/3),f_lv(p,a,2.f/3),p);
+}
+static void t_closepath(TPath *t) {
+  Shape *s=t->s;
+  if(t->fail||s->nn<=t->first)return;
+  Node *a=s->n+t->first,*b=s->n+s->nn-1;
+  if(a==b)s->nn--;
+  else if(a->x==b->x&&a->y==b->y)a->ix=b->ix,a->iy=b->iy,s->nn--;
+}
+static struct {
+  void *(*open)(const Face *);
+  void (*close)(void *);
+  int (*line)(void *,const char *,int,float,int,float,TChar *,Shape *,float *);
+} shaper;
+static void u_restyle(int);
+#include "fonts.h"
 static const Fmt type_fmts[] = {{"ttf ttc otf otc woff","TrueType & OpenType",FM_FONT|FM_OPEN,t_load,0},{0}};
 typedef struct { V v; u8 flag, end; } TPt;
 typedef struct { TPt *p; int n, fuel; } TBody;
@@ -385,7 +414,7 @@ static void t_outline(Shape *s, TFont *f, int g, float x, float y) {
     if (i == j) continue;
     TPt *p = o.p; int at = s->nn, k = i, end = j;
     V a = p[i].flag&1 ? p[k++].v : p[j].flag&1 ? p[end--].v : f_lv(p[j].v,p[i].v,.5f);
-    R_PUSH(s->n,s->nn,(Node){.x=a.x,.y=a.y,.brk=1,.w=1});
+    if(!R_PUSH(s->n,s->nn,(Node){.x=a.x,.y=a.y,.brk=1,.w=1}))break;
     while (k <= end) {
       TPt v = p[k++]; V z = v.v, h = {0};
       if (!(v.flag&1)) {
@@ -394,7 +423,7 @@ static void t_outline(Shape *s, TFont *f, int g, float x, float y) {
         h = (V){(v.v.x-z.x)*(2.f/3),(v.v.y-z.y)*(2.f/3)};
       }
       if (k > end && z.x == a.x && z.y == a.y) s->n[at].ix = h.x, s->n[at].iy = h.y;
-      else R_PUSH(s->n,s->nn,(Node){z.x,z.y,h.x,h.y,0,0,1,0});
+      else if(!R_PUSH(s->n,s->nn,(Node){z.x,z.y,h.x,h.y,0,0,1,0}))return free(o.p);
     }
   }
   free(o.p);
@@ -408,15 +437,27 @@ static float t_adv(u32 ch) {
   if (!widths[i]) { V o[256]; u8 b[256]; glyph(ch,o,b,LEN(o),widths+i); }
   return widths[i];
 }
-typedef struct { int pos,id;float x; } TChar;
 static TChar *t_ch;
 static float t_lead(const Shape *s) { return s->size*(s->leading>0?s->leading:1.25f); }
-static int t_line(const Shape *s,int start,float *width) {
+static int t_shape(const Shape *s,int start,float *width,float y,Shape *out) {
   static int cap;
   const char *t=t_str(s),*p=t+start;
   int n=0,g=0,id=font_index(s->font);
   float x=0,sc=t_scale(s);
   TFont *f=id>=T_FACES?t_fonts+id:0;
+  if(f&&f->host) {
+    int len=strcspn(p,"\n");
+    if(cap<=len) {
+      int k=len+64;
+      if(len>T_MAX||!resize_array(&t_ch,k,sizeof *t_ch))return -1;
+      cap=k;
+    }
+    n=shaper.line(f->host,p,len,s->track,s->align,y,t_ch,out,&x);
+    if(n<0||n>len)return -1;
+    FR(i,n+1)t_ch[i].pos+=start;
+    if(width)*width=MAX(*width,x*s->size);
+    return n;
+  }
   for (;;) {
     if (n>=cap) {
       int k=cap*2+64;TChar *a=realloc(t_ch,k*sizeof *a);
@@ -437,12 +478,13 @@ static int t_line(const Shape *s,int start,float *width) {
   if(width)*width=MAX(*width,x*s->size);
   return n;
 }
+static int t_line(const Shape *s,int j,float *w) { return t_shape(s,j,w,0,0); }
 static void t_letter(const Shape *s,M m,TChar a,float y) {
   V o[256];u8 b[256];float adv,x=a.x;
   float sc=t_scale(s),sl=s->font==2?-.24f:s->font==3?-.37f:0;
   int count=glyph(a.id,o,b,LEN(o),&adv);
   if(s->font==6)x+=(.69f-adv)*.5f;
-  FR(k,count) f_pt(app(m,(V){(x+o[k].x*sc+sl*o[k].y)*s->size,(y+o[k].y)*s->size}),1,!k||b[k]);
+  FR(k,count)if(!f_pt(app(m,(V){(x+o[k].x*sc+sl*o[k].y)*s->size,(y+o[k].y)*s->size}),1,!k||b[k]))break;
 }
 static V t_layout(const Shape *s,M m,int upto,float *wide,Shape *out) {
   int id=font_index(s->font);
@@ -450,14 +492,14 @@ static V t_layout(const Shape *s,M m,int upto,float *wide,Shape *out) {
   const char *t=t_str(s);
   float y=0;
   for(int j=0;;) {
-    int n=t_line(s,j,wide);
+    int n=t_shape(s,j,wide,y,out);
     if (n<0) return (V){0};
     FR(i,n) {
       TChar a=t_ch[i];
       if(a.pos>=upto) return (V){a.x*s->size,y*s->size};
       if(wide)continue;
       if(!f)t_letter(s,m,a,y);
-      else if(out)t_outline(out,f,a.id,a.x,y);
+      else if(out&&!f->host)t_outline(out,f,a.id,a.x,y);
     }
     j=t_ch[n].pos;
     if(!t[j] || j>=upto) return (V){t_ch[n].x*s->size,y*s->size};
@@ -489,7 +531,7 @@ static void t_mark(const Shape *s,M m,int lo,int hi) {
       while(a<n && t_ch[a].pos<lo)a++;
       while(b>0 && t_ch[b].pos>hi)b--;
       float x=t_ch[a].x*z,w=(t_ch[b].x+(hi>t_ch[n].pos?.32f:0))*z;
-      ov_mark(m,(V){x,y-.86f*z},(V){w,y+.25f*z});
+      ov_mark(m,(V){MIN(w,x),y-.86f*z},(V){MAX(w,x),y+.25f*z});
     }
     j=t_ch[n].pos;
     if(!t[j])return;

@@ -5,12 +5,13 @@ flags := -O3 -fno-math-errno -ffp-contract=off -fno-strict-aliasing -Wall -Wno-u
 HOSTCC ?= cc
 
 ifeq ($(system),Darwin)
-native := -x objective-c -fblocks -DPTM_APPLE -Wl,-headerpad_max_install_names -framework AppKit -framework ImageIO -framework CoreFoundation -framework CoreGraphics
+native := -x objective-c -fblocks -DPTM_APPLE -Wl,-headerpad_max_install_names -framework AppKit -framework CoreText -framework ImageIO -framework CoreFoundation -framework CoreGraphics
 else ifneq ($(filter MSYS% MINGW% CYGWIN%,$(system)),)
 bin := paint.exe
-native := -mwindows -static-libgcc
+native := -mwindows -static-libgcc -DPTM_DWRITE
 else
-image = $(shell pkg-config --exists sdl3-image && echo -DPTM_IMG && pkg-config --cflags --libs sdl3-image)
+pkg = $(shell pkg-config --exists $(1) && echo -DPTM_$(2) && pkg-config --cflags --libs $(1))
+image = $(call pkg,fontconfig,FC) $(call pkg,freetype2 harfbuzz,FT) $(call pkg,fribidi,BIDI) $(call pkg,sdl3-image,IMG)
 endif
 
 .PHONY: all install uninstall pwa clean

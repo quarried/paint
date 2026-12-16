@@ -1,7 +1,7 @@
 typedef float F4 __attribute__((vector_size(16))); typedef int I4 __attribute__((vector_size(16))); typedef u8 B4 __attribute__((vector_size(4)));
 typedef float Pen __attribute__((vector_size(32)));
 enum { PEN_X, PEN_Y, PEN_P, PEN_DWELL, PEN_TILT, PEN_LEAN, PEN_TWIST };
-#define R_PUSH(p, n, ...) ((n) & ((n) - 1) ? (void)0 : (void)((p) = realloc(p, sizeof *(p) * (size_t)((n) ? 2 * (n) : 1))), (p)[(n)++] = (__VA_ARGS__))
+#define R_PUSH(p,n,...) (((n)&((n)-1) || resize_array(&(p),(n)?2u*(n):1,sizeof *(p))) && ((p)[(n)++]=(__VA_ARGS__),1))
 #define RR(r, g) ((R){(r).x0 - (g), (r).y0 - (g), (r).x1 + (g), (r).y1 + (g)})
 #define CANVAS ((R){0, 0, D.w, D.h})
 enum { O_NONE, O_STROKE, O_SEL, O_GRAD, O_PICK, O_XF, O_FILT, O_FILL };
@@ -26,7 +26,7 @@ static inline float r_hi(F4 v) { return MAX(v[0], MAX(v[1], v[2])); }
 static inline float r_lo(F4 v) { return MIN(v[0], MIN(v[1], v[2])); }
 static inline float r_lum(F4 v) { return v[0] * .299f + v[1] * .587f + v[2] * .114f; }
 static inline int r_div(int a, int b) { return (a >= 0 ? a : a - b + 1) / b; }
-static void *r_dup(const void *p, size_t n) { return p && n ? memcpy(malloc(n), p, n) : 0; }
+static void *r_dup(const void *p, size_t n) { void *q=p&&n?malloc(n):0; return q?memcpy(q,p,n):0; }
 static int r_int(M m) { return fabsf(m.a - 1) + fabsf(m.b) + fabsf(m.c) + fabsf(m.d - 1) + fabsf(m.e - roundf(m.e)) + fabsf(m.f - roundf(m.f)) < 1e-4f; }
 static R r_vbox(const V *p, int n) {
   V a = p[0], b = a; FR(i, n) a.x = MIN(a.x, p[i].x), a.y = MIN(a.y, p[i].y), b.x = MAX(b.x, p[i].x), b.y = MAX(b.y, p[i].y);
@@ -36,10 +36,14 @@ static R r_bbox(M m, R r) { V p[4] = {app(m, (V){r.x0, r.y0}), app(m, (V){r.x1, 
 
 static int r_ntile, r_has;
 #define GRID(c) ((u32)(uintptr_t)(c)->t[-1])
-static Tile **r_grid(void) { Tile **t = calloc(TW * TH + 1, sizeof *t); t[0] = (Tile *)(uintptr_t)(TW | TH << 16); return t + 1; }
+static Tile **r_grid(void) { Tile **t = calloc(TW * TH + 1, sizeof *t); if(!t)return 0; t[0] = (Tile *)(uintptr_t)(TW | TH << 16); return t + 1; }
 static void r_drop(Tile *t) { if (t && !--t->rc) free(t), r_ntile--; }
 static Tile *r_ref(Tile *t) { if (t) t->rc++; return t; }
-static Cel *cel_new(void) { Cel *c = calloc(1, sizeof *c); c->rc = 1, c->t = r_grid(); return c; }
+static Cel *cel_new(void) {
+  Cel *c=calloc(1,sizeof *c);
+  if(!c || !(c->t=r_grid()))return free(c),(Cel *)0;
+  return c->rc=1,c;
+}
 static void cel_free(Cel *c) {
   if (!c || --c->rc) return;
   u32 g = GRID(c); FR(i, (int)((g & 65535) * (g >> 16))) r_drop(c->t[i]);
@@ -47,29 +51,37 @@ static void cel_free(Cel *c) {
   free(c->t - 1), free(c->s), free(c);
 }
 static Shape f_dup(const Shape *s) { Shape d=*s;
-  d.n=r_dup(s->n,sizeof(Node)*d.nn);
+  d.n=r_dup(s->n,sizeof(Node)*d.nn);if(!d.n)d.nn=0;
   if (s->text) d.text=t_copy(s->text,(int)strlen(s->text));
   return d; }
-static void r_shapes(Cel *c,const Cel *o) {
+static int r_shapes(Cel *c,const Cel *o) {
+  if(!c)return 0;
   c->ns=o->ns,c->s=o->ns?malloc(sizeof(Shape)*o->ns):0;
-  FR(i,o->ns)c->s[i]=f_dup(o->s+i);
+  if(!c->s)c->ns=0;
+  FR(i,c->ns){
+    Shape *s=c->s+i;*s=f_dup(o->s+i);
+    if(s->nn!=o->s[i].nn||(*t_str(o->s+i)&&!s->text))return c->ns=i+1,0;
+  }
+  return c->ns==o->ns;
 }
 static Cel *r_clone(const Cel *o) {
-  Cel *c = cel_new(); int w = GRID(o) & 65535, h = GRID(o) >> 16;
+  Cel *c = cel_new(); if(!c)return 0; int w = GRID(o) & 65535, h = GRID(o) >> 16;
   FR(y, MIN(h, TH)) FR(x, MIN(w, TW)) c->t[y * TW + x] = r_ref(o->t[y * w + x]);
-  r_shapes(c,o);
+  if(!r_shapes(c,o))return cel_free(c),(Cel *)0;
   return c;
 }
 static Cel *cel_ref(Cel *c) { if (c && GRID(c) != (u32)(TW | TH << 16)) return r_clone(c); if (c) c->rc++; return c; }
 static Cel *cel_own(Key *k) {
   if (!k->c) k->c = cel_new();
-  else if (k->c->rc > 1 || GRID(k->c) != (u32)(TW | TH << 16)) { Cel *o = k->c; k->c = r_clone(o), cel_free(o); }
+  else if (k->c->rc > 1 || GRID(k->c) != (u32)(TW | TH << 16)) { Cel *o=k->c,*c=r_clone(o); if(!c)return 0; k->c=c,cel_free(o); }
   return k->c;
 }
 static u32 *tile_own(Cel *c, int tx, int ty) {
+  if(!c || (u32)tx>=(GRID(c)&65535) || (u32)ty>=GRID(c)>>16)return io_limit(),(u32 *)0;
   Tile **p = c->t + ty * (GRID(c) & 65535) + tx, *o = *p;
   if (o && o->rc == 1) return o->px;
   Tile *t = o ? malloc(sizeof *t) : calloc(1, sizeof *t);
+  if(!t)return 0;
   if (o) memcpy(t->px, o->px, sizeof t->px), o->rc--;
   return t->rc = 1, r_ntile++, *p = t, t->px;
 }
@@ -83,7 +95,7 @@ enum { R_UNDO = 100, R_TILES = 49152 };
 static u32 r_seq, r_saved;
 static int doc_modified(void) { return D.rev != r_saved; }
 static Doc r_h[R_UNDO]; static int r_pos, r_top;
-static Layer r_lcopy(const Layer *o) { Layer l = *o; if (l.mask) ++*SELH(l.mask); l.fx=r_dup(o->fx,sizeof(Adjust)*l.nfx); l.k = r_dup(o->k, sizeof(Key) * o->nk); FR(i, l.nk) if (l.k[i].c) l.k[i].c->rc++; return l; }
+static Layer r_lcopy(const Layer *o) { Layer l = *o; if (l.mask) ++*SELH(l.mask); l.fx=r_dup(o->fx,sizeof(Adjust)*l.nfx); l.k = r_dup(o->k, sizeof(Key) * o->nk); if(!l.k)l.nk=0;if(!l.fx)l.nfx=0; FR(i, l.nk) if (l.k[i].c) l.k[i].c->rc++; return l; }
 static void r_lfree(Layer *l) { free(l->fx),l->fx=0,l->nfx=0,r_unmask(l->mask), l->mask = 0; FR(i, l->nk) cel_free(l->k[i].c); free(l->k), l->k = 0, l->nk = 0; }
 static void doc_free(Doc *d) {
   if (d->timing && !--d->timing->rc) free(d->timing);
@@ -92,17 +104,28 @@ static void doc_free(Doc *d) {
 }
 static Doc doc_copy(Doc *o) {
   Doc d = *o; d.s = r_dup(o->s, sizeof(Sym) * o->ns);
-  FR(i, d.ns) { Sym *s = d.s + i; s->l = r_dup(s->l, sizeof(Layer) * s->nl); FR(j, s->nl) s->l[j] = r_lcopy(s->l + j); }
-  if (d.timing) d.timing->rc++;
-  if (d.sel) ++*SELH(d.sel);
+  if(!d.s)return (Doc){0};
+  if(d.timing)d.timing->rc++;
+  if(d.sel)++*SELH(d.sel);
+  FR(i,d.ns) {
+    Sym *s=d.s+i;
+    s->l=r_dup(s->l,sizeof(Layer)*s->nl);
+    if(s->nl && !s->l) {d.ns=i;doc_free(&d);return d;}
+    FR(j,s->nl) {
+      Layer old=s->l[j],l=s->l[j]=r_lcopy(&old);
+      if(l.nk!=old.nk || l.nfx!=old.nfx) {d.ns=i+1;s->nl=j+1;doc_free(&d);return d;}
+    }
+  }
   return d;
 }
 static Doc r_snapshot(void) {
   memcpy(D.name,A.file,sizeof D.name);
   Doc d=doc_copy(&D);
-  return D.rev=++r_seq,d;
+  if(d.s)D.rev=++r_seq;
+  return d;
 }
 static void r_record(Doc d) {
+  if(!d.s)return;
   while (r_top > r_pos) doc_free(r_h + --r_top);
   while (r_pos && (r_pos == R_UNDO || (r_ntile > R_TILES && r_pos > 2))) doc_free(r_h), memmove(r_h, r_h + 1, sizeof *r_h * --r_pos);
   r_h[r_pos++] = d, r_top = r_pos;
@@ -130,7 +153,10 @@ static int r_canfill(void) { return r_canedit(LY.medit && LY.mask) && (LY.kind!=
 static Key *key_cur(void) {
   if (!r_editable()) return 0;
   Key *k = key_at(&LY, D.f);
-  if (!k) GROW(LY.k, LY.nk), memmove(LY.k + 1, LY.k, sizeof(Key) * LY.nk++), k = LY.k, *k = (Key){.m = ID, .alpha = 1};
+  if(!k) {
+    if(!GROW(LY.k,LY.nk))return 0;
+    memmove(LY.k+1,LY.k,sizeof(Key)*LY.nk++),k=LY.k,*k=(Key){.m=ID,.alpha=1};
+  }
   if (!k->c) k->c = cel_new();
   return k;
 }
@@ -189,17 +215,33 @@ static void r_blend(u32 *restrict d, const u32 *restrict s, int n, int op, int m
   }
 }
 
-static Surf r_surf(int w, int h) { w = MAX(w, 1), h = MAX(h, 1); return (Surf){calloc((size_t)w * h, 4), w, h, {0, 0, w, h}}; }
+static Surf r_surf(int w,int h) {
+  w=MAX(w,1),h=MAX(h,1);
+  if(w>MEM_MAX/4/h)return io_limit(),(Surf){0};
+  u32 *p=calloc((size_t)w*h,4);
+  return p?(Surf){p,w,h,{0,0,w,h}}:(Surf){0};
+}
 static R r_clip(const Surf *s) { return isect(s->clip, (R){0, 0, s->w, s->h}); }
 static struct { u32 *p; size_t cap; } *r_pool; static int r_npool, r_open;
 static Surf r_push(int w, int h) {
-  size_t n = (size_t)w * h; if (r_open == r_npool) { GROW(r_pool, r_npool); memset(r_pool + r_npool++, 0, sizeof *r_pool); }
-  if (n > r_pool[r_open].cap) free(r_pool[r_open].p), r_pool[r_open].p = malloc(4 * (r_pool[r_open].cap = n));
-  return (Surf){memset(r_pool[r_open++].p, 0, 4 * n), w, h, {0, 0, w, h}};
+  int k=r_open++;
+  if(w<=0 || h<=0)return (Surf){0};
+  if(k>r_npool || w>MEM_MAX/4/h)return io_limit(),(Surf){0};
+  if(k==r_npool) {
+    if(!GROW(r_pool,r_npool))return (Surf){0};
+    memset(r_pool+r_npool++,0,sizeof *r_pool);
+  }
+  size_t n=(size_t)w*h;
+  if(n>r_pool[k].cap) {
+    if(!resize_array(&r_pool[k].p,n,4))return (Surf){0};
+    r_pool[k].cap=n;
+  }
+  return (Surf){memset(r_pool[k].p,0,n*4),w,h,{0,0,w,h}};
 }
 static Surf r_tmp(const Surf *o, M *m) { R c = r_clip(o); *m = mul((M){1, 0, 0, 1, -c.x0, -c.y0}, *m); return r_push(c.x1 - c.x0, c.y1 - c.y0); }
-static void r_put(Surf *t, Surf *o, int op, int mode, int lock) { R c = r_clip(o); for (int y = c.y0; y < c.y1; y++) r_blend(o->p + (size_t)y * o->w + c.x0, t->p + (size_t)(y - c.y0) * t->w, c.x1 - c.x0, op, mode, lock); r_open--; }
+static void r_put(Surf *t, Surf *o, int op, int mode, int lock) { R c = r_clip(o); if(t->p && o->p)for (int y = c.y0; y < c.y1; y++) r_blend(o->p + (size_t)y * o->w + c.x0, t->p + (size_t)(y - c.y0) * t->w, c.x1 - c.x0, op, mode, lock); r_open--; }
 static void r_tiles(const Cel *c, int dx, int dy, int op, int mode, int lock, Surf *o) {
+  if(!c || !o->p)return;
   int gw = GRID(c) & 65535; R b = isect(r_clip(o), (R){dx, dy, dx + gw * TS, dy + (int)(GRID(c) >> 16) * TS});
   for (int y = b.y0; y < b.y1; y++) for (int x = b.x0, e; x < b.x1; x = e) {
     int tx = (x - dx) / TS; const Tile *t = c->t[(y - dy) / TS * gw + tx]; e = MIN(b.x1, dx + (tx + 1) * TS);
@@ -208,16 +250,39 @@ static void r_tiles(const Cel *c, int dx, int dy, int op, int mode, int lock, Su
 }
 static u32 *r_flat(const Cel *c, R b) { Surf s = r_surf(b.x1 - b.x0, b.y1 - b.y0); return r_tiles(c, -b.x0, -b.y0, 255, 0, 0, &s), s.p; }
 static void r_stamp(Cel *c, const Surf *s, int X, int Y, int op, int mode, int lock) {
+  if(!s->p || !c || X>=D.w || Y>=D.h || X<=-s->w || Y<=-s->h)return;
   R b = isect(CANVAS, (R){X, Y, X + s->w, Y + s->h});
   for (int y = b.y0; y < b.y1; y++) for (int x = b.x0, e; x < b.x1; x = e) {
     const u32 *p = s->p + (size_t)(y - Y) * s->w + x - X; u32 any = 0; e = MIN(b.x1, (x / TS + 1) * TS);
     FR(i, e - x) any |= p[i];
-    if (any) r_blend(tile_own(c, x / TS, y / TS) + y % TS * TS + x % TS, p, e - x, op, mode, lock);
+    if(any) {
+      u32 *d=tile_own(c,x/TS,y/TS); if(!d)return;
+      r_blend(d+y%TS*TS+x%TS,p,e-x,op,mode,lock);
+    }
   }
 }
 static void cel_blit(Cel *c, const Img *m, int x, int y) {
-  Surf s = r_surf(m->w, 1); FR(j, m->h) if (y + j >= 0 && y + j < D.h) { FR(i, m->w) s.p[i] = premul(m->p[(size_t)j * m->w + i]); r_stamp(c, &s, x, y + j, 255, 0, 0); }
-  free(s.p);
+  if(!c || !m->p || !z_dim(m->w,m->h) || !io_ok())return;
+  if(x>=D.w || y>=D.h || x<=-m->w || y<=-m->h)return;
+  int X=MIN(x+m->w,D.w),Y=MIN(y+m->h,D.h);
+  for(int j=MAX(0,y),v;j<Y;j=v) {
+    v=MIN(Y,(j/TS+1)*TS);
+    for(int i=MAX(0,x),u;i<X;i=u) {
+      u=MIN(X,(i/TS+1)*TS);
+      Tile *old=c->t[j/TS*TW+i/TS];
+      u32 *d=0;
+      for(int k=j;k<v;k++) {
+        const u32 *q=m->p+(size_t)(k-y)*m->w+(i-x);
+        if(!d) {
+          u32 a=0;FR(l,u-i)a|=q[l];if(!(a>>24))continue;
+          if(!(d=tile_own(c,i/TS,j/TS)))return;
+        }
+        u32 *r=d+k%TS*TS+i%TS;
+        if(old) {FR(l,u-i)r[l]=over(r[l],premul(q[l]));}
+        else {FR(l,u-i)r[l]=premul(q[l]);}
+      }
+    }
+  }
 }
 static R r_bounds(const Cel *c) {
   R b = {0}; int gw = GRID(c) & 65535;
@@ -234,6 +299,7 @@ static inline F4 r_texel(const u32 *s, int w, float u, float v) {
 }
 static u32 *r_halve(const u32 *s, int *pw, int *ph, int a, int c) {
   int w = *pw, h = *ph, W = *pw = ((w + a) >> a) + 2, H = *ph = ((h + c) >> c) + 2; u32 *t = calloc((size_t)W * H, 4); float k = 1.f / ((1 + a) * (1 + c));
+  if(!t)return 0;
   FR(y, H - 2) FR(x, W - 2) { F4 v = r_all(0); for (int j = y << c; j < MIN(h, (y + 1) << c); j++) for (int i = x << a; i < MIN(w, (x + 1) << a); i++) v += r_in(s[(size_t)j * w + i]); t[(size_t)(y + 1) * W + x + 1] = r_out(v * k); }
   return t;
 }
@@ -241,7 +307,7 @@ static void r_warp(const u32 *s, int w, int h, const float *hm, float sx, float 
   float q[9]; u32 *own = 0, *t; memcpy(q, hm, sizeof q), b = isect(b, r_clip(o));
   for (int a, c; a = sx > 1.5f && w > 8, c = sy > 1.5f && h > 8, a || c; sx /= 1 + a, sy /= 1 + c) {
     FR(i, 3) q[i] = q[i] / (1 + a) + q[6 + i], q[3 + i] = q[3 + i] / (1 + c) + q[6 + i];
-    t = r_halve(s, &w, &h, a, c), free(own), s = own = t;
+    t = r_halve(s, &w, &h, a, c), free(own), s = own = t; if(!t)return;
   }
   for (int y = b.y0; y < b.y1; y++) for (int x = b.x0; x < b.x1; x++) {
     float X = x + .5f, Y = y + .5f, z = q[6] * X + q[7] * Y + q[8], u, v; u32 *d = o->p + (size_t)y * o->w + x;
@@ -277,10 +343,11 @@ static void r_adjusted(const Cel *c,M m,float alpha,int mode,int lock,Surf *o,co
 static void r_draw(Cel *c, M m, float alpha, Surf *o,const Adjust *fx,int n) {
   if(r_int(m))return r_adjusted(c,m,alpha,0,0,o,fx,n);
   M i = inv(m); float sx = hypotf(i.a, i.c), sy = hypotf(i.b, i.d); R u = {0}, clip = r_clip(o); int gw = GRID(c) & 65535;
-  if (i.a * i.d == i.b * i.c || empty(clip)) return;
+  if (!isfinite(sx+sy) || sx+sy>1e7f || i.a*i.d==i.b*i.c || empty(clip))return;
   FR(j, gw * (int)(GRID(c) >> 16)) if (c->t[j]) u = join(u, (R){j % gw * TS, j / gw * TS, j % gw * TS + TS, j / gw * TS + TS});
   u = isect(u, RR(r_bbox(i, clip), 4 + 4 * (int)MAX(sx, sy))); if (empty(u)) return;
   R b = RR(u, 1); Surf s = r_push(b.x1 - b.x0, b.y1 - b.y0); r_tiles(c, -b.x0, -b.y0, 255, 0, 0, &s);
+  if(!s.p){r_open--;return;}
   if(n)fx_run(fx,n,s.p,s.w,s.h,b.x0,b.y0);
   r_warp(s.p, s.w, s.h, (float[]){i.a, i.c, i.e - b.x0, i.b, i.d, i.f - b.y0, 0, 0, 1}, sx, sy, alpha, o, r_bbox(m, b)), r_open--;
 }
@@ -337,6 +404,7 @@ static void r_item(Layer *L, int lo, int j, float f, M m, int op, int mode, int 
 }
 static int r_next(Layer *L, int i, int hi, int depth) { while (i < hi - 1 && L[i].depth > depth) i++; return i; }
 static void r_stack(Layer *L, int lo, int hi, float f, M m, Surf *o) {
+  if(!o->p || !io_ok())return;
   int dep = hi > lo ? L[hi - 1].depth : 0;
   for (int i = lo, j, e, q; i < hi; i = e) {
     j = r_next(L, i, hi, dep), e = j + 1;
@@ -1615,7 +1683,7 @@ static void filter(int kind, float a, float b, float c) { filter_preview(kind, a
 
 static V *r_pts; static int r_npt;
 static void r_addpoint(V p) {
-  if(!(r_npt&(r_npt-1)))GROW(r_pts,2*r_npt+1);
+  if(!(r_npt&(r_npt-1)) && !GROW(r_pts,2*r_npt+1))return;
   r_pts[r_npt++]=p;
 }
 static void r_flush(void) {
@@ -1872,7 +1940,7 @@ static void r_paste(void) { if (!r_cb.c) return toast("No picture to paste"); la
 
 static void pix_paste(void) { if (r_request) r_request(); else r_paste(); }
 
-static void r_insert(int at, Layer l) { GROW(CS.l, CS.nl), memmove(CS.l + at + 1, CS.l + at, sizeof(Layer) * (CS.nl++ - at)), CS.l[at] = l, D.lay = at; }
+static void r_insert(int at, Layer l) { if(!GROW(CS.l,CS.nl))return r_lfree(&l);memmove(CS.l + at + 1, CS.l + at, sizeof(Layer) * (CS.nl++ - at)), CS.l[at] = l, D.lay = at; }
 static void r_remove(int s, int e) { for (int i = s; i < e; i++) r_lfree(CS.l + i); memmove(CS.l + s, CS.l + e, sizeof(Layer) * (CS.nl - e)), CS.nl -= e - s; }
 static Layer r_layer(int kind, int depth) {
   Layer l = {.kind = kind, .op = 255, .vis = 1, .depth = depth, .open = 1};
@@ -1906,7 +1974,8 @@ static void r_collapse(int lo, int hi, int base) {
     int cut = !f; for (int i = lo; i < hi; i++) { Key *k = key_at(CS.l + i, f); if (k) { cut |= k->f == f || k->tween; if (k->c) FR(j, k->c->ns) cut |= k->c->s[j].kind == S_SYM; } }
     if (!cut) continue;
     Surf s = r_surf(D.w, D.h); Cel *c = cel_new(); r_stack(CS.l, lo, hi, f, ID, &s), r_stamp(c, &s, 0, 0, 255, 0, 0), free(s.p);
-    GROW(r.k, r.nk), r.k[r.nk++] = (Key){.f = f, .c = c, .m = ID, .alpha = 1};
+    if(!GROW(r.k,r.nk)){cel_free(c);break;}
+    r.k[r.nk++] = (Key){.f = f, .c = c, .m = ID, .alpha = 1};
   }
   r_remove(lo, hi), r_insert(lo, r), dirty_all();
 }
@@ -1968,7 +2037,7 @@ static void r_xfkey(Key *k, M f, int syms) {
 }
 static void r_xfmask(u8 **a, int w, int h, M f) {
   if (!*a) return;
-  M k = inv(f); u8 *m = r_mask(0);
+  M k = inv(f); u8 *m = r_mask(0);if(!m)return;
   FR(y, D.h) FR(x, D.w) m[y * D.w + x] = r_maskval(*a, app(k, (V){x + .5f, y + .5f}), w, h);
   r_unmask(*a), *a = m;
 }

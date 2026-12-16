@@ -52,7 +52,7 @@ static int ase_send(Buf *b, VClock *c, int *count) {
   while (r.i<r.n) {
     int len=rd32(&r),type=rd16(&r); const u8 *p=rdn(&r,len-6); if (!p) return 0;
     if (type) put(b,p-6,len),(*count)++;
-    else if (b->cap>=0) memcpy(b->p+32,p,12);
+    else if (b->cap>=0 && b->n>=44 && len>=18) memcpy(b->p+32,p,12); else return 0;
   }
   return b->cap>=0;
 }
@@ -102,6 +102,7 @@ static int ase_layer(ARead *a, Rd r) {
   if (!(a->flags & 1)) op = 255;
   if (group && !(a->flags & 2)) mode = B_PASS, op = 255;
   Layer *l = j_lay(group ? L_FOLDER : L_RASTER, name, depth, mode, op, flags & 1);
+  if (!l) return 0;
   return l->open = !(flags & 32), l->lock = !(flags & 2), l->alock = !!t->bg, 1;
 }
 static int ase_image(ARead *a, Cel *c, Rd r, AInfo t, int type, int X, int Y) {
@@ -133,7 +134,7 @@ static int ase_image(ARead *a, Cel *c, Rd r, AInfo t, int type, int X, int Y) {
       } else q = p + (j * w + i) * ch;
       u32 color = ch == 4 ? i2_word(q, 4, 0) : ch == 2 ? RGBA(*q, *q, *q, q[1]) : !t.bg && *q == a->trans ? 0 : a->pal[*q];
       if (!(color >> 24)) continue;
-      if (!d) { if (j_full()) return free(own), 0; d = tile_own(c, x / TS, y / TS) + y % TS * TS; }
+      if (!d) { if (j_full() || !(d=tile_own(c,x/TS,y/TS))) return free(own),0; d+=y%TS*TS; }
       d[x % TS] = premul(color);
     }
   }
@@ -166,8 +167,8 @@ static int ase_open(const char *name, const u8 *p, int n) {
   Rd r = {p, n, 6}; int nf = rd16(&r), w = rd16(&r), h = rd16(&r), depth = rd16(&r), flags = rd32(&r), ms = rd16(&r);
   if (!z_dim(w, h) || !nf || nf > (n - 128) / 16 || (depth != 8 && depth != 16 && depth != 32)) return 0;
   ARead a = {depth / 8, p[28], flags, nf, .p=p, .info=calloc(MIN(10000, n / 24 + 1), sizeof(AInfo))};
-  int *times = malloc(nf * sizeof(int)), ok = 0; if (!a.info || !times) return free(a.info), free(times), 0;
-  doc_begin(w,h),r.i=128; put32(&a.aux,18),put16(&a.aux,0),put(&a.aux,p+32,12);
+  int *times = malloc(nf * sizeof(int)), ok = 0; if (!a.info || !times || !st_begin(w,h)) return free(a.info),free(times),0;
+  r.i=128; put32(&a.aux,18),put16(&a.aux,0),put(&a.aux,p+32,12);
   FR(f, nf) {
     int size = rd32(&r); if (size < 16) goto done;
     Rd fr = {rdn(&r, size - 4), size - 4}; if (!fr.p || rd16(&fr) != 0xf1fa) goto done;
@@ -179,6 +180,7 @@ static int ase_open(const char *name, const u8 *p, int n) {
       int len = rd32(&fr), type = rd16(&fr); if (len < 6) goto done;
       Rd q = {rdn(&fr, len - 6), len - 6}; if (!q.p) goto done;
       ase_meta(&a,q,type,f);
+      if (a.aux.cap<0 || !io_ok()) goto done;
       if (type==0x2018) { if (!ase_tags(&a,q)) goto done; }
       else if (type == 0x2004) { if (f || !ase_layer(&a, q)) goto done; }
       else if (type == 0x2005) { if (!ase_cel(&a, q, f)) goto done; }
@@ -196,7 +198,7 @@ static int ase_open(const char *name, const u8 *p, int n) {
     put32(&a.aux,26+6*nc),put16(&a.aux,0x2019),put32(&a.aux,nc),put32(&a.aux,0),put32(&a.aux,nc-1),put(&a.aux,0,8);
     FR(i,nc) put16(&a.aux,0),put32(&a.aux,a.pal[i]);
   }
-  if (!v_sync(0,times,nf,(Buf){0},a.tags,a.aux,0)) goto done;
+  if (a.aux.cap<0 || !v_sync(0,times,nf,(Buf){0},a.tags,a.aux,0)) goto done;
   FR(i, CS.nl) FR(j, CS.l[i].nk) { Key *k = CS.l[i].k + j; k->arg = 0; }
   FR(i, CS.nl) if (CS.l[i].kind != L_FOLDER) {
     Layer l = CS.l[i]; AInfo t = a.info[i]; int j = i;
@@ -217,8 +219,9 @@ done:
   return free(a.tags.p),free(a.aux.p),free(a.sets),free(a.info),free(times),j_done(ok);
 }
 static int ase_save(Buf *b) {
-  int lo = J_LO, nl = CS.nl - lo, nf = CS.nf, ms = (int)roundf(1000 / D.fps), flags = 1;
-  if (nf < 1 || nf > 65535 || nl < 1 || nl > 10000 || nf * nl > (1 << 25)) return 0;
+  if (!v_export(65535)) return 0;
+  int lo = J_LO, nl = CS.nl - lo, nf = CS.nf, ms = MIN(65535,(int)roundf(1000 / D.fps)), flags = 1;
+  if (nl < 1 || nl > 10000 || nf * nl > (1 << 25)) return 0;
   AInfo *list = calloc(nl, sizeof *list); if (!list) return 0;
   FR(j, nl) {
     int i = j + lo, k = j; const Layer *l = J_LAY(i);
@@ -235,7 +238,7 @@ static int ase_save(Buf *b) {
   FR(f, nf) {
     int at=b->n,count=0,duration=v_ticks(f,&err,1000,65535);
     put32(b, 0), put16(b, 0xf1fa), put16(b, 0), put16(b, duration), put(b, 0, 6);
-    if (!f && !ase_send(b,v_clock(),&count)) goto fail;
+    if (b->cap<0 || (!f && !ase_send(b,v_clock(),&count))) goto fail;
     if (!f) FR(j, nl) {
       int i = list[j].order, n = b->n; const Layer *l = J_LAY(i);
       put32(b, 0), put16(b, 0x2004), put16(b, (l->vis != 0) | (!l->lock << 1) | (!l->open << 5) | ((i==0 && !l->depth && l->alock)<<3)), put16(b, l->kind == L_FOLDER), put16(b, l->depth), put32(b, 0);
@@ -243,6 +246,7 @@ static int ase_save(Buf *b) {
       i2_put32(b, n, b->n - n), count++;
     }
     FR(j, nl) {
+      if (b->cap<0 || !io_ok()) goto fail;
       AInfo *t = list + j; int i = t->order, n = b->n; const Layer *l = J_LAY(i);
       if (l->kind == L_FOLDER) continue;
       Key *k = i < 0 ? 0 : key_at(CS.l + i, f);
@@ -256,6 +260,7 @@ static int ase_save(Buf *b) {
           t->x=x,t->y=y;
           if (k->c->rc>1) {
             int *slot=j_at(&seen,(uintptr_t)k->c);
+            if (!slot) goto fail;
             Key *source=*slot ? key_at(CS.l+i,*slot-1) : 0;
             if (source && source->c==k->c && !source->tween && r_int(source->m)) link=1,t->link=*slot-1;
             else *slot=f+1;
@@ -274,7 +279,7 @@ static int ase_save(Buf *b) {
           m=j_img(i,f,&t->x,&t->y);
           if (alpha) k->alpha=a;
         }
-        if (!m.p) goto fail;
+        if (!m.p || !io_ok()) { free(m.p); goto fail; }
         if (m.w == 1 && m.h == 1 && !(*m.p >> 24)) { t->link = -1, free(m.p); continue; }
         t->link = f;
       } else if (t->link < 0) continue;
@@ -284,7 +289,7 @@ static int ase_save(Buf *b) {
       if (b->cap < 0) goto fail;
       i2_put32(b, n, b->n - n), count++;
     }
-    if (b->cap < 0) goto fail;
+    if (b->cap<0 || !io_ok() || b->n-at<16) goto fail;
     int legacy=MIN(count,65535); b->p[at+6]=legacy,b->p[at+7]=legacy>>8, i2_put32(b, at + 12, count), i2_put32(b, at, b->n - at);
   }
   i2_put32(b,0,b->n); return free(seen.s),free(list),b->cap>=0;
@@ -393,7 +398,7 @@ static int xf_pixels(XF *x, int pos, XFItem t, Cel *c, u8 *mask) {
       }
       r_stamp(c, &(Surf){pix, tw, th, {0, 0, tw, th}}, X, Y, 255, 0, 0);
     }
-    free(own);
+    free(own); if (!io_ok()) return 0;
   }
   return 1;
 }
@@ -404,7 +409,7 @@ static int xf_channel(XF *x, int at, Layer *l, XFItem t) {
   if (!l && (!ch.selection || D.sel)) return 1;
   int pos = xf_ptr(&r, x);
   if (!pos || !z_dim(w, h) || (x->mem += (u64)D.w * D.h) > MEM_MAX / 2) return 0;
-  u8 *p = r_mask(0); if (l) l->mask = p; else D.sel = p;
+  u8 *p = r_mask(0); if (!p) return 0; if (l) l->mask = p; else D.sel = p;
   t.w = w, t.h = h;
   return xf_pixels(x, pos, t, 0, p);
 }
@@ -418,6 +423,7 @@ static int xf_layer(XF *x, int at) {
   if (r.err || (!t.group && (!pos || (x->mem += TW * TH * sizeof(Tile *)) > MEM_MAX / 2))) return 0;
   if (t.active) x->current = CS.nl;
   Layer *l = j_lay(t.group ? L_FOLDER : L_RASTER, name, t.level, t.mode, t.op, t.vis);
+  if (!l) return 0;
   l->lock = t.lock, l->alock = t.alock, l->open = t.open, l->mhide = mp && t.hidden, l->clip = t.clip;
   return (t.group || xf_pixels(x, pos, t, l->k->c, 0)) && (!mp || xf_channel(x, mp, l, t));
 }
@@ -436,14 +442,12 @@ static int xf_open(const char *name, const u8 *p, int n) {
   if (x.prec > 7 || !(x.bytes = (u8[]){0,1,2,4,0,2,4,8}[x.prec]) || !xf_props(&r, &x, 0) || x.comp > 2) return 0;
   if (type == 2) x.bytes = x.prec = 1;
   x.tmp = malloc(4096 * 4 * x.bytes); if (!x.tmp) return 0;
-  doc_begin(w, h);
+  if (!st_begin(w,h)) return free(x.tmp),0;
   int ok = 1;
   for (int i; (i = xf_ptr(&r, &x));) if (!xf_layer(&x, i)) { ok = 0; break; }
   if (ok) for (int i; (i = xf_ptr(&r, &x));) if (!xf_channel(&x, i, 0, (XFItem){0})) { ok = 0; break; }
-  free(x.tmp), j_reverse();
-  if (!j_done(ok && !r.err)) return 0;
-  if (!as_image() && x.current >= 0) D.lay = MAX(0, CS.nl - 1 - x.current);
-  return 1;
+  free(x.tmp); if (ok) j_reverse();
+  return j_finish(ok && !r.err,0,x.current<0?0:CS.nl-x.current);
 }
 static void xf_link(Buf *b, int at) { i2_put32(b, at, __builtin_bswap32(b->n)); }
 static void xf_prop(Buf *b, int id, int v) { put32b(b, id), put32b(b, v < 0 ? 0 : 4); if (v >= 0) put32b(b, v); }
@@ -451,6 +455,7 @@ static void xf_name(Buf *b, const char *s) { int n = strlen(s) + 1; put32b(b, n)
 static void xf_write(Buf *b, int at, const u8 *p, int w, int h, int stride, int ch) {
   xf_link(b, at), put32b(b, w), put32b(b, h), put32b(b, ch), put32b(b, b->n + 8), put32b(b, 0), put32b(b, w), put32b(b, h);
   int pos = b->n; put(b, 0, (((w+63)/64)*((h+63)/64) + 1)*4);
+  if (b->cap<0 || !io_ok()) return;
   u8 data[16384];
   for (int y = 0; y < h; y += 64) for (int x = 0; x < w; x += 64) {
     int tw = MIN(w-x, 64), th = MIN(h-y, 64);
@@ -483,7 +488,7 @@ static int xf_save(Buf *b) {
       Surf s = {m.p, D.w, D.h, CANVAS}; r_base(CS.l, from, i, D.f, ID, 255, 0, 0, &s);
       FR(k, D.w * D.h) m.p[k] = unpremul(m.p[k]);
     } else m = j_img(i, D.f, &x, &y);
-    if (!m.p) return 0;
+    if (!m.p || !io_ok()) return free(m.p),0;
     xf_link(b, pos), pos += 4, put32b(b, m.w), put32b(b, m.h), put32b(b, 1), xf_name(b, l->name);
     if (group) xf_prop(b, 29, -1), xf_prop(b, 31, l->open);
     if (d) { put32b(b, 30), put32b(b, (d + 1) * 4); FR(k, d + 1) put32b(b, path[k]); }
@@ -497,13 +502,14 @@ static int xf_save(Buf *b) {
     if (b->cap < 0) return 0;
   }
   if (D.sel) xf_mask(b, pos + 4, 1, D.sel, D.w, D.h);
-  return b->cap >= 0;
+  return b->cap>=0 && io_ok();
 }
 static const char ps_magic[32] = "Paint Shop Pro Image File\n\032";
 static const u8 ps_modes[] = {B_NORMAL,B_DARKEN,B_LIGHTEN,B_HUE,B_SAT,B_COLOR,B_LIGHT,B_MULTIPLY,B_SCREEN,B_NORMAL,B_OVERLAY,B_HARD,B_SOFT,B_DIFF,B_DODGE,B_BURN,B_EXCLUDE,B_HUE,B_SAT,B_COLOR,B_LIGHT};
 static int ps_start(Buf *b, int type) { return put(b,"~BK",4), put16(b,type), put32(b,0), b->n; }
 static void ps_end(Buf *b, int at) { i2_put32(b,at-4,b->n-at); }
 static int ps_write(Buf *b, Img m, const u8 *mask, int composite) {
+  if (b->cap<0 || !io_ok()) return 0;
   int n = m.w*m.h, alpha = m.p && !i2_opaque(&m);
   u8 *p = n ? malloc(n) : 0; if (n && !p) return 0;
   put32(b,8), put16(b,!!m.p+alpha+!!mask), put16(b,3*!!m.p+alpha+!!mask);
@@ -517,7 +523,7 @@ static int ps_write(Buf *b, Img m, const u8 *mask, int composite) {
     if (b->cap<0) return free(p),0;
     i2_put32(b,at+4,b->n-at-16), ps_end(b,at);
   }
-  return free(p),1;
+  return free(p),b->cap>=0 && io_ok();
 }
 static int ps_save(Buf *b) {
   int lo = J_LO, count = CS.nl-lo, flags = 1;
@@ -610,8 +616,9 @@ static int ps_channels(PS *ps, Rd r, int count, Img *m, Layer *l, R mask, int in
     if (!p || size%h || size/h<stride || size>limit) return free(own),0;
     stride = size/h;
     if (user) {
-      if ((ps->mem += (u64)D.w*D.h)>MEM_MAX/2) return free(own),0;
-      l->mask = r_mask(0); if (invert) memset(l->mask,255,D.w*D.h);
+      if ((ps->mem += (u64)D.w*D.h)>MEM_MAX/2) return free(own),io_limit();
+      if (!(l->mask=r_mask(0))) return free(own),0;
+      if (invert) memset(l->mask,255,D.w*D.h);
     } else if (!m->p && !(*m = i2_img(w,h)).p) return free(own),0;
     FR(y,h) {
       const u8 *s = p+y*stride;
@@ -630,16 +637,18 @@ static int ps_channels(PS *ps, Rd r, int count, Img *m, Layer *l, R mask, int in
   if (m->p && !(seen&8)) FR(i,m->w*m->h) m->p[i] |= 0xff000000;
   return !r.err && (!m->p || (seen&7)==7);
 }
-static void ly_preview(Img *m) {
-  int keep = m->p && m->w==D.w && m->h==D.h && !p_match(m);
+static int ly_preview(Img *m) {
+  int keep = io_ok() && m->p && m->w==D.w && m->h==D.h && !p_match(m);
   FR(i,CS.nl) if (CS.l[i].depth >= 99) keep = 0;
   if (keep) {
     FR(i,CS.nl) CS.l[i].depth++;
-    j_lay(L_FOLDER,"Source layers",0,0,255,0)->open = 0;
-    cel_blit(lay_new(L_RASTER,"Visible composite")->k->c,m,0,0);
+    Layer *l=j_lay(L_FOLDER,"Source layers",0,0,255,0); if (!l) return free(m->p),0;
+    l->open=0,l=lay_new(L_RASTER,"Visible composite"); if (!l) return free(m->p),0;
+    cel_blit(l->k->c,m,0,0);
   }
-  free(m->p);
+  free(m->p); if (!io_ok()) return 0;
   if (!as_image()) toast(keep ? "Effects kept in the composite. Original layers in Source layers" : "Some layer effects cannot be edited"), j_lost = 1;
+  return 1;
 }
 static int ps_flat(PS *ps, Rd r, Img *dst) {
   Rd h = ps_info(&r,0); int count = rd32(&h), target = -1;
@@ -672,7 +681,8 @@ static int ps_layer(PS *ps, Rd r) {
   int op = rd8(&h), mode = rd8(&h), flags = rd8(&h), protect = rd8(&h); rd8(&h);
   if (!ps_box(&h,&mask)) return 0;
   rd8(&h); int hide = rd8(&h), invert = rd8(&h);
-  if (h.err || j_full() || (ps->mem += TW*TH*sizeof(Tile *))>MEM_MAX/2) return 0;
+  if (h.err || j_full()) return 0;
+  if ((ps->mem += TW*TH*sizeof(Tile *))>MEM_MAX/2) return io_limit();
   if (old) { r = h; rdn(&r,42); type = 1; }
   if ((type!=1 && type!=2 && type!=5) || mode>=LEN(ps_modes) || mode==9) ps->fx = 1;
   while (!old && r.i<=r.n-10 && !memcmp(r.p+r.i,"~BK",4)) {
@@ -682,6 +692,7 @@ static int ps_layer(PS *ps, Rd r) {
   Rd z = ps_info(&r,old ? 4 : 0); rd16(&z); int count = rd16(&z);
   if (z.err || children<0 || children>CS.nl) return 0;
   Layer *l = j_lay(type==5 ? L_FOLDER : L_RASTER,*name ? name : "Layer",0,mode<LEN(ps_modes) ? ps_modes[mode] : B_NORMAL,op,flags&1);
+  if (!l) return 0;
   l->alock = !!protect, l->mhide = !!hide, l->open = 1;
   if (type==5) {
     for (int j=CS.nl-2; j>=0 && (children>0 || CS.l[j].depth); j--) {
@@ -694,7 +705,7 @@ static int ps_layer(PS *ps, Rd r) {
   Img m = {0,box.x1-box.x0,box.y1-box.y0};
   int ok = ps_channels(ps,r,count,&m,l,mask,invert);
   if (ok && m.p && type!=5) cel_blit(l->k->c,&m,box.x0,box.y0);
-  return free(m.p),ok;
+  return free(m.p),ok && io_ok();
 }
 static int ps_open(const char *name, const u8 *p, int n) {
   if (n<84 || memcmp(p,ps_magic,27)) return 0;
@@ -715,24 +726,22 @@ static int ps_open(const char *name, const u8 *p, int n) {
     }
   }
   if (layers.p) {
-    doc_begin(ps.w,ps.h); int ok = 1;
+    if (!st_begin(ps.w,ps.h)) return 0;
+    int ok=1;
     while (layers.i<layers.n) if (ps_next(&layers,ps.v,&q)!=4 || !ps_layer(&ps,q)) { ok = 0; break; }
     if (ok && ps.fx) {
       Img m = {0}; if (flat.p) ps_flat(&ps,flat,&m);
-      ly_preview(&m), active = -1;
+      ok=ly_preview(&m),active=-1;
     }
-    if (j_done(ok)) {
-      if (!as_image() && active>=0 && active<CS.nl) D.lay = active;
-      return 1;
-    }
+    if (j_finish(ok,0,(u32)active<(u32)CS.nl?active+1:0)) return 1;
   }
-  Img m = {0}; return flat.p && ps_flat(&ps,flat,&m) && j_flat(&m);
+  Img m = {0}; return io_ok() && flat.p && ps_flat(&ps,flat,&m) && j_flat(&m);
 }
 static const char tl_prefix[] = "Adobe Photoshop Document Data Block";
 static int tl_save(Buf *b) {
   put(b,"MM\0*\0\0\0",8), put(b,tl_prefix,sizeof tl_prefix), put(b,"8BIMLayr",8);
   int at = p_mark(b,0);
-  if (!p_layer_data(b,0,D.bg>>24!=255)) return 0;
+  if (b->cap<0 || !p_layer_data(b,0,D.bg>>24!=255)) return 0;
   p_len(b,at), put(b,"8BIMLMsk",8), put32b(b,14), put16b(b,65535), put(b,0,10), put8(b,128), put(b,0,3);
   Img m = i2_flat(); if (!m.p) return 0;
   int ok = i2_twrite(b,&m,0,1);
@@ -798,10 +807,10 @@ static int tl_open(const char *name, const u8 *p, int n) {
       if (le && !own) return 0;
       Rd data = {le ? memcpy(own,q,len) : q,len};
       if (le && !tl_swap(data,&file)) return free(own),0;
-      doc_begin(t.w,t.h);
+      if (!st_begin(t.w,t.h)) return free(own),0;
       int ok = p_layers(data,&file); free(own);
       if (ok && file.fx && (u64)t.w*t.h*4<=MEM_MAX/4) {
-        Img m = {0}; if (i2_tif(p,n,&m)) ly_preview(&m); else free(m.p);
+        Img m = {0}; if (i2_tif(p,n,&m)) ok=ly_preview(&m); else free(m.p);
       }
       return j_done(ok);
     }
@@ -819,6 +828,7 @@ static int xl_line(void *ctx, const u8 *s, int w, int x, int y) {
     if (l->kind!=L_FOLDER) {
       i2_exrow(t.p,g->c,s,w,lo,hi); FR(i,t.w) t.p[i]=premul(t.p[i]);
       r_stamp(l->k->c,&t,x+lo,y,255,0,0);
+      if (!io_ok()) return 0;
     }
     I2XC c=g->c[5];
     if (c.type) for (int i=lo; i<hi; i++) {
@@ -851,15 +861,19 @@ static int xl_layers(I2EX *e) {
         FR(j,3) g->c[j]=gray;
         g->c[3].type=g->c[5].type=0;
       }
-    } else if (n) j_lay(L_FOLDER,"Channels",0,0,255,0)->open=0;
+    } else if (n) {
+      Layer *folder=j_lay(L_FOLDER,"Channels",0,0,255,0); if (!folder) return 0;
+      folder->open=0;
+    }
     if (e->part>1 && (i==n || !beauty)) flags&=~2;
     Layer *l=j_lay(flags&1 ? L_FOLDER : L_RASTER,label,depth,blend,op,flags&2);
+    if (!l) return 0;
     l->lock=flags>>2&1,l->alock=flags>>3&1,l->clip=flags>>4&1,l->src=flags>>5&1,l->open=flags>>6&1,l->mhide=flags>>7;
     if (key>=0) {
       I2XG *g=e->g+key; g->layer=CS.nl, next++;
       if (g->c[5].type) {
-        if ((u64)++masks*D.w*D.h>MEM_MAX/2) return 0;
-        l->mask=r_mask(0);
+        if ((u64)++masks*D.w*D.h>MEM_MAX/2) return io_limit();
+        if (!(l->mask=r_mask(0))) return 0;
       }
     }
   }
@@ -870,7 +884,8 @@ static int xl_layers(I2EX *e) {
 static int xl_open(const char *name, const u8 *p, int n) {
   I2EX e={0}; if (as_image() || !i2_exhead(p,n,&e)) return 0;
   if (!e.groups && !e.info.n && !e.part) return i2_exfree(&e),0;
-  doc_begin(e.w,e.h); int ok=1;
+  if (!st_begin(e.w,e.h)) return i2_exfree(&e),0;
+  int ok=1;
   for (I2EX *a=&e; ok && a; a=a->next) ok=xl_layers(a);
   return i2_exfree(&e),j_done(ok);
 }
@@ -882,6 +897,7 @@ static int xl_write(u16 *p, int stride, int y, int h, const float *t) {
       if (i<0) { FR(k,w*h) s.p[k]=D.bg; }
       else {
         memset(s.p,0,w*h*4),r_base(CS.l,i,i,D.f,(M){1,0,0,1,0,-y},255,0,0,&s);
+        if (!io_ok()) return free(s.p),0;
         FR(k,w*h) if (s.p[k] && s.p[k]>>24<255) s.p[k]=unpremul(s.p[k]);
       }
       i2_xplanes(p,stride,w,h,s.p,t),p+=4*w;
@@ -913,7 +929,7 @@ static int xl_save(Buf *b) {
   if (b->cap<0 || nc>16380 || (u64)(nc+4)*D.w*D.h>8ull*MEM_MAX) return 0;
   Img m=i2_flat(); if (!m.p) return 0;
   i2_exsave(b,&m,nc,at,xl_write);
-  return free(m.p),b->cap>=0;
+  return free(m.p),b->cap>=0 && io_ok();
 }
 static const Fmt layers_fmts[] = {
   {"aseprite ase", "Aseprite sprite", FM_PROJECT | FM_OPEN | FM_SAVE, ase_open, ase_save},

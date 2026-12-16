@@ -1,17 +1,18 @@
 static int k_gbr(Rd *r, Brush *b, int grain) {
   int i=r->i, off=rd32b(r), v=rd32b(r), w=rd32b(r), h=rd32b(r), bp=rd32b(r), space=10;
-  if (off<20 || off>r->n-i || !z_dim(w,h) || bp<1 || bp>4 || (v!=1 && (grain || v!=2))) return 0;
+  if (off<20 || off>r->n-i || bp<1 || bp>4 || (v!=1 && (grain || v!=2))) return 0;
   if (v==2 || grain) {
     const u8 *tag=rdn(r,4); if (!tag || memcmp(tag,grain?"GPAT":"GIMP",4)) return 0;
     if (!grain) space=rd32b(r);
   }
+  if (!z_dim(w,h)) return io_limit();
   int len=off+i-r->i; const u8 *s=rdn(r,len), *p=rdn(r,w*h*bp);
   if (!p || !s) return 0;
   if (len>0 && *s) { const u8 *end=memchr(s,0,len); c_copy(b->name,sizeof b->name,(const char *)s,end?(int)(end-s):len); }
   b->size=MIN(B_SIDE,MAX(w,h)), b->space=CL(space,2,400)*.01f;
   if (bp==1 && !grain) b->tip=tip_add(p,0,w,h);
   else {
-    Img m={malloc((size_t)w*h*4),w,h}; if (!m.p) return 0;
+    Img m={malloc((size_t)w*h*4),w,h}; if (!m.p) return io_limit();
     int translucent=0, mono=1;
     FR(j,w*h) {
       const u8 *x=p+j*bp; int a=bp&1?255:x[bp-1];
@@ -38,7 +39,7 @@ static int k_vbr(Rd *r, Brush *b) {
 }
 static const char *const k_modes[]={"constant","incremental","random","pressure","angular","xtilt","ytilt"};
 static int k_hose(const char *s,const Brush *b,int n) {
-  BPipe *p=calloc(1,sizeof *p+2*n); p->n=n;
+  BPipe *p=calloc(1,sizeof *p+2*n); if (!p) return io_limit(); p->n=n;
   FR(i,n) p->frame[i]=b[i].tip;
   int product=1;
   FR(i,4) {
@@ -57,22 +58,22 @@ static int k_gread(const char *name,const u8 *d,int n,Brush *tip) {
   int grain=i_ext("pat",name), hose=i_ext("gih",name), k=grain?LB_GRAIN:LB_BRUSH;
   if (!i_ext("pat gbr gih vbr",name)) return 0;
   int old[]={b_store[0].n,b_store[1].n}; Buf out={0}; Rd r={d,n}; char title[40]; i_stem(title,40,name);
-  char s[512]; long count=1; if (hose) { c_line(&r,title,40),c_line(&r,s,sizeof s); count=strtol(s,0,10); if (count<=0 || count>4096) return 0; }
+  char s[512]; long count=1; if (hose) { c_line(&r,title,40),c_line(&r,s,sizeof s); count=strtol(s,0,10); if (count<=0) return 0; if (count>4096) return io_limit(); }
   FR(i,count) {
     Brush b=b_new(title,32,0);
     if (!(i_ext("vbr",name)?k_vbr(&r,&b):k_gbr(&r,&b,grain))) return free(out.p),b_revert(old),0;
     if (hose && !strcmp(b.name,title)) snprintf(b.name,40,"%.30s %d",title,i+1);
     if (grain) { Grain x={b.grain}; c_copy(x.name,28,b.name,strlen(b.name)),put(&out,&x,sizeof x); }
     else b_push(&out,b);
+    if (out.cap<0 || !io_ok()) return free(out.p),b_revert(old),0;
   }
-  if (hose && count>1 && out.cap>=0) {
+  if (hose && count>1) {
     Brush b=*(Brush *)out.p;
     int id=k_hose(s,(Brush *)out.p,count);
-    if (id && z_room(&out,sizeof b)) {
-      b.tip=id,b.minsize=b.mindens=1,b.psize=b.pdens=0;
-      memset(b.name,0,sizeof b.name),snprintf(b.name,40,"%s",title);
-      memmove(out.p+sizeof b,out.p,out.n),memcpy(out.p,&b,sizeof b),out.n+=sizeof b;
-    }
+    if (!id || !z_room(&out,sizeof b)) return free(out.p),b_revert(old),0;
+    b.tip=id,b.minsize=b.mindens=1,b.psize=b.pdens=0;
+    memset(b.name,0,sizeof b.name),snprintf(b.name,40,"%s",title);
+    memmove(out.p+sizeof b,out.p,out.n),memcpy(out.p,&b,sizeof b),out.n+=sizeof b;
   }
   if(tip) {
     if(out.cap<0 || out.n<sizeof *tip)return free(out.p),b_revert(old),0;
@@ -85,6 +86,7 @@ static int k_gsave(Buf *o,int grain,Brush b) {
   u8 *a=0; Tip t=grain?*grain_get(b.grain):b_tip(b,&a);
   if (!t.a) return free(a),0;
   const char *name=grain?b_surface(b.grain):*b.name?b.name:"PaintTM"; int len=strlen(name)+1;
+  if (!z_room(o,(grain?24:28)+len+t.w*t.h*(t.c?4:1))) return free(a),0;
   put32b(o,(grain?24:28)+len), put32b(o,grain?1:2), put32b(o,t.w), put32b(o,t.h), put32b(o,t.c?4:1), put(o,grain?"GPAT":"GIMP",4);
   if (!grain) put32b(o,MAX(1,(int)(b.space*100+.5f)));
   put(o,name,len);
@@ -92,11 +94,12 @@ static int k_gsave(Buf *o,int grain,Brush b) {
   else if (t.c) { FR(i,t.w*t.h) put32(o,unpremul(t.c[i])); }
   else if (grain) { FR(i,t.w*t.h) put8(o,255-t.a[i]); }
   else put(o,t.a,t.w*t.h);
-  return free(a),1;
+  return free(a),o->cap>=0;
 }
 static int k_hosewrite(Buf *o,Brush b) {
   const BPipe *p=b_pipe(b.tip); int g=b.tip-B_SINGLE;
   int n=p?p->n:b_trail(b.tip)?g?12:24:1;
+  if (n>4096) return io_limit();
   const Tip *t=tip_get(b.tip);
   putfmt(o,"%s\n%d ncells:%d cellwidth:%d cellheight:%d step:%d dim:",b.name,n,n,t->w,t->h,MAX(1,(int)(b.space*100+.5f)));
   int dim=1; while (p && dim<4 && p->rank[dim]) dim++;
@@ -116,7 +119,7 @@ static int k_gpat(Buf *o) { return k_gsave(o,1,(Brush){.grain=l_texture()}); }
 static int k_gvbr(Buf *o) {
   Brush b=b_current(); int spikes=b.tip==57?5:b.tip==59?8:2;
   putfmt(o,"GIMP-VBR\n1.5\n%s\n%s\n%f\n%f\n%d\n%f\n%f\n%f\n",b.name,b.tip==1?"square":b.tip==3 || spikes>2?"diamond":"circle",b.space*100,b.size*.5f,spikes,b.hard,b.round?1/b.round:1,(1-b.angle)*360);
-  return 1;
+  return o->cap>=0;
 }
 static const char *k_param(const char *s, const char *name, char delim) {
   int n=strlen(name);
@@ -149,7 +152,7 @@ static int k_myb(Brush *b, const char *s) {
   float lo=0, hi=0, size=k_my(s,"radius_logarithmic",1,&lo,&hi), step=MY("dabs_per_actual_radius",0)+MY("dabs_per_basic_radius",0);
   b->size=2*expf(CL(size+hi,-3,7)), b->minsize=expf(CL(lo-hi,-8,0)), b->psize=lo<hi;
   lo=0,hi=0; float op=k_my(s,"opaque_multiply",1,&lo,&hi); b->dens=MY("opaque",1)*MAX(.01f,op+hi), b->pdens=lo<hi, b->mindens=(op+lo)/MAX(.01f,op+hi);
-  b->hard=MY("hardness",.8f), b->scatter=MY("offset_by_random",0)*.5f, b->space=step>0?.5f/step:.1f, b->jsize=fabsf(MY("radius_by_random",0));
+  b->hard=MY("hardness",.8f), b->scatter=MY("offset_by_random",0)*.5f, b->space=step>0?.5f/MAX(.125f,step):.1f, b->jsize=fabsf(MY("radius_by_random",0));
   float ratio=MY("elliptical_dab_ratio",1); b->round=1/MAX(ratio,1), b->angle=MY("elliptical_dab_angle",0)/360;
   b->blend=MY("smudge",0), b->dilute=b->blend*.6f, b->persist=MY("smudge_length",.5f);
   b->tool=MY("eraser",0)>.5f?T_ERASER:b->blend>.98f?T_BLUR:b->blend>0?T_WATER:T_PENCIL;
@@ -170,7 +173,7 @@ static int k_mysave(Buf *o) {
     if (i==LEN(t)-1 && b.pdens) putfmt(o,"\"pressure\":[[0,%.8g],[1,1]]",b.mindens);
     putfmt(o,"}}");
   }
-  return putfmt(o,"}}"),1;
+  return putfmt(o,"}}"),o->cap>=0;
 }
 static const char *const k_gmode[B_N]={
   [B_NORMAL]="normal",[B_MULTIPLY]="multiply",[B_SCREEN]="screen",[B_OVERLAY]="overlay",[B_LUMI]="addition",
@@ -265,7 +268,7 @@ static int k_gtool(Buf *o) {
   putfmt(o,"# GIMP tool preset file\n(icon-name \"gimp-tool-%s\")\n(name ",id[t]),k_gquote(o,name);
   putfmt(o,")\n(tool-options \"Gimp%sOptions\"\n (tool \"gimp-%s-tool\")\n (brush ",type[t],id[t]),k_gquote(o,tip);
   putfmt(o,")\n (paint-mode %s)\n (opacity %.8f)\n (brush-size %.6f)\n (brush-hardness %.8f)\n (brush-spacing %.8f)\n",
-    k_gmode[b.mode]?k_gmode[b.mode]:"normal",b.dens,b.size,b.hard,MAX(.01f,b.space));
+    b.mode<B_N && k_gmode[b.mode]?k_gmode[b.mode]:"normal",b.dens,b.size,b.hard,MAX(.01f,b.space));
   putfmt(o," (brush-angle %.6f)\n (brush-aspect-ratio %.7f)\n (use-jitter %s)\n (jitter-amount %.7f)\n",
     (b.angle>.5f?1-b.angle:-b.angle)*360,(1/MAX(.05f,b.round?b.round:1)-1)/.95f,b.scatter?"yes":"no",b.scatter);
   putfmt(o," (dynamics \"%s\")\n (dynamics-enabled %s))\n(use-brush yes)\n(use-dynamics yes)\n",dyn,b.psize||b.pdens?"yes":"no");
@@ -307,7 +310,7 @@ static int k_sai(Brush *b, const char *s) {
 }
 static int k_text(const char *name, const u8 *d, int n) {
   if (!i_ext("myb gtp ini",name) || n<=0 || n>1<<20) return 0;
-  char *p=malloc(n+1); if (!p) return 0; memcpy(p,d,n),p[n]=0;
+  char *p=malloc(n+1); if (!p) return io_limit(); memcpy(p,d,n),p[n]=0;
   Brush b=b_new("",24,0); i_stem(b.name,40,name);
   int ok=i_ext("myb",name)?k_myb(&b,p+strspn(p," \n\r\t")):i_ext("gtp",name)?k_gtp(&b,p):k_sai(&b,p);
   Buf out={0}; free(p); if (ok) b_push(&out,b);
@@ -316,7 +319,7 @@ static int k_text(const char *name, const u8 *d, int n) {
 static int k_img(const u8 *d, int n, int grain, int how, float *size) {
   if (n<24) return 0;
   if (!memcmp(d,"\x89PNG",4)) {
-    Rd r={d,n,16}; int w=rd32b(&r),h=rd32b(&r); if (!z_dim(w,h) || w*h>1<<24) return 0;
+    Rd r={d,n,16}; int w=rd32b(&r),h=rd32b(&r); if (!z_dim(w,h) || w*h>1<<24) return io_limit();
   }
   Img m={0};
   if (!png_read(d,n,&m) && !(d[0]==255 && jpg_read(d,n,&m))) return 0;
@@ -353,7 +356,7 @@ static u8 *k_resource(const u8 *zip,int n,const char *file,int grain,char *res,i
     if(!strncmp(v,"<![CDATA[",9))v+=9;
     if(v>=end)return 0;
     char *a=malloc(end-v+1);
-    if(!a)return 0;
+    if(!a)return io_limit(),NULL;
     memcpy(a,v,end-v),a[end-v]=0,*size=k_b64(a);
     return (u8 *)a;
   }
@@ -461,9 +464,12 @@ static int k_krita(const char *name,const u8 *d,int n) {
   int old[]={b_store[0].n,b_store[1].n}; Buf out={0};
   if (i_ext("kpp",name)) k_preset(&out,name,d,n,0,0);
   else {
-    Rd dir=z_dir(d,n),raw; char path[256]; int m,z=0,cap=4096,total=0;
-    while (cap-- && total<(128<<20) && z_entry(&dir,n,path,&raw,&m)) if (i_ext("kpp",path)) {
-      u8 *p=c_zip(d,n,path,&z,24<<20); if (p) total+=z,k_preset(&out,path,p,z,d,n),free(p);
+    Rd dir=z_dir(d,n),raw; char path[256]; int m,z,count=0,total=0; const u8 *e;
+    while (out.cap>=0 && io_ok() && (e=z_entry(&dir,n,path,&raw,&m))) if (i_ext("kpp",path)) {
+      if (++count>4096) { io_limit(),out.cap=-1; break; }
+      u8 *p=c_zipentry(e,raw,m,&z,MIN(24<<20,(128<<20)-total));
+      if (!p) { out.cap=-1; break; }
+      total+=z,k_preset(&out,path,p,z,d,n),free(p);
     }
   }
   return l_register(LB_BRUSH,name,&out) || (b_revert(old),0);
@@ -482,6 +488,7 @@ static void k_link(KBundle *pack,Buf *res,Buf *data,KLink *link,const char *kind
     snprintf(path,sizeof path,"%s/%s",kind,link->file);
     if(index<0 && m->cap>0 && strstr((char *)m->p,path))return;
     zip_add(&pack->z,path,data->p,data->n,index>=0 || !strcmp(ext,"png"));
+    if (pack->z.b.cap<0 || pack->z.dir.cap<0) { res->cap=-1;return; }
     putfmt(m,"<manifest:file-entry manifest:media-type=\"%s\" manifest:full-path=\"%s\" manifest:md5sum=\"%s\"/>",kind,path,link->md5);
   } else {
     putfmt(res,"<resource name=\"%s\" filename=\"%s\" type=\"%s\" md5sum=\"%s\"><![CDATA[",link->file,link->file,kind,link->md5);
@@ -522,6 +529,7 @@ static int k_writepreset(Buf *o,Brush b,KBundle *pack,int index) {
     png_write(&data,&m),free(m.p);
     k_link(pack,&x,&data,&grain,"patterns","png",-1);
   }
+  if(x.cap<0 || !io_ok())goto fail;
   if(n)putfmt(&x,"</resources>");
   k_option(&x,"paintop",type);
   const char *blend=j_kra[b.mode<B_PASS?b.mode:0];
@@ -557,7 +565,7 @@ static int k_writepreset(Buf *o,Brush b,KBundle *pack,int index) {
     zip_add(&pack->z,"preview.png",data.p,data.n,1);
   }
   free(s.p),free(data.p),free(x.p),free(z.p);
-  return o->cap>=0;
+  return o->cap>=0 && io_ok();
 fail:
   return free(s.p),free(data.p),free(x.p),free(z.p),0;
 }
@@ -572,6 +580,7 @@ static int k_bundle(Buf *o) {
   j_escape(&p,t.name),putfmt(&p,"</dc:title></meta:meta>"),zip_add(&k.z,"meta.xml",p.p,p.n,0);
   putfmt(&k.manifest,"<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:media-type=\"%s\" manifest:full-path=\"/\"/>",mime);
   FR(i,t.n) {
+    if(p.cap<0 || k.manifest.cap<0 || k.z.dir.cap<0 || k.z.b.cap<0 || !io_ok()){k.z.b.cap=-1;break;}
     p.n=0;
     if(!k_writepreset(&p,L.brush[t.first+i],&k,i)){k.z.b.cap=-1;break;}
     k_link(&k,&k.manifest,&p,&link,"paintoppresets","kpp",i);
@@ -588,7 +597,7 @@ static u64 k_be(const u8 *p,int n) { u64 v=0; FR(i,n) v=(v<<8)|p[i]; return v; }
 static KObj k_obj(const KPlist *z,u64 id) {
   if (id>=(u64)z->n) return (KObj){0};
   u64 at=k_be(z->p+z->off+id*z->sz,z->sz);
-  if (at>=(u64)z->off) return (KObj){0};
+  if (at<8 || at>=(u64)z->off) return (KObj){0};
   Rd r={z->p,z->off,at}; int t=rd8(&r), k=t>>4, n=t&15, unit=1;
   if (!k) return (KObj){z->p+at,k,n};
   if (k==1 || k==2) n=n>3?0:1<<n;
@@ -601,6 +610,7 @@ static KObj k_obj(const KPlist *z,u64 id) {
     }
     unit=k==6?2:k==10?z->ref:k==13?2*z->ref:1;
   }
+  if ((!n && (k==1 || k==2 || k==8)) || n>(r.n-r.i)/unit) return (KObj){0};
   const u8 *p=rdn(&r,n*unit); return p?(KObj){p,k,n}:(KObj){0};
 }
 static KObj k_lookup(const KPlist *z,KObj o,const char *s) {
@@ -633,7 +643,7 @@ static float k_num(const KPlist *z,const char *key,float def) {
 static int k_plist(KPlist *z,const u8 *d,int n) {
   if (n<41 || n>8<<20 || memcmp(d,"bplist00",8)) return 0;
   const u8 *e=d+n-32; int a=e[6],b=e[7]; u64 m=k_be(e+8,8),off=k_be(e+24,8);
-  if (a<1 || a>8 || b<1 || b>8 || off>(u64)n-32 || !m || m>((u64)n-32-off)/a) return 0;
+  if (a<1 || a>8 || b<1 || b>8 || off<8 || off>(u64)n-32 || !m || m>((u64)n-32-off)/a) return 0;
   *z=(KPlist){d,off,a,b,m};
   KObj root=k_obj(z,k_be(e+16,8)); z->list=k_lookup(z,root,"$objects");
   KObj top=k_lookup(z,k_lookup(z,root,"$top"),"root");
@@ -645,8 +655,8 @@ static int k_pcimage(const u8 *d,int n,const char *base,int grain,int invert) {
   int size=0; u8 *p=c_zip(d,n,path,&size,32<<20); if (!p) return 0;
   int id=k_img(p,size,grain,invert?IT_DARK:IT_LIGHT,0); return free(p),id;
 }
-static void k_archive(Buf *out,const char *name,const u8 *d,int n,const char *path) {
-  int size=0; u8 *p=c_zip(d,n,path,&size,8<<20); KPlist z;
+static void k_archive(Buf *out,const char *name,const u8 *d,int n,const char *path,u8 *p,int size) {
+  KPlist z; if (!p) p=c_zip(d,n,path,&size,8<<20);
   if (!p || !k_plist(&z,p,size) || !k_prop(&z,"plotSpacing").p) { free(p); return; }
   char base[256],shape[96]={0},grain[96]={0}; c_copy(base,256,path,strlen(path)-13);
   KObj own=k_prop(&z,"paintPreset1");
@@ -686,11 +696,17 @@ static void k_archive(Buf *out,const char *name,const u8 *d,int n,const char *pa
 static int k_procreate(const char *name,const u8 *d,int n) {
   if (!i_ext("brush brushset",name)) return 0;
   int old[]={b_store[0].n,b_store[1].n}; Buf out={0};
-  Rd dir=z_dir(d,n),raw; char path[256]; int m,cap=4096;
-  while (cap-- && z_entry(&dir,n,path,&raw,&m)) {
+  Rd dir=z_dir(d,n),raw; char path[256]; int m,z,count=0,total=0; const u8 *e;
+  while (out.cap>=0 && io_ok() && (e=z_entry(&dir,n,path,&raw,&m))) {
     const char *base=strrchr(path,'/'); base=base?base+1:path;
-    if (!strcmp(base,"Brush.archive") && !strstr(path,"Reset/")) k_archive(&out,name,d,n,path);
-    if (i_ext("brush",path)) { int z=0; u8 *p=c_zip(d,n,path,&z,32<<20); if (p) k_archive(&out,base,p,z,"Brush.archive"),free(p); }
+    int nested=i_ext("brush",path);
+    if (!nested && (strcmp(base,"Brush.archive") || strstr(path,"Reset/"))) continue;
+    if (++count>4096) { io_limit(),out.cap=-1; break; }
+    u8 *p=c_zipentry(e,raw,m,&z,MIN((nested?32:8)<<20,(128<<20)-total));
+    if (!p) { out.cap=-1; break; }
+    total+=z;
+    if (nested) k_archive(&out,base,p,z,"Brush.archive",NULL,0),free(p);
+    else k_archive(&out,name,d,n,path,p,z);
   }
   return l_register(LB_BRUSH,name,&out) || (b_revert(old),0);
 }
@@ -748,7 +764,7 @@ static int ko_end(KOut *k,Zip *z,const char *name,int obj) {
                      "$top",ko_dict(k,"root",k->root,(char *)0),(char *)0);
   Buf *b=&k->b; int off=b->n;
   put(b,k->off.p,k->off.n),put(b,0,6),put16(b,0x404),put32(b,0),put32b(b,k->off.n/4),put32(b,0),put32b(b,root),put32(b,0),put32b(b,off);
-  int ok=b->cap>=0 && k->off.cap>=0 && b->n<=(8<<20);
+  int ok=b->cap>=0 && k->objs.cap>=0 && k->off.cap>=0 && b->n<=(8<<20);
   if (ok) zip_add(z,name,b->p,b->n,0);
   return free(b->p),free(k->off.p),free(k->objs.p),ok && z->b.cap>=0;
 }
@@ -776,7 +792,7 @@ static int k_pcout(Zip *z,const char *base,Brush b) {
   l_stroke(&s,b,HX(0x174878),2),snprintf(path,sizeof path,"%sQuickLook/Thumbnail.png",base);
   if (!j_png(z,path,(Img){s.p,s.w,s.h})) return 0;
   KOut v={0},*k=&v; ko_begin(k);
-  Buf own={0}; l_out(&own,LB_BRUSH,&b);
+  Buf own={0}; l_out(&own,LB_BRUSH,&b); if (own.cap<0) k->b.cap=-1;
   int value=ko_data(k,own.p,own.n); free(own.p);
 #define KF(x) ko_float(k,x)
   int root=ko_dict(k,"$class",ko_class(k,"SilicaBrush","ValkyrieBrush"),"name",ko_text(k,b.name),"version",ko_int(k,2),
@@ -806,7 +822,7 @@ static int k_pcset(Buf *b) {
   Zip z={0}; int ok=1;
   FR(i,L.set[s].n) {
     char base[24]; snprintf(base,sizeof base,"%d/",i);
-    if (!k_pcout(&z,base,L.brush[L.set[s].first+i])) { ok=0; break; }
+    if (!k_pcout(&z,base,L.brush[L.set[s].first+i]) || z.dir.cap<0 || !io_ok()) { ok=0; break; }
   }
   return zip_end(&z),*b=z.b,ok && b->cap>=0;
 }

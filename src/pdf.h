@@ -4,6 +4,12 @@ static const char *const pd_modes[B_N]={
   [B_SOFT]="SoftLight",[B_HUE]="Hue",[B_SAT]="Saturation",[B_COLOR]="Color",
   [B_DODGE]="ColorDodge",[B_BURN]="ColorBurn",[B_EXCLUDE]="Exclusion",[B_LIGHT]="Luminosity",[B_PASS]="Normal"};
 typedef struct { Buf *b,off,im,gs,pat,cmd; int state,eps,flat; } PDW;
+static int pd_ready(PDW *o) {
+  return io_ok() && o->b->cap>=0 && o->cmd.cap>=0 && o->off.cap>=0 && o->im.cap>=0 && o->gs.cap>=0 && o->pat.cap>=0;
+}
+static int pd_pagesize(int pages) {
+  return io_ok() && pages>0 && pages<=16384 && z_dim(D.w,D.h) && (u64)D.w*D.h*pages<=1ull<<33;
+}
 static int pd_obj(PDW *o,int id) {
   if (!id) id=o->off.n/4,put32(&o->off,o->b->n);
   else i2_put32(&o->off,id*4,o->b->n);
@@ -11,6 +17,7 @@ static int pd_obj(PDW *o,int id) {
   return putfmt(o->b,"%d 0 obj\n",id),id;
 }
 static void pd_stream(Buf *b,const u8 *p,int n,int zip) {
+  if (b->cap<0 || !io_ok() || n<0 || (!p && n)) { b->cap=-1; return; }
   Buf z={0};
   if (zip) {
     zlib(&z,p,n,0);
@@ -90,6 +97,7 @@ static void pd_pen(Buf *b,LineStyle pen) {
 static void ai_path(PDW *,const Shape *,M);
 static void ai_photo(Buf *,Img,int,int,M);
 static void pd_shape(PDW *o,const Shape *s,M m,M base,float alpha,int mode) {
+  if (!pd_ready(o)) { o->b->cap=-1; return; }
   Buf *b=&o->cmd; int text=s->kind==S_TEXT,ink=text && !s->nn;
   if(text && o->eps==2) {
     for(int i=s->line.kind && s->width>0;i>=0;i--) {
@@ -164,17 +172,17 @@ static void pd_shape(PDW *o,const Shape *s,M m,M base,float alpha,int mode) {
 }
 static void eps_photo(Buf *b,Img m,int x,int y,M k);
 static void pd_image(PDW *o,Img m,int x,int y,M k,float alpha,int mode) {
+  if (!pd_ready(o) || !m.p || !z_dim(m.w,m.h)) { free(m.p); o->b->cap=-1; return; }
   if (o->eps) {
-    if (!m.p) o->b->cap=-1;
-    else if (m.w==1 && m.h==1 && !(*m.p>>24)) free(m.p);
+    if (m.w==1 && m.h==1 && !(*m.p>>24)) free(m.p);
     else if (alpha!=1 || mode || !i2_opaque(&m)) o->flat=1,free(m.p);
     else (o->eps==2?ai_photo:eps_photo)(&o->cmd,m,x,y,k);
     return;
   }
   Buf *b=o->b; int n=m.w*m.h;
-  u8 *s=m.p?malloc(3*n):0; if (!s) { free(m.p); b->cap=-1; return; }
+  u8 *s=malloc(3*n); if (!s) { free(m.p); b->cap=-1; return; }
   int mask=0,id=0;
-  for (int a=!i2_opaque(&m);a>=0;a--) {
+  for (int a=!i2_opaque(&m);a>=0 && pd_ready(o);a--) {
     id=pd_obj(o,0);
     putfmt(b,"<< /Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /ColorSpace /Device%s ",m.w,m.h,a?"Gray":"RGB");
     if (a) { mask=id; FR(i,n) s[i]=m.p[i]>>24; }
@@ -193,7 +201,7 @@ static int pd_fade(const Paint *p) {
 static void pd_layers(PDW *o,int lo,int hi,int f,M k,M base,int level) {
   if (level>48) { o->b->cap=-1; return; }
   int d=hi>lo?CS.l[hi-1].depth:0;
-  for (int i=lo,j; i<hi && o->b->cap>=0; i=j+1) {
+  for (int i=lo,j; i<hi && pd_ready(o); i=j+1) {
     j=r_next(CS.l,i,hi,d); Layer *l=CS.l+j; if (!l->vis || !l->op) continue;
     float alpha=l->op/255.f,a=1; M m=ID; Cel *c=0;
     if(o->eps!=2)putfmt(&o->cmd,"/PaintLayer << /Name "),pd_hexout(&o->cmd,l->name,0),putfmt(&o->cmd," >> BDC\n");
@@ -213,10 +221,11 @@ static void pd_layers(PDW *o,int lo,int hi,int f,M k,M base,int level) {
       }
     } else if (path && (c->ns<2 || (a==1 && alpha==1 && !l->blend))) {
       int frame=f-key_at(l,f)->f;
-      FR(t,c->ns) {
+      for (int t=0;t<c->ns && pd_ready(o);t++) {
         Shape *s=c->s+t;
         if (s->kind!=S_SYM) pd_shape(o,s,mul(k,m),base,a*alpha,l->blend);
         else {
+          if ((unsigned)s->sym>=(u32)D.ns) { o->b->cap=-1; return; }
           int old=D.cur; D.cur=s->sym;
           pd_layers(o,0,CS.nl,f_frame(s,frame),mul(k,mul(m,s->m)),base,level+1),D.cur=old;
         }
@@ -232,7 +241,7 @@ static u32 pd_sign(const u8 *p,int n,int at) {
   return x^((y<<13)|(y>>19));
 }
 static int pd_write(Buf *b,int pages) {
-  if (pages<1 || pages>16384) return 0;
+  if (!pd_pagesize(pages)) return 0;
   PDW o={b}; double w=D.w*.75,h=D.h*.75; M base={.75f,0,0,-.75f,0,h};
   putfmt(b,"%%PDF-1.7\n%%\303\251\377\375\n"),put(&o.off,0,4*(pages+3));
   FR(page,pages) {
@@ -249,18 +258,19 @@ static int pd_write(Buf *b,int pages) {
       pd_layers(&o,0,CS.nl,f,ID,base,0);
     }
     put(&o.cmd,"Q\n",2);
-    if (b->cap<0 || o.cmd.cap<0 || o.im.cap<0 || o.gs.cap<0 || o.pat.cap<0) goto fail;
+    if (!pd_ready(&o)) goto fail;
     int content=pd_obj(&o,0); put(b,"<< ",3),pd_stream(b,o.cmd.p,o.cmd.n,1);
     pd_obj(&o,page+3);
     putfmt(b,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Contents %d 0 R /Resources << /Font << /F0 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> ",w,h,content);
     putfmt(b,"/XObject << "),put(b,o.im.p,o.im.n),putfmt(b,">> /ExtGState << "),put(b,o.gs.p,o.gs.n);
     putfmt(b,">> /Pattern << "),put(b,o.pat.p,o.pat.n),putfmt(b,">> >> >>\nendobj\n");
   }
+  if (!pd_ready(&o)) goto fail;
   pd_obj(&o,2),putfmt(b,"<< /Type /Pages /Kids ["); FR(i,pages) putfmt(b,"%d 0 R ",i+3);
   putfmt(b,"] /Count %d >>\nendobj\n",pages);
   int attachment=0,raw=0,size=0,mark=0;
   if (A.embed) {
-    Buf ptm={0}; if (!j_ptm_save(&ptm)) { free(ptm.p); goto fail; }
+    Buf ptm={0}; if (!j_ptm_save(&ptm) || ptm.cap<0 || !ptm.n || !io_ok()) { free(ptm.p); goto fail; }
     int id=pd_obj(&o,0); size=ptm.n;
     putfmt(b,"<< /Type /EmbeddedFile /Subtype /application#2Fx-painttm /Length %d >>\nstream\n",size),raw=b->n,put(b,ptm.p,size),free(ptm.p);
     putfmt(b,"\nendstream\nendobj\n"),attachment=pd_obj(&o,0);
@@ -269,6 +279,7 @@ static int pd_write(Buf *b,int pages) {
   pd_obj(&o,1),putfmt(b,"<< /Type /Catalog /Pages 2 0 R /PaintTMCanvas true ");
   if (attachment) putfmt(b,"/Names << /EmbeddedFiles << /Names [(Drawing.ptm) %d 0 R] >> >> ",attachment);
   putfmt(b,">>\nendobj\n");
+  if (!pd_ready(&o)) goto fail;
   int xref=b->n,nobj=o.off.n/4;
   putfmt(b,"xref\n0 %d\n0000000000 65535 f \n",nobj);
   for (int i=1;i<nobj;i++) putfmt(b,"%010u 00000 n \n",i2_word(o.off.p+i*4,4,0));
@@ -278,7 +289,7 @@ static int pd_write(Buf *b,int pages) {
   if (mark && b->cap>=0) { char num[12]; snprintf(num,sizeof num,"%010u",pd_sign(b->p,b->n,mark)),memcpy(b->p+mark,num,10); }
   goto done;
 fail: b->cap=-1;
-done: free(o.off.p),free(o.im.p),free(o.pat.p),free(o.gs.p),free(o.cmd.p); return b->cap>=0;
+done: free(o.off.p),free(o.im.p),free(o.pat.p),free(o.gs.p),free(o.cmd.p); return b->cap>=0 && io_ok();
 }
 static int pd_save(Buf *b) { return pd_write(b,1); }
 static int pd_pages(Buf *b) { return pd_write(b,CS.nf); }
@@ -288,6 +299,9 @@ typedef struct { PD contents,res; float box[4],unit; int rot,w,h; M m; } PPage;
 typedef struct {
   PObj *o; int cap,n,pages,flags,w,h,nodes,shapes,ops,lost; PD root; PPage *page; u64 mem,pixels;
 } PDF;
+static int pd_mem(PDF *f,u64 bytes) {
+  return (f->mem+=bytes)<=MEM_MAX/2 ? io_ok() : io_limit();
+}
 static int pd_budget;
 static int pd_white(int c) { return c==0 || c==9 || c==10 || c==12 || c==13 || c==32; }
 static int pd_sep(int c) { return pd_white(c) || c=='/' || c=='<' || c=='>' || c=='[' || c==']' || c=='(' || c==')' || c=='%'; }
@@ -422,9 +436,10 @@ static int pd_string(PD x,u8 *s,int cap) {
   return n;
 }
 static int pd_ensure(PDF *f,int id) {
-  if (id<=0 || id>=262144) return 0;
+  if (id<=0) return 0;
+  if (id>=262144) return io_limit();
   if (id>=f->cap) {
-    int n=MAX(id+1,MAX(f->cap*2,128)); PObj *p=realloc(f->o,n*sizeof *p);
+    int n=MIN(262144,MAX(id+1,MAX(f->cap*2,128))); PObj *p=realloc(f->o,n*sizeof *p);
     if (!p) return 0;
     memset(p+f->cap,0,(n-f->cap)*sizeof *p),f->cap=n,f->o=p;
   }
@@ -482,7 +497,7 @@ static int pd_objects(PDF *f,const u8 *p,int n) {
   return f->root.n && pd_budget>0;
 }
 static int pd_tree(PDF *f,PD ref,PPage state,int depth) {
-  if (depth>48 || f->pages>=16384 || ++f->ops>65535) return 0;
+  if (depth>48 || f->pages>=16384 || ++f->ops>65535) return io_limit();
   PD d=pd_deref(f,ref),res=pd_key(f,d,"/Resources"),box=pd_key(f,d,"/CropBox");
   if (res.n) state.res=res;
   if (!box.n) box=pd_key(f,d,"/MediaBox");
@@ -498,15 +513,15 @@ static int pd_tree(PDF *f,PD ref,PPage state,int depth) {
   if (!pd_is(pd_get(d,"/Type"),"/Page")) return 0;
   float z=state.unit*(4.f/3),x=state.box[0],y=state.box[1],X=state.box[2],Y=state.box[3];
   float w=(X-x)*z,h=(Y-y)*z;
-  if (!(w>0 && h>0 && w<=IMG_MAX && h<=IMG_MAX)) return 0;
+  if (!(w>0 && h>0 && w<=IMG_MAX && h<=IMG_MAX)) return io_limit();
   int turn=state.rot/90;
   state.w=ceilf((turn&1?h:w)-1e-4f),state.h=ceilf((turn&1?w:h)-1e-4f);
   state.m=(M[]){{z,0,0,-z,-z*x,z*Y},{0,z,z,0,-z*y,-z*x},{-z,0,0,z,z*X,-z*y},{0,-z,-z,0,z*Y,z*X}}[turn];
   state.contents=pd_get(d,"/Contents");
   if (!vg_valid(state.m) || !z_dim(state.w,state.h)) return 0;
   f->w=MAX(f->w,state.w),f->h=MAX(f->h,state.h);
-  R_PUSH(f->page,f->pages,state);
-  return z_dim(f->w,f->h) && (u64)f->w*f->h*f->pages<=1ull<<33;
+  if (!z_dim(f->w,f->h) || (u64)f->w*f->h*(f->pages+1)>1ull<<33) return io_limit();
+  return R_PUSH(f->page,f->pages,state);
 }
 static PD pd_abbr(PD v,const char *key,const char *alt) { PD d=pd_get(v,key); return d.n?d:pd_get(v,alt); }
 static int pd_pred(PDF *f,PD d,u8 *p,int n) {
@@ -561,7 +576,7 @@ static Buf pd_run(PD s,int max) {
   return b;
 }
 static Buf pd_data(PDF *f,PObj *o,int *jpg,int max) {
-  Buf b={0}; if (!o || !o->raw.p) return b;
+  Buf b={0}; if (!io_ok() || !o || !o->raw.p) return b;
   PD s=o->raw,d=o->v; Rd filters=pd_arr(pd_deref(f,pd_abbr(d,"/Filter","/F"))),parms=pd_arr(pd_deref(f,pd_abbr(d,"/DecodeParms","/DP")));
   FR(i,8) {
     PD filter=pd_deref(f,pd_val(&filters)),params=pd_deref(f,pd_val(&parms));
@@ -610,13 +625,14 @@ static Img pd_pixels(PDF *f,PObj *o,PD res,u32 tint,int alpha) {
   PD d=o->v;
   int w=pd_index(pd_deref(f,pd_abbr(d,"/Width","/W"))),h=pd_index(pd_deref(f,pd_abbr(d,"/Height","/H")));
   int stencil=pd_is(pd_abbr(d,"/ImageMask","/IM"),"true"),bits=pd_f(pd_deref(f,pd_abbr(d,"/BitsPerComponent","/BPC")),stencil?1:8);
-  if (!z_dim(w,h) || bits<1 || bits>16 || (bits&(bits-1)) || (f->pixels+=(u64)w*h)>1ull<<31) return m;
+  if (bits<1 || bits>16 || (bits&(bits-1)) || w<=0 || h<=0) return m;
+  if (!z_dim(w,h) || (f->pixels+=(u64)w*h)>1ull<<31) return io_limit(),m;
   PD space=pd_deref(f,pd_abbr(d,"/ColorSpace","/CS"));
   if (pd_first(space)=='/') { PD c=pd_named(pd_key(f,res,"/ColorSpace"),space); if (c.n) space=pd_deref(f,c); }
   Rd r=pd_arr(space); PD model=pd_val(&r);
   int indexed=pd_is(model,"/Indexed") || pd_is(model,"/I"), ch=stencil||indexed?1:pd_channels(f,space),jpg=0;
   if (ch==2) return m;
-  int pitch=(w*bits*ch+7)/8; if ((u64)pitch*h>MEM_MAX/2) return m;
+  int pitch=(w*bits*ch+7)/8; if ((u64)pitch*h>MEM_MAX/2) return io_limit(),m;
   Buf b=pd_data(f,o,&jpg,MEM_MAX/2); if (!b.p) return m;
   float dec[8],key[8]; int nd=pd_array(f,pd_abbr(d,"/Decode","/D"),dec,8),nk=pd_array(f,pd_get(d,"/Mask"),key,8);
   if (jpg) {
@@ -736,7 +752,7 @@ static int pd_clip(PDraw *d,PDState *g,Shape *path,int nonzero) {
   c->s=*path,c->s.m=g->m,c->s.fill=f_solid(~0u),c->s.line=(Paint){0},c->s.alpha=1,c->s.closed=1,c->s.nonzero=nonzero;
   c->box=pd_rectbox(&c->s);
   if (pd_contains(c->box,(Box){{0,0},{D.w,D.h}})) return free(c),1;
-  if ((d->f->mem+=sizeof(Node)*path->nn+sizeof *c)>MEM_MAX/2) return free(c),0;
+  if (!pd_mem(d->f,sizeof(Node)*path->nn+sizeof *c)) return free(c),0;
   c->s.n=malloc(sizeof(Node)*path->nn); if (!c->s.n) return free(c),0;
   memcpy(c->s.n,path->n,sizeof(Node)*path->nn);
   c->next=d->clips,c->parent=g->clip,d->clips=g->clip=c;
@@ -744,12 +760,12 @@ static int pd_clip(PDraw *d,PDState *g,Shape *path,int nonzero) {
 }
 static int pd_mask(PDraw *d,PDClip *c) {
   if (!c || c->mask) return 1;
-  if (!pd_mask(d,c->parent) || (d->f->mem+=(u64)D.w*D.h)>MEM_MAX/2) return 0;
-  c->mask=r_mask(0);
+  if (!pd_mask(d,c->parent) || !pd_mem(d->f,(u64)D.w*D.h) || !(c->mask=r_mask(0))) return 0;
   Surf s=r_surf(D.w,MIN(D.h,128)); if (!s.p) return 0;
   for (int y=0;y<D.h;y+=s.h) {
     int n=MIN(D.h-y,s.h)*D.w; memset(s.p,0,s.w*s.h*4);
     shapes_draw(&c->s,1,(M){1,0,0,1,0,-y},1,0,&s);
+    if (!io_ok()) return free(s.p),0;
     FR(i,n) {
       int a=s.p[i]>>24,j=y*D.w+i;
       c->mask[j]=c->parent ? (a*c->parent->mask[j]+127)/255 : a;
@@ -758,7 +774,7 @@ static int pd_mask(PDraw *d,PDClip *c) {
   return free(s.p),1;
 }
 static Cel *pd_layer(PDraw *d,PDState *g,int kind) {
-  if (!pd_mask(d,g->clip) || j_full()) return 0;
+  if (!io_ok() || !pd_mask(d,g->clip) || j_full()) return 0;
   u8 *mask=g->clip?g->clip->mask:0;
   const char *label=*d->layername?d->layername:kind==L_VECTOR?"Paths":"Image";
   int op=kind==L_RASTER?(int)(255*g->a[0]+.5f):255;
@@ -768,14 +784,16 @@ static Cel *pd_layer(PDraw *d,PDState *g,int kind) {
     if (l->kind==kind && l->mask==mask && l->op==op && l->blend==g->mode && !strcmp(l->name,label)) break;
   }
   if (i==CS.nl) {
-    if ((d->f->mem+=(u64)TW*TH*sizeof(Tile *))>MEM_MAX/2 || i>=9999) return 0;
+    if (!pd_mem(d->f,(u64)TW*TH*sizeof(Tile *)) || i>=9999) return 0;
     Layer *l=j_lay(kind,label,0,g->mode,op,!d->ai || !d->ai->hide);
+    if (!l || !io_ok()) return 0;
     if(d->ai)l->lock=d->ai->lock;
     if (mask) ++*SELH(mask),l->mask=mask;
   }
-  Layer *l=CS.l+i; Key *k=l->k+l->nk-1; d->layer=i;
+  Layer *l=CS.l+i; if (!l->k || !l->nk) return 0;
+  Key *k=l->k+l->nk-1; d->layer=i;
   if (k->f!=d->page) {
-    if ((d->f->mem+=(u64)TW*TH*sizeof(Tile *))>MEM_MAX/2 || !(k=j_key(l,d->page))) return 0;
+    if (!pd_mem(d->f,(u64)TW*TH*sizeof(Tile *)) || !(k=j_key(l,d->page))) return 0;
   }
   return k->c;
 }
@@ -789,7 +807,8 @@ static int pd_add(PDraw *d,PDState *g,Shape *s) {
   }
   Cel *c=pd_layer(d,&k,L_VECTOR); if (!c) return shape_free(s),0;
   if(s->kind==S_TEXT && !s->line.kind)f_typeedge(c,s,s->width);
-  R_PUSH(c->s,c->ns,*s); return 1;
+  if (!io_ok() || !R_PUSH(c->s,c->ns,*s)) return shape_free(s),0;
+  return 1;
 }
 static int pd_path(PDraw *d,PDState *g,Shape *s,int fill,int stroke,int nonzero) {
   Shape q=*s; s->n=0,s->nn=0;
@@ -808,7 +827,7 @@ static int pd_path(PDraw *d,PDState *g,Shape *s,int fill,int stroke,int nonzero)
 }
 static int pd_place(PDraw *d,PDState *g,PD res,PObj *o) {
   Img m=pd_pixels(d->f,o,res,g->p[0].c[0],0);
-  if (!m.p) return d->f->lost=1,1;
+  if (!m.p) return d->f->lost=1,io_ok();
   M a=mul(g->m,(M){1.f/m.w,0,0,-1.f/m.h,0,1});
   Cel *c=vg_valid(a)?pd_layer(d,g,L_RASTER):0;
   if (!c) return free(m.p),0;
@@ -879,7 +898,7 @@ static PDFont *pd_font(PDraw *d,PD ref) {
   for (PDFont *t=d->fonts;t;t=t->next) if (dict.p==t->dict.p) return t;
   PD list=pd_key(f,dict,"/DescendantFonts"); Rd x=pd_arr(list); int two=!!list.n, n=two?65536:256;
   PD obj=two?pd_deref(f,pd_val(&x)):dict, base=pd_key(f,dict,"/BaseFont");
-  if ((f->mem+=sizeof(PDFont)+8*n)>MEM_MAX/2) return 0;
+  if (!pd_mem(f,sizeof(PDFont)+8*n)) return 0;
   PDFont *font=calloc(1,sizeof *font); if (!font) return 0;
   font->map=calloc(n,8); if (!font->map) return free(font),(PDFont *)0;
   font->width=(u16 *)(font->map+n),font->n=n,font->dict=dict,font->next=d->fonts,d->fonts=font;
@@ -918,7 +937,7 @@ static PDFont *pd_font(PDraw *d,PD ref) {
       font->gids=pd_data(f,pd_objref(f,pd_get(obj,"/CIDToGIDMap")),0,131072);
       t->id=crc(font->file.p,font->file.n)|0x80000000;
     }
-    f->mem+=font->file.n+font->gids.n;
+    if (!pd_mem(f,(u64)font->file.n+font->gids.n)) return 0;
   }
   return font;
 }
@@ -963,6 +982,7 @@ static int pd_words(PDraw *d,PDState *g,PD text) {
         if (wide && id<font->gids.n/2) gly=i2_word(font->gids.p+id*2,2,1);
         if (!gly && !wide && font->face.nc) gly=t_find(&font->face,id);
         if (gly>0 && gly<font->face.ng) t_outline(&q,&font->face,gly,x,0);
+        if (q.nn>1<<20 || !io_ok()) return free(a),shape_free(&q),0;
       }
       x+=pd_adv(font,id,u)+(g->track+(u==32?g->word:0))/g->size;
       if (n>1019) {
@@ -1073,7 +1093,7 @@ static int pd_exec(PDraw *d,PDState g,PD res,Rd r,int depth) {
       if (n<LEN(a)) a[n++]=op;
       continue;
     }
-    if (++f->ops>2000000 || path.nn>1<<20 || f->mem>MEM_MAX/2) goto done;
+    if (!io_ok() || ++f->ops>2000000 || path.nn>1<<20 || f->mem>MEM_MAX/2) { io_limit(); goto done; }
     float v[6]={0}; FR(i,MIN(n,6)) v[i]=pd_f(a[i],0);
     if(d->ai) {
       if(pd_is(op,"dup") && n>0 && n<LEN(a)){a[n]=a[n-1];n++;continue;}
@@ -1083,7 +1103,7 @@ static int pd_exec(PDraw *d,PDState g,PD res,Rd r,int depth) {
       c=*op.p;
     }
 #define PD_OP(s) pd_is(op,s)
-    if (PD_OP("q")) { if (ns>=256) goto done; R_PUSH(stack,ns,g); }
+    if (PD_OP("q")) { if (ns>=256 || !R_PUSH(stack,ns,g)) goto done; }
     else if (PD_OP("Q")) { if (ns) g=stack[--ns]; }
     else if (PD_OP("cm") && n==6) {
       g.m=mul(g.m,(M){v[0],v[1],v[2],v[3],v[4],v[5]}); if (!vg_valid(g.m)) goto done;
@@ -1146,7 +1166,7 @@ static int pd_exec(PDraw *d,PDState g,PD res,Rd r,int depth) {
 #undef PD_OP
     n=0;
   }
-  ok=!r.err && pd_budget>0;
+  ok=io_ok() && !r.err && pd_budget>0;
 done: free(stack),free(path.n); return ok;
 }
 static int pd_page_end(PDraw *d) {
@@ -1162,8 +1182,8 @@ static int pd_page_end(PDraw *d) {
       int j=0; while (j<TW*TH && !k->c->t[j]) j++;
       if (j==TW*TH) continue;
     }
-    if (j_full()) return 0;
-    if (d->page+1<CS.nf && ((f->mem+=(u64)TW*TH*sizeof(Tile *))>MEM_MAX/2 || !j_key(l,d->page+1))) return 0;
+    if (!io_ok() || j_full()) return 0;
+    if (d->page+1<CS.nf && (!pd_mem(f,(u64)TW*TH*sizeof(Tile *)) || !j_key(l,d->page+1))) return 0;
   }
   return 1;
 }
@@ -1183,8 +1203,9 @@ static int pd_page(PDraw *d,PPage p) {
     PObj *o=pd_objref(f,a);
     Buf piece=pd_data(f,o,0,1<<26);
     if (o && o->raw.n && !piece.p) f->lost=1;
-    if (piece.n>MEM_MAX/8-code.n) return free(piece.p),free(code.p),0;
+    if (!io_ok() || piece.n>=MEM_MAX/8-code.n) return free(piece.p),free(code.p),io_limit();
     put(&code,piece.p,piece.n),put8(&code,10),free(piece.p);
+    if (code.cap<0) return free(code.p),0;
   }
   int ok=code.cap>=0 && pd_execute(d,p,(Rd){code.p,code.n});
   return free(code.p),ok;
@@ -1207,10 +1228,14 @@ static int pd_load(const char *name,const u8 *p,int n) {
   PDF f={0}; PDraw d={.f=&f}; pd_budget=1<<25;
   int ok=pd_objects(&f,p,n) && pd_tree(&f,pd_get(f.root,"/Pages"),(PPage){.box={0,0,612,792},.unit=1},0) && f.pages;
   if (ok) {
-    doc_begin(f.w,f.h),D.bg=0,D.fps=1,CS.nf=as_image()?1:f.pages;
-    FR(i,CS.nf) { d.page=i; if (!pd_page(&d,f.page[i])) { ok=0; break; } }
-    if (!CS.nl && !f.lost) lay_new(L_VECTOR,"Page");
-    ok=j_end(ok,pd_is(pd_get(f.root,"/PaintTMCanvas"),"true")?0:~0u);
+    doc_begin(f.w,f.h);
+    if (!io_ok()) doc_end(0),ok=0;
+    else {
+      D.bg=0,D.fps=1,CS.nf=as_image()?1:f.pages;
+      FR(i,CS.nf) { d.page=i; if (!pd_page(&d,f.page[i])) { ok=0; break; } }
+      if (ok && !CS.nl && !f.lost) ok=!!lay_new(L_VECTOR,"Page");
+      ok=j_end(ok && io_ok(),pd_is(pd_get(f.root,"/PaintTMCanvas"),"true")?0:~0u) && io_ok();
+    }
     if (ok && f.lost && !as_image()) toast("Some PDF paints or images were unavailable"),j_lost=1;
   }
   while (d.fonts) { PDFont *t=d.fonts; d.fonts=t->next; free(t->file.p),free(t->gids.p),free(t->map),free(t); }
@@ -1240,7 +1265,7 @@ static void eps_photo(Buf *b,Img m,int x,int y,M k) {
 }
 static int eps_write(Buf *b,int eps) {
   int pages=eps?1:CS.nf; double w=.75*D.w,h=.75*D.h;
-  if (pages<1 || pages>16384) return 0;
+  if (!pd_pagesize(pages)) return 0;
   putfmt(b,"%%!PS-Adobe-3.0%s\n%%%%Creator: PaintTM\n%%%%LanguageLevel: 3\n%%%%Pages: %d\n%%%%BoundingBox: 0 0 %d %d\n%%%%HiResBoundingBox: 0 0 %.2f %.2f\n%%%%EndComments\n%%%%BeginProlog\n",eps?" EPSF-3.0":"",pages,(int)ceil(w),(int)ceil(h),w,h);
   putfmt(b,"48 dict begin\n/q /gsave load def /Q /grestore load def /cm {6 array astore concat} bind def\n"
     "/m /moveto load def /l /lineto load def /c /curveto load def /h /closepath load def /w /setlinewidth load def\n"
@@ -1261,8 +1286,8 @@ static int eps_write(Buf *b,int eps) {
       putfmt(&o.cmd,"rg 0 0 m %d 0 l %d %d l 0 %d l h f\n",D.w,D.w,D.h,D.h);
     }
     if (!o.flat) pd_layers(&o,0,CS.nl,f,ID,ID,0);
-    if (o.flat) eps_photo(b,i2_frame(f),0,0,ID);
-    else if (o.cmd.cap<0) b->cap=-1;
+    if (!pd_ready(&o)) b->cap=-1;
+    else if (o.flat) eps_photo(b,i2_frame(f),0,0,ID);
     else put(b,o.cmd.p,o.cmd.n);
     free(o.cmd.p),putfmt(b,"Q showpage\n");
     if (b->cap<0) return 0;
@@ -1376,17 +1401,18 @@ static int eps_load(const char *name,const u8 *p,int n) {
     } else if (eps_prefix(line,"%%EndProlog") || eps_prefix(line,"%%EndSetup")) start=i;
     else if (eps_prefix(line,"%%Trailer")) stop=a;
     else if (eps_prefix(line,"%%Page:")) {
-      if (np>=16384) return free(pages),0;
-      R_PUSH(pages,np,i);
+      if (np>=16384 || !R_PUSH(pages,np,i)) return free(pages),io_limit();
     }
   }
-  if (!np) R_PUSH(pages,np,start);
+  if (!np && !R_PUSH(pages,np,start)) return 0;
   int w=ceilf((v[2]-v[0])*4/3-1e-4f),h=ceilf((v[3]-v[1])*4/3-1e-4f);
   if (!z_dim(w,h) || (u64)w*h*np>1ull<<33) return free(pages),0;
   AIRead art={0};
   if(ai)ai_paints(&art,(Rd){p,pages[0]});
   PDF f={0}; PDraw draw={.f=&f,.ai=ai?&art:0}; int ok=1;
-  doc_begin(w,h),D.fps=1,CS.nf=as_image()?1:np;
+  doc_begin(w,h);
+  if (!io_ok()) return free(pages),free(art.g),doc_end(0),0;
+  D.fps=1,CS.nf=as_image()?1:np;
   FR(i,CS.nf) {
     int hi=i+1<np?pages[i+1]:stop; if (hi<pages[i]) { ok=0; break; }
     draw.page=i; Buf code={0}; Rd r={p+pages[i],hi-pages[i]};
@@ -1396,8 +1422,8 @@ static int eps_load(const char *name,const u8 *p,int n) {
     if (!ok) break;
   }
   free(pages),free(art.g);
-  if (ok && own && !CS.nl) lay_new(L_VECTOR,"Page");
-  ok=j_end(ok,~0u);
+  if (ok && own && !CS.nl) ok=!!lay_new(L_VECTOR,"Page");
+  ok=j_end(ok && io_ok(),~0u) && io_ok();
   if(ok && ai && !as_image() && (f.lost || !own))toast(f.lost?"Some Illustrator objects were approximated":"Imported legacy Illustrator artwork"),j_lost=1;
   else if (ok && !own && !as_image()) toast(f.lost?"Some PostScript paints were unavailable":"Imported static PostScript artwork"),j_lost=1;
   return ok;

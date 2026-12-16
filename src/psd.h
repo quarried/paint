@@ -14,8 +14,9 @@ static void p_pack(Buf *b, const u8 *p, int w) {
   }
 }
 static int p_emit(Buf *b, const Img *m, int first, int nc, int big) {
+  if (b->cap < 0 || !io_ok() || (m->p && !z_dim(m->w,m->h))) return b->cap=-1,0;
   int start = b->n, sz = big ? 4 : 2, len = m->h * nc * sz; put16b(b, m->p != 0); if (!m->p) return 2;
-  int tab = b->n; put(b, 0, len); u8 line[IMG_MAX];
+  int tab = b->n; put(b, 0, len); if (b->cap<0) return 0; u8 line[IMG_MAX];
   FR(c, nc) FR(y, m->h) {
     const u32 *p = first == -2 ? 0 : m->p + (size_t)y * m->w; int ch = (first + c) & 3, at = b->n;
     if (!p) memcpy(line, (const u8 *)m->p + (size_t)y * m->w, m->w);
@@ -48,15 +49,15 @@ static void p_record(Buf *b, Buf *data, int i, int type, int big) {
 static int p_layer_data(Buf *b, int big, int alpha) {
   int count = CS.nl - J_LO;
   FR(i, CS.nl) count += CS.l[i].kind == L_FOLDER;
-  if (count > 32767) return 0;
+  if (!io_ok() || count < 1 || count > 32767 || !z_dim(D.w,D.h)) return 0;
   int inner = b->n, depth = 0; Buf data = {0}; put16b(b, alpha ? -count : count);
   for (int i = J_LO; i < CS.nl && b->cap >= 0 && data.cap >= 0; i++) {
     const Layer *l = J_LAY(i); int group = l->kind == L_FOLDER;
     while (depth < l->depth + group) p_record(b, &data, i, 3, big), depth++;
     p_record(b, &data, i, group ? 2 - !!l->open : 0, big), depth = l->depth;
   }
+  if (b->cap < 0 || data.cap < 0 || !io_ok()) return free(data.p),0;
   put(b, data.p, data.n), free(data.p);
-  if (b->cap < 0 || data.cap < 0) return 0;
   put(b, 0, (inner - b->n) & 3);
   return b->cap >= 0;
 }
@@ -67,7 +68,7 @@ static int p_save(Buf *b, int big) {
   if (!p_layer_data(b, big, alpha)) return 0;
   p_len(b, inner), put32b(b, 0), p_len(b, outer);
   Img m = i2_flat(); if (!m.p) return 0;
-  return p_emit(b, &m, 0, 3 + alpha, big), free(m.p), b->cap >= 0;
+  return p_emit(b, &m, 0, 3 + alpha, big), free(m.p), b->cap >= 0 && io_ok();
 }
 static int p_psd(Buf *b) { return p_save(b, 0); }
 static int p_psb(Buf *b) { return p_save(b, 1); }
@@ -143,8 +144,10 @@ static int p_unpack(const u8 *p, int n, u8 *d, int want) {
   return j == want;
 }
 static u8 *p_samples(Rd q, const PFile *p, int w, int h, int nc) {
+  if (!z_dim(w,h) || nc<1 || nc>64 || !io_ok()) return 0;
   int bits = p->depth, pitch = (w * bits + 7) / 8, rows = h * nc, code = rd16b(&q), k;
-  if (!z_dim(w, h) || nc < 1 || nc > 64 || pitch > MEM_MAX / 2 / rows || q.err) return 0;
+  if (q.err) return 0;
+  if (MAX(w,pitch) > MEM_MAX/2/rows) return io_limit(),(u8 *)0;
   int size = pitch * rows; u8 *out = 0;
   if (!code) { const u8 *d = rdn(&q, size); if (d) out = r_dup(d, size); }
   else if (code == 1) {
@@ -199,9 +202,11 @@ static Img p_render(const PFile *p, u8 **planes, int w, int h, int flat) {
 }
 static int p_mask(Layer *l, PLayer *q, Rd chan, const PFile *p) {
   int w = q->mr.x1 - q->mr.x0, h = q->mr.y1 - q->mr.y0;
-  if (!w || !h || !z_dim(w, h) || !l) return 1;
+  if (!w || !h || !l) return 1;
+  if (!z_dim(w,h)) return io_limit();
   u8 *a = p_samples(chan, p, w, h, 1); if (!a) return 0;
   r_unmask(l->mask), l->mask = r_mask(0), l->mhide = !!(q->mf & 2);
+  if (!l->mask) return free(a),io_limit();
   int d = q->density, inv = q->mf & 4 ? 255 : 0;
   memset(l->mask, 255 - (255 - (q->bg ^ inv)) * d / 255, D.w * D.h);
   R r = isect(CANVAS, q->mr);
@@ -211,11 +216,12 @@ static int p_mask(Layer *l, PLayer *q, Rd chan, const PFile *p) {
 }
 static int p_layers(Rd r, PFile *p) {
   int n = (int16_t)rd16b(&r); p->alpha |= n < 0, n = abs(n);
-  if (!n || n > 16384 || n > (r.n - r.i) / 34 || (u64)n * TW * TH * sizeof(Tile *) > MEM_MAX / 4) return 0;
+  if (!n || n > (r.n-r.i)/34 || !io_ok()) return 0;
+  if (n > 16384 || (u64)n*TW*TH*sizeof(Tile *) > MEM_MAX/4) return io_limit();
   PLayer *layers = calloc(n, sizeof *layers); if (!layers) return 0;
   FR(i, n) if (!p_info(&r, layers + i, p)) return free(layers), 0;
   int depth = 0, ok = 1, have = 0, cost = 0;
-  for (int i = 0; ok && i < n; i++) {
+  for (int i = 0; ok && io_ok() && i < n; i++) {
     PLayer *q = layers + i; int t = q->type, w = q->box.x1 - q->box.x0, h = q->box.y1 - q->box.y0;
     Layer *l = 0; u8 *planes[5] = {0};
     if (t == 3) depth++;
@@ -223,15 +229,20 @@ static int p_layers(Rd r, PFile *p) {
       if (t) depth--;
       if (depth < 0 || depth > 32 || j_full()) { ok = 0; break; }
       l = j_lay(t ? L_FOLDER : L_RASTER, *q->name ? q->name : "Layer", depth, q->mode, q->op, !(q->flags & 2));
+      if (!l || !io_ok()) { ok=0; break; }
       l->clip = q->clip, l->open = t != 2, l->alock = q->flags & 1, l->lock = q->lock;
     }
     int draw = !t && !empty(isect(q->box, CANVAS));
-    if (draw && !z_dim(w, h)) { ok = 0; break; }
+    if (draw && !z_dim(w, h)) { ok = io_limit(); break; }
     FR(j, q->nc) {
       int id = q->id[j], len = q->size[j]; Rd chan = {rdn(&r, len), len};
       if (!chan.p) { ok = 0; break; }
       if (!len) continue;
-      if (id == -2) { if ((cost += D.w * D.h) > MEM_MAX / 2 || !p_mask(l, q, chan, p)) { ok = 0; break; } continue; }
+      if (id == -2) {
+        if ((cost += D.w*D.h)>MEM_MAX/2) { ok=io_limit(); break; }
+        if (!(ok=p_mask(l,q,chan,p))) break;
+        continue;
+      }
       if (!draw || id < -1 || id >= p_nc(p->mode)) continue;
       if (id < 0) id = 4;
       if (planes[id] || !(planes[id] = p_samples(chan, p, w, h, 1))) { ok = 0; break; }
@@ -241,7 +252,7 @@ static int p_layers(Rd r, PFile *p) {
     }
     FR(j, 5) free(planes[j]);
   }
-  return free(layers), ok && !depth && !r.err && (have || CS.nl);
+  return free(layers), ok && io_ok() && !depth && !r.err && (have || CS.nl);
 }
 static int p_real(Rd r) {
   while (!r.err && r.n - r.i >= 12) {
@@ -268,7 +279,8 @@ static int p_open(const char *name, const u8 *d, int n) {
   if (n < 40 || memcmp(d, "8BPS", 4)) return 0;
   Rd r = {d, n, 4}; PFile p = {0};
   p.big = rd16b(&r) - 1, rdn(&r, 6), p.nc = rd16b(&r), p.h = (int)rd32b(&r), p.w = (int)rd32b(&r), p.depth = rd16b(&r), p.mode = rd16b(&r);
-  if ((unsigned)p.big > 1 || !z_dim(p.w,p.h) || p.nc > 64 || p.nc < p_nc(p.mode) || p.mode > 9 || (p.depth != 1 && p.depth != 8 && p.depth != 16 && p.depth != 32)) return 0;
+  if ((unsigned)p.big > 1 || p.nc > 64 || p.nc < p_nc(p.mode) || p.mode > 9 || (p.depth != 1 && p.depth != 8 && p.depth != 16 && p.depth != 32)) return 0;
+  if (!z_dim(p.w,p.h)) return io_limit();
   Rd pal = p_read(&r, 0); if (p.mode == 2) {
     if (pal.n < 768) return 0;
     FR(i, 256) p.pal[i] = RGBA(pal.p[i],pal.p[i+256],pal.p[i+512],255);
@@ -286,15 +298,16 @@ static int p_open(const char *name, const u8 *d, int n) {
   int want = info.n > 2, layered = 0;
   if (want && (!as_image() || !p.preview)) {
     doc_begin(p.w, p.h); layered = p_layers(info, &p);
-    if (!layered) doc_end(0);
+    if (!layered) { doc_end(0); if (!io_ok()) return 0; }
     else if (!p.preview || !p.fx || (u64)p.w * p.h * p.nc > MEM_MAX / 8) return j_done(1);
   }
   int nc = p_nc(p.mode), stride = p.w * p.h; Rd body = {r.p + r.i, r.n - r.i};
   u8 *raw = p_samples(body, &p, p.w, p.h, p.nc);
   if (!raw) {
+    if (!io_ok()) { if (layered) doc_end(0); return 0; }
     if (layered) return j_done(1);
     if (!want || !as_image()) return 0;
-    doc_begin(p.w, p.h); return j_done(p_layers(info, &p));
+    doc_begin(p.w, p.h); return io_ok()?j_done(p_layers(info,&p)):(doc_end(0),0);
   }
   u8 *planes[5] = {0}; FR(i, nc) planes[i] = raw + i * stride;
   if (p.nc > nc && (p.alpha || (!want && p.nc == nc + 1))) planes[4] = raw + nc * stride;
@@ -302,18 +315,23 @@ static int p_open(const char *name, const u8 *d, int n) {
   if (layered) {
     int ok = 1;
     FR(j, CS.nl) if (CS.l[j].depth >= 32) ok = 0;
-    if (ok && m.p && !p_match(&m)) {
+    if (ok && m.p && !p_match(&m) && io_ok()) {
       FR(i, CS.nl) CS.l[i].depth++;
-      j_lay(L_FOLDER, "Source layers", 0, 0, 255, 0)->open = 0;
-      cel_blit(lay_new(L_RASTER, "Visible composite")->k->c, &m, 0, 0);
+      Layer *l=j_lay(L_FOLDER,"Source layers",0,0,255,0);
+      if (!l) return free(m.p),doc_end(0),0;
+      l->open=0,l=lay_new(L_RASTER,"Visible composite");
+      if (!l || !io_ok()) return free(m.p),doc_end(0),0;
+      cel_blit(l->k->c,&m,0,0);
       toast("Effects kept in the composite. Original layers in Source layers"), j_lost = 1;
     }
-    free(m.p); return j_done(1);
+    free(m.p); return j_done(io_ok());
   }
   if (!m.p) return 0;
   if (as_image()) return img_place(name, &m);
   if (want) return j_flat(&m);
-  return doc_begin(m.w,m.h), D.bg = 0, cel_blit(lay_new(L_RASTER, "Background")->k->c, &m, 0, 0), free(m.p), doc_end(1), 1;
+  doc_begin(m.w,m.h); Layer *l=io_ok()?lay_new(L_RASTER,"Background"):0;
+  int ok=l && io_ok(); if (ok) D.bg=0,cel_blit(l->k->c,&m,0,0);
+  return free(m.p),doc_end(ok),ok && io_ok();
 }
 static const Fmt psd_fmts[] = {
   {"psd", "Photoshop", FM_PROJECT | FM_OPEN | FM_SAVE, p_open, p_psd},

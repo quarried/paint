@@ -19,8 +19,9 @@ enum { P_NONE, P_SOLID, P_LINEAR, P_RADIAL };
 #define RGBA(r, g, b, a) ((u32)(r) | (u32)(g) << 8 | (u32)(b) << 16 | (u32)(a) << 24)
 #define CH(c, i) ((c) >> 8 * (i) & 255)
 #define ID ((M){1, 0, 0, 1, 0, 0})
-#define GROW(p, n) ((p) = realloc(p, sizeof *(p) * (size_t)((n) + 1)))
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
+
+#include "memory.h"
 
 enum { TS = 64 };
 typedef struct { int rc; u32 px[TS * TS]; } Tile;
@@ -74,7 +75,7 @@ typedef struct { int w, h; float fps; u32 bg; Sym *s; int ns, cur, lay, f; u8 *s
 
 enum { T_PENCIL, T_AIR, T_BRUSH, T_WATER, T_MARKER, T_BLUR, T_ERASER, T_SELPEN, T_SELERASE,
   T_BUCKET, T_GRAD, T_PICK, T_WAND, T_LASSO, T_RECTSEL, T_MOVE,
-  T_ARROW, T_SUBSEL, T_GXF, T_PEN, T_LINE, T_RECT, T_OVAL, T_STAR, T_VPENCIL, T_VBRUSH, T_TEXT, T_INK,
+  T_ARROW, T_SUBSEL, T_WIDTH, T_PEN, T_LINE, T_RECT, T_OVAL, T_STAR, T_VPENCIL, T_VBRUSH, T_TEXT, T_INK,
   T_HAND, T_ZOOM, T_ROTATE, T_STAMP, T_CLONE, T_HEAL, T_DODGE, T_BURN, T_N };
 typedef struct {
   float size, minsize, dens, mindens, hard, blend, dilute, persist, space, tex; u8 psize, pdens;
@@ -214,7 +215,6 @@ static void colors_init(void);
 typedef struct { u8 *p; int n, cap; } Buf;
 typedef struct { const u8 *p; int n, i, err; } Rd;
 typedef struct { u32 *p; int w, h; } Img;
-enum { IMG_MAX = 1 << 14, PIX_MAX = 1 << 27, MEM_MAX = 1 << 30 };
 static int z_dim(int, int);
 static void lib_quantize(Img,int), ras_quantize(int);
 static int doc_slice(int w,int h,int gap,int margin,int count,int by_col);
@@ -275,7 +275,7 @@ static int utf_step(const char *s, int i, int dir) {
   else if (i > 0) { i--; while (i && (s[i] & 192) == 128) i--; }
   return i;
 }
-static const char *font_names[128] = {"Classic","Bold","Slanted","Script","Narrow","Wide","Mono"};
+static const char *font_names[1025] = {"Classic","Bold","Slanted","Script","Narrow","Wide","Mono"};
 static int font_count = 7;
 static u32 font_id(int), font_index(u32);
 static int glyph(int ch, V *out, u8 *brk, int max, float *adv);

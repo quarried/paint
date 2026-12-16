@@ -1,4 +1,4 @@
-static Img i2_img(int w, int h) { return (Img){z_dim(w, h) ? calloc((size_t)w * h, 4) : 0, w, h}; }
+static Img i2_img(int w, int h) { return (Img){io_ok() && z_dim(w, h) ? calloc((size_t)w * h, 4) : 0, w, h}; }
 static int i2_pos(int o, int w, int h, int x, int y) {
   if (o>=5 && o<=8) { int t=x; x=y,y=t; }
   if (o==2 || o==3 || o==6 || o==7) x=w-1-x;
@@ -10,11 +10,12 @@ static Img i2_turn(const Img *m, int o) {
   if (d.p) FR(y,m->h) FR(x,m->w) d.p[i2_pos(o,d.w,d.h,x,y)]=m->p[y*m->w+x];
   return d;
 }
-static int i2_end(const char *nm, Img *m, int ok) { if (ok && m->p) return img_place(nm, m); free(m->p); return m->p = 0, 0; }
+static int i2_end(const char *nm, Img *m, int ok) { if (ok && m->p && io_ok()) return img_place(nm, m); free(m->p); return m->p = 0, 0; }
 static Img i2_frame(int f) {
   Img m = i2_img(D.w, D.h); Surf s = {m.p, D.w, D.h, {0, 0, D.w, D.h}}; if (!m.p) return m;
   u32 c = premul(D.bg); if (c) FR(i, D.w * D.h) m.p[i] = c;
   render_sym(D.cur, f, ID, 1, &s);
+  if (!io_ok()) return free(m.p),(Img){0};
   FR(i, D.w * D.h) if (m.p[i] >> 24 < 255) m.p[i] = unpremul(m.p[i]);
   return m;
 }
@@ -30,6 +31,7 @@ static void i2_stamp(u32 *dst, int stride, const Img *m, int k) {
   }
 }
 static Img i2_scaled(int f, int k) {
+  if (k<1 || k>64 || !z_dim(D.w,D.h)) return (Img){0};
   if (k == 1) return i2_frame(f);
   Img dst = i2_img(D.w*k, D.h*k); if (!dst.p) return dst;
   Img m = i2_frame(f);
@@ -130,14 +132,14 @@ static int i2_pnm(const u8 *p, int n, Img *m) {
 }
 static void i2_wppm(Buf *b, Img *m) {
   putfmt(b, "P6\n%d %d\n255\n", m->w, m->h);
-  FR(i, m->w * m->h) put(b, m->p + i, 3);
+  if (z_room(b,m->w*m->h*3)) FR(i,m->w*m->h) memcpy(b->p+b->n,m->p+i,3),b->n+=3;
 }
 static void i2_wpam(Buf *b, Img *m) {
   putfmt(b, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", m->w, m->h), put(b, m->p, m->w * m->h * 4);
 }
 static void i2_wff(Buf *b, Img *m) {
   put(b, "farbfeld", 8), put32b(b, m->w), put32b(b, m->h);
-  FR(i, m->w * m->h * 4) put16(b, ((const u8 *)m->p)[i] * 257);
+  if (z_room(b,m->w*m->h*8)) FR(i,m->w*m->h*4) { u8 c=((const u8 *)m->p)[i]; b->p[b->n++]=c,b->p[b->n++]=c; }
 }
 static int i2_gray(u32 c) { return (19595*CH(c,0)+38470*CH(c,1)+7471*CH(c,2)+32768)>>16; }
 static void i2_wpgm(Buf *b, Img *m) {
@@ -151,7 +153,10 @@ static void i2_wpbm(Buf *b, Img *m) {
     put8(b,c);
   }
 }
-static void i2_put32(Buf *b, int at, u32 n) { if (b->cap >= 0) memcpy(b->p + at, &n, 4); }
+static void i2_put32(Buf *b, int at, u32 n) {
+  if (at<0 || at>b->n-4) b->cap=-1;
+  else if (b->cap>=0) memcpy(b->p+at,&n,4);
+}
 
 static u32 i2_bgra(Rd *r, int bpp) {
   if (bpp <= 16) { int c = rd16(r); return RGBA(((c >> 10) & 31) * 255 / 31, ((c >> 5) & 31) * 255 / 31, (c & 31) * 255 / 31, bpp == 16 && !(c & 32768) ? 0 : 255); }
@@ -293,6 +298,7 @@ static int i2_pcx(const u8 *p, int n, Img *m) {
   Rd r = {p, n, 4}; int x0 = rd16(&r), y0 = rd16(&r), w = rd16(&r) - x0 + 1, h = rd16(&r) - y0 + 1, b = p[3], planes = p[65]; r.i = 66;
   int row = rd16(&r), rgb = b == 8 && planes == 3, k = b * planes, at = 0, run = 0, v = 0; u32 pal[256] = {0};
   if (!z_dim(w, h) || !planes || (!rgb && k > 8) || row < (w * b + 7) / 8 || (int64_t)row * h * planes > (n - 128) * (p[2] ? 63ll : 1ll)) return 0;
+  if ((u64)row*planes*h>MEM_MAX) return io_limit();
   if (!rgb) {
     const u8 *q = p + 16;
     if (k > 4) {
@@ -505,7 +511,9 @@ static int i2_tread(const u8 *p, int n, u32 off, Img *m, I2page *info) {
     lut[i] = RGBA(c[0], c[1], c[2], 255);
   }
   int blocks = nx * ny * planes;
-  if (offsets.n < blocks || (sizes.n < blocks && (blocks != 1 || cm != 1)) || (int64_t)stride * th > MEM_MAX || !(*m = i2_img(W, H)).p) return 0;
+  if (offsets.n < blocks || (sizes.n < blocks && (blocks != 1 || cm != 1))) return 0;
+  if ((u64)stride*th>MEM_MAX || (u64)blocks*stride*th>8ull*MEM_MAX) return io_limit();
+  if (!(*m=i2_img(W,H)).p) return 0;
   FR(k, blocks) {
     int x = k % nx * tw, y = k / nx % ny * th, chan = k / (nx * ny), at = i2_tag(offsets, k, -1);
     if (at < 0 || at >= n) return 0;
@@ -570,6 +578,7 @@ static int i2_tread(const u8 *p, int n, u32 off, Img *m, I2page *info) {
 }
 static int i2_tif(const u8 *p, int n, Img *m) { return i2_tread(p,n,0,m,0); }
 static int i2_twrite(Buf *b, Img *m, int prev, int mode) {
+  if (!io_ok() || b->cap<0 || !m->p || !z_dim(m->w,m->h)) return b->cap=-1,0;
   if (!b->n) put(b,"MM\0*\0\0\0",8);
   int w = m->w, h = m->h, aux = mode==1 ? 8 : b->n;
   if (mode>=2) putfmt(b,"PaintTM %d %d",mode-2,!!A.loop), put8(b,0);
@@ -578,7 +587,7 @@ static int i2_twrite(Buf *b, Img *m, int prev, int mode) {
   int at = b->n, val = at+6+12*nt, first = val+16;
   if (!z_room(b,first-at)) return 0;
   i2_put32(b,prev ? prev : 4,__builtin_bswap32(at));
-  put(b,0,first-at);
+  put(b,0,first-at); if (b->cap<0) return 0;
   FR(y,h) { u8 *p = (u8 *)(m->p+y*w); for (int i=w*4-1;i>=4;i--) p[i] -= p[i-4]; }
   zlib(b,(u8 *)m->p,w*h*4,0); if (b->cap<0) return 0;
   Buf d = {b->p+at,0,first-at}; put16b(&d,nt);
@@ -590,7 +599,7 @@ static int i2_twrite(Buf *b, Img *m, int prev, int mode) {
   if (mode==1) I2TAG(37724,7,len,aux);
 #undef I2TAG
   put32(&d,0); FR(i,4) put16b(&d,8);
-  return put32b(&d,96), put32b(&d,1), val-4;
+  return put32b(&d,96),put32b(&d,1),d.cap>=0 && io_ok()?val-4:0;
 }
 static void i2_wtif(Buf *b, Img *m) { i2_twrite(b,m,0,0); }
 static const u8 i2_vpmodes[] = {
@@ -1159,6 +1168,7 @@ static void i2_wsolid(z_out *o, u32 c) {
   i2_simple(o, CH(c, 1), 0), i2_simple(o, CH(c, 0), 0), i2_simple(o, CH(c, 2), 0), i2_simple(o, c >> 24, 0), i2_simple(o, 0, 0);
 }
 static void i2_wpchunk(Buf *b, Img *m) {
+  if (b->cap<0 || !io_ok() || !m->p || !z_dim(m->w,m->h)) { b->cap=-1; return; }
   int at = b->n + 8, n = m->w * m->h, w = m->w, shift = MAX(16, __builtin_clz((u32)n | 255)), bytes = 4 << (32 - shift);
   int changes = 0, *tab = 0; u32 *p = m->p, all = *p;
   for (int i = 1; i < n; i++) all &= p[i], changes += p[i] != p[i-1];
@@ -1180,7 +1190,7 @@ static void i2_wpchunk(Buf *b, Img *m) {
   FR(pass, 2) {
     if (pass) FR(j, 5) i2_wecode(&o, freq[j], !j ? 280 : j == 4 ? 40 : 256, len[j], code[j]);
     memset(tab, 255, bytes);
-    for (int i = 0; i < n;) {
+    for (int i=0; i<n && b->cap>=0;) {
       int dist = 0, l = i2_match(p, n, w, i, tab, shift, &dist);
       if (l) {
         int a, c; I2_WRITE(0, 256 + z_pre(l - 1, 1, &a)); if (pass) z_bits(&o, (l - 1) & ((1 << a) - 1), a);
@@ -1303,11 +1313,12 @@ static int i2_exhead(const u8 *p, int n, I2EX *e) {
   Rd r={p,n,4}; u32 ver=rd32(&r)&~1024u;
   if (ver!=1 && ver!=2 && ver!=514 && ver!=4098) return 0;
   if (ver!=4098) return i2_expart(r,ver,e);
-  I2EX *a=e; int parts=0;
+  I2EX *a=e; int parts=0; u64 bytes=0;
   while (r.i<n && r.p[r.i]) {
     if (parts && (parts>=512 || !(a=a->next=calloc(1,sizeof *a)))) goto fail;
     a->part=++parts;
     if (!i2_expart(r,ver,a) || a->chunks<1 || a->w!=e->w || a->h!=e->h) goto fail;
+    if ((bytes+=(u64)a->bytes*a->dw*a->dh)>16ull*MEM_MAX) { io_limit(); goto fail; }
     r.i=a->tab.i;
   }
   r.i++;
@@ -1469,7 +1480,8 @@ typedef int (*I2XFn)(void *, const u8 *, int, int, int);
 static int i2_exread(I2EX *e, I2XFn fn, void *ctx) {
   Rd r=e->tab; int tile=!!e->tw, tw=tile?e->tw:e->dw, th=tile?e->th:e->comp==4||e->comp>5?32:e->comp>=3?16:1;
   int nx=(e->dw+tw-1)/tw, blocks=nx*((e->dh+th-1)/th);
-  if ((e->part && blocks>e->chunks) || blocks>(r.n-r.i)/8 || (u64)MIN(tw,e->dw)*MIN(th,e->dh)*e->bytes>MEM_MAX/4) return 0;
+  if (!io_ok() || (e->part && blocks>e->chunks) || blocks>(r.n-r.i)/8) return 0;
+  if ((u64)MIN(tw,e->dw)*MIN(th,e->dh)*e->bytes>MEM_MAX/4) return io_limit();
   u8 *line=malloc(MIN(tw,e->dw)*e->bytes); if (!line) return 0;
   FR(block,blocks) {
     int at=rd32(&r); if (rd32(&r) || at<8 || at>r.n-8) return free(line),0;
@@ -1495,7 +1507,7 @@ static int i2_exread(I2EX *e, I2XFn fn, void *ctx) {
         FR(i,stride/2) line[i*2]=a[i], line[i*2+1]=a[i+size/2];
         s=line;
       } else s=(data?data:src)+j*stride;
-      if (!fn(ctx,s,w,e->x+x,v)) return free(data),free(line),0;
+      if (!fn(ctx,s,w,e->x+x,v) || !io_ok()) return free(data),free(line),0;
     }
     free(data);
   }
@@ -1531,6 +1543,7 @@ static void i2_xplanes(u16 *p, int stride, int w, int h, const u32 *s, const flo
 }
 typedef int (*I2XOut)(u16 *, int, int, int, const float *);
 static void i2_exsave(Buf *b, Img *m, int nc, int at, I2XOut layers) {
+  if (b->cap<0 || !io_ok() || !m->p || !z_dim(m->w,m->h) || nc<0 || nc>16380) { b->cap=-1; return; }
   int w=m->w,h=m->h,step=w*(nc+4), rows=step>1<<21 ? 1 : 16, blocks=(h+rows-1)/rows;
   if (step>MEM_MAX/8) { b->cap=-1; return; }
   int n=MIN(h,rows)*step*2,box[4]={0,0,w-1,h-1}; float one=1,t[256];
@@ -1551,6 +1564,7 @@ static void i2_exsave(Buf *b, Img *m, int nc, int at, I2XOut layers) {
     for (int j=size; --j;) z[j]+=128-z[j-1];
     i2_put32(b,pos+i*8,b->n),put32(b,y),put32(b,0);
     int begin=b->n; zlib(b,z,size,0);
+    if (b->cap<0 || !io_ok()) { b->cap=-1; break; }
     if (b->n-begin>=size) b->n=begin,put(b,p,size);
     i2_put32(b,begin-4,b->n-begin);
   }
@@ -1646,7 +1660,7 @@ static int i2_pfm(const u8 *p, int n, Img *m) {
   if (n < 14 || *p != 'P' || (p[1] != 'F' && p[1] != 'f') || p[2] > ' ') return 0;
   Rd r = {p,n,2}; int w = i2_num(&r), h = i2_num(&r), ch = p[1] == 'F' ? 3 : 1;
   char s[128]; i2_skip(&r); if (!i2_hline(&r, s) || !z_dim(w, h) || (n-r.i)/4/ch < w*h) return 0;
-  float k = strtof(s, 0); if (!(fabsf(k) > 0) || !(*m = i2_img(w, h)).p) return 0;
+  float k = strtof(s, 0); if (!isfinite(k) || !k || !(*m = i2_img(w, h)).p) return 0;
   FR(y, h) FR(x, w) {
     int v[3] = {0};
     FR(j, ch) { u32 bits = k > 0 ? rd32b(&r) : rd32(&r); float f; memcpy(&f, &bits, 4); v[j] = i2_s8(f * fabsf(k)); }
@@ -2061,7 +2075,8 @@ static int i2_gifpg(Buf *b, const Img *m, int delay, int x, int y, u32 plays) {
   if (t || delay >= 0) put(b, "\x21\xf9\4", 3), put8(b, delay < 0 ? 1 : t ? 9 : 4), put16(b, MAX(0, delay)), put16(b, 0);
   put8(b, 0x2c), put16(b, x), put16(b, y), put16(b, m->w), put16(b, m->h), put8(b, local ? 127 + bits : 0);
   if (local) FR(i, 1 << bits) put(b, pal + i, 3);
-  i2_lzw(b, ix, n, MAX(bits, 2)); return free(ix), b->cap >= 0;
+  if (b->cap>=0) i2_lzw(b,ix,n,MAX(bits,2));
+  return free(ix),b->cap>=0 && io_ok();
 }
 static void i2_wgif(Buf *b, Img *m) { if (i2_gifpg(b, m, -1, 0, 0, 1)) put8(b, 0x3b); }
 static int i2_pack(Buf *b, const u8 *p, int n, int mode) {
@@ -2203,12 +2218,12 @@ static int i2_iff(const u8 *p, int n, Img *m) {
 static void i2_iform(Buf *out, Img *m, int mode) {
   int pbm = mode==1, acbm = mode==2;
   int w = m->w, h = m->h, t = !i2_opaque(m), b = 1, soft = 0;
-  if (t && !acbm) FR(i,w*h) soft |= (m->p[i]>>24) != 0 && (m->p[i]>>24) != 255;
-  u32 pal[256] = {0}; u8 *ix = soft ? 0 : malloc(w*h); if (!soft && !ix) return;
+  if (t && !mode) FR(i,w*h) soft |= (m->p[i]>>24) != 0 && (m->p[i]>>24) != 255;
+  u32 pal[256] = {0}; u8 *ix = soft ? 0 : malloc(w*h); if (!soft && !ix) { out->cap=-1; return; }
   int np = mode ? i2_quant(m,pal,ix,t) : soft ? 0 : i2_exact(m,pal,ix,t);
-  if (!np && mode) { free(ix); return; }
+  if (!np && mode) { out->cap=-1; free(ix); return; }
   if (pbm) b = 8; else if (!np) b = t ? 32 : 24; else while (1<<b < np) b++;
-  int mask = t && b<24 ? 1+acbm : 0, packed = !acbm && (!pbm || !(w&1)), pitch = pbm ? (w+1)&~1 : (w+15)/16*2;
+  int mask = t && b<24 ? 1+!!mode : 0, packed = !acbm && (!pbm || !(w&1)), pitch = pbm ? (w+1)&~1 : (w+15)/16*2;
   put(out,"FORM\0\0\0",8), put(out,pbm ? "PBM " : acbm ? "ACBM" : "ILBM",4), put(out,"BMHD",4), put32b(out,20);
   put16b(out,w), put16b(out,h), put32(out,0), put8(out,b), put8(out,mask), put8(out,packed), put8(out,0);
   put16b(out,0), put16b(out,257), put16b(out,w), put16b(out,h);
@@ -2240,7 +2255,7 @@ static void i2_wacbm(Buf *b, Img *m) { i2_iform(b,m,2); }
 static void i2_wpng(Buf *b, Img *m) { png_write(b, m); }
 static void i2_wjpg(Buf *b, Img *m) { jpg_write(b, m, A.quality); }
 #define I2R(x, read) static int i2_r##x(const char *nm, const u8 *p, int n) { Img m = {0}; int ok = read(p, n, &m); return i2_end(nm, &m, ok); }
-#define I2S(x, white) static int i2_s##x(Buf *b) { Img m = i2_scaled(D.f, CL(A.image_scale, 1, 64)); if (!m.p) return 0; if (white) FR(i, m.w * m.h) m.p[i] = over(~0u, premul(m.p[i])); i2_w##x(b, &m); return free(m.p), b->n > 0 && b->cap >= 0; }
+#define I2S(x, white) static int i2_s##x(Buf *b) { Img m = i2_scaled(D.f, CL(A.image_scale, 1, 64)); if (!m.p) return 0; if (white) FR(i, m.w * m.h) m.p[i] = over(~0u, premul(m.p[i])); i2_w##x(b, &m); return free(m.p), b->n>0 && b->cap>=0 && io_ok(); }
 I2R(png, i2_png) I2S(png, 0)
 I2R(jpg, jpg_read) I2S(jpg, 0)
 I2S(gif, 0)

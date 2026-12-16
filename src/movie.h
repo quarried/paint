@@ -1,4 +1,7 @@
 static int v_scale(void) { return CL(A.sheet_scale, 1, 64); }
+static int v_export(int count) {
+  return io_ok() && CS.nf>0 && CS.nf<=count && D.fps>=.01f && D.fps<=1000 && z_dim(D.w,D.h);
+}
 static int v_sizes(int *w, int *h, int *cols, int *rows) {
   int k = v_scale(), g = CL(A.sheet_gap, 0, 1024), d = 2 * CL(A.sheet_margin, 0, 1024) - g;
   int x = D.w * k + g, y = D.h * k + g, n = CS.nf;
@@ -114,12 +117,14 @@ static int timeline_tag(int i, TimelineTag *out) {
   return *out=v_tags(c)[i],1;
 }
 static VDelay v_rate(double s) {
+  if (!(s>0)) return (VDelay){1,100};
   if (s>=65535) return (VDelay){65535,1};
   u32 d=s<4000 ? 1000000 : 10000, n=MAX(1.,round(s*d)),a=n,b=d;
   while (b) { u32 t=a%b; a=b,b=t; }
   return (VDelay){n/a,d/a};
 }
 static VDelay v_unit(float fps) {
+  if (!(fps>=.01f && fps<=1000)) return (VDelay){1,24};
   if (fps==(int)fps) return (VDelay){1,fps};
   if (fabsf(fps*1000-roundf(fps*1000))<.001f) return (VDelay){1000,roundf(fps*1000)};
   return v_rate(1./fps);
@@ -170,7 +175,8 @@ static int v_key(VSeq *v, const Img *m, int us) {
   Layer *l = v->l; int n = l->nk; Cel *old = n ? l->k[n - 1].c : 0;
   if (n && !(n & (n - 1))) { Key *p = realloc(l->k, n * 2 * sizeof(Key)); if (!p) return 0; l->k = p; }
   if (n) l->k[n] = (Key){.c = cel_new(), .m = ID, .alpha = 1};
-  Cel *c = l->k[n].c; l->k[l->nk++].f = us;
+  Cel *c=l->k[n].c; if (!c) return io_limit();
+  l->k[l->nk++].f = us;
   FR(j, TH) FR(i, TW) {
     int p = j * TW + i, x = i * TS, y = j * TS, w = MIN(TS, D.w - x), h = MIN(TS, D.h - y);
     u32 px[TS * TS], any = 0; if (w != TS || h != TS) memset(px, 0, sizeof px);
@@ -178,19 +184,28 @@ static int v_key(VSeq *v, const Img *m, int us) {
     if (!any) continue;
     Tile *t = old ? old->t[p] : 0;
     if (t && !memcmp(px, t->px, sizeof px)) c->t[p] = r_ref(t);
-    else if (++v->tiles <= (int)(MEM_MAX / sizeof(Tile))) memcpy(tile_own(c, i, j), px, sizeof px);
-    else return 0;
+    else {
+      if (++v->tiles > (int)(MEM_MAX/sizeof(Tile))) return io_limit();
+      u32 *a=tile_own(c,i,j); if (!a || !io_ok()) return 0;
+      memcpy(a,px,sizeof px);
+    }
   }
   return 1;
 }
+static int v_count(int w,int h,int n) {
+  return n>0 && n<=65535 && (int64_t)w*h*n<=1ll<<33 ? 1 : io_limit();
+}
 static int v_take(VSeq *v, const Img *m, int us) {
+  if (!io_ok() || v->spans.cap<0 || !m->p || !z_dim(m->w,m->h)) return 0;
   if (!v->n) {
     v->first = i2_img(m->w, m->h); if (!v->first.p) return 0;
     return memcpy(v->first.p, m->p, (size_t)m->w * m->h * 4), v->us = us, v->n = 1;
   }
-  if (v->n >= 65535 || m->w != v->first.w || m->h != v->first.h || (int64_t)(v->n + 1) * m->w * m->h > 1ll << 33) return 0;
+  if (m->w!=v->first.w || m->h!=v->first.h || !v_count(m->w,m->h,v->n+1)) return 0;
   if (!v->l) {
-    doc_begin(m->w, m->h), D.bg = 0, v->l = lay_new(L_RASTER, "Animation"), v->l->nk = 0;
+    doc_begin(m->w,m->h);
+    if (!io_ok() || !(v->l=lay_new(L_RASTER,"Animation")) || !io_ok()) return v->l=0,doc_end(0),0;
+    D.bg=0,v->l->nk=0;
     if (!v_key(v, &v->first, v->us)) return 0;
     free(v->first.p), v->first.p = 0;
   }
@@ -202,7 +217,8 @@ static int v_emit(VSeq *v, const Img *m, int us) {
   return free(d.p),ok;
 }
 static int v_sync(Key *keys, int *times, int n, Buf spans, Buf tags, Buf extra, u32 plays) {
-  if (n<1 || spans.cap<0 || tags.cap<0 || extra.cap<0 || (spans.n && spans.n!=n*(int)sizeof(VDelay))) return 0;
+  if (!io_ok() || n<1 || n>1000000 || (!keys && !times) || spans.cap<0 || tags.cap<0 || extra.cap<0 ||
+      tags.n%sizeof(TimelineTag) || (spans.n && spans.n!=n*(int)sizeof(VDelay))) return 0;
   TimelineMeta *m=v_alloc(n,tags.n/sizeof(TimelineTag),extra.n); if (!m) return 0;
   VClock *c=(VClock *)m->data; double total=0,lo=1e20,hi=0;
   if (tags.n) memcpy(v_tags(c),tags.p,tags.n);
@@ -213,6 +229,7 @@ static int v_sync(Key *keys, int *times, int n, Buf spans, Buf tags, Buf extra, 
     double step=v_delay(d); lo=MIN(lo,step),hi=MAX(hi,step);
     v_delays(c)[i]=d,total+=step,*f=i;
   }
+  if (!(total>0 && total<1e16)) return free(m),0;
   float fps=CL(n/total,1.,120.);
   if (fabsf(fps-roundf(fps))<.001f || (hi>lo && hi-lo<=.010001 && fabs(total-n/round(fps))<=(hi-lo)*.5+1e-8)) fps=roundf(fps);
   c->fps=fps,c->plays=plays;
@@ -222,6 +239,7 @@ static int v_sync(Key *keys, int *times, int n, Buf spans, Buf tags, Buf extra, 
 static void v_repeat(VSeq *v, u32 plays) { v->plays=plays,v->repeat=plays==1 ? -1 : 1; }
 static void v_span(VSeq *v, u32 n, u32 d) { put32(&v->spans,n),put32(&v->spans,d); }
 static int v_finish(VSeq *v, const char *name, int ok) {
+  ok=ok && io_ok() && v->spans.cap>=0;
   if (!v->l) return free(v->meta),free(v->spans.p),i2_end(name,&v->first,ok && v->n);
   free(v->first.p);
   if (ok && v->meta && ((VClock *)v->meta->data)->n==v->l->nk) {
@@ -229,11 +247,14 @@ static int v_finish(VSeq *v, const char *name, int ok) {
     FR(i,CS.nf) v->l->k[i].f=i;
   } else ok=ok && v_sync(v->l->k,0,v->l->nk,v->spans,(Buf){0},(Buf){0},v->repeat<0 ? 1 : v->plays);
   free(v->meta),free(v->spans.p),doc_end(ok);
+  if (!io_ok()) return 0;
   if (ok && v->repeat && !as_image()) A.loop=v->repeat>0;
   return ok;
 }
 static int v_blit(VSeq *v, Img *dst, const Img *src, int x, int y, int blend, int disposal, u32 bg, int us) {
-  int w = src->w, h = src->h; u32 *tmp = disposal == 2 ? malloc((size_t)w * h * 4) : 0;
+  int w=src->w,h=src->h;
+  if (!io_ok() || !src->p || !dst->p || !z_dim(w,h) || x<0 || y<0 || x>dst->w-w || y>dst->h-h) return 0;
+  u32 *tmp = disposal == 2 ? malloc((size_t)w * h * 4) : 0;
   if (disposal == 2 && !tmp) return 0;
   FR(j, h) {
     u32 *d = dst->p + (y + j) * dst->w + x, *s = src->p + j * w;
@@ -263,7 +284,7 @@ static int v_palette(Rd *r, int f, u32 *pal) {
 static int v_blocks(Rd *r, Buf *z) {
   for (int l; (l = rd8(r));) {
     const u8 *p = rdn(r, l); if (!p) return 0;
-    if (z) put(z, p, l);
+    if (z) { put(z,p,l); if (z->cap<0) return 0; }
   }
   return !r->err && (!z || z->cap >= 0);
 }
@@ -317,7 +338,7 @@ static int v_rp(const char *name, const u8 *p, int n) {
   if (n < 53 || memcmp(p, "\x89PNG\r\n\x1a\n", 8) || as_image()) return 0;
   Rd r = {p, n}; const u8 *t, *c; int l, ok = 0, nf = 0, x = 0, y = 0, us = 0, disp = 0, blend = 0, seq = 0;
   Img m = {0}; VSeq v = {0}; Buf aux = {0}, frame = {0};
-  while ((t = z_chunk(&r, &c, &l))) {
+  while (frame.cap>=0 && aux.cap>=0 && io_ok() && (t = z_chunk(&r, &c, &l))) {
     int end = !memcmp(t, "IEND", 4);
     Rd q = {c, l};
     if (!memcmp(t, "IHDR", 4)) {
@@ -325,7 +346,7 @@ static int v_rp(const char *name, const u8 *p, int n) {
       m.w = rd32b(&q), m.h = rd32b(&q);
       if (!z_dim(m.w, m.h)) break;
     } else if (!memcmp(t, "acTL", 4)) {
-      if (nf || !m.w || l != 8 || (nf = rd32b(&q)) < 1 || nf > 65535) break;
+      if (nf || !m.w || l!=8 || !v_count(m.w,m.h,(nf=rd32b(&q)))) break;
       v.turn=i2_origin(p,n), v_repeat(&v,rd32b(&q));
     } else if (!memcmp(t, "PLTE", 4) || !memcmp(t, "tRNS", 4)) {
       if (aux.n > 2048 || l > 768) break;
@@ -387,7 +408,7 @@ static int v_rs(const char *name, const u8 *p, int n) {
   int w = rd16(&r), h = rd16(&r), by = flags&1;
   if (count<1 || count>65535 || us<1 || us>1000000 || !z_dim(w,h) || k<1 || k>64 || gap>1024 || margin>1024 || cols<1 || cols>count || rows!=(count+cols-1)/cols) return 0;
   int64_t sw = (int64_t)cols*(w*k+gap)+2*margin-gap, sh = (int64_t)rows*(h*k+gap)+2*margin-gap;
-  if (sw!=i2_word(p+16,4,1) || sh!=i2_word(p+20,4,1)) return 0;
+  if (sw>IMG_MAX || sh>IMG_MAX || sw!=i2_word(p+16,4,1) || sh!=i2_word(p+20,4,1)) return 0;
   Img s = {0}; if (!png_read(p,n,&s)) return 0;
   Img m = i2_img(w,h); VSeq v = {.repeat = flags&2 ? 1 : -1}; int ok = !!m.p;
   v_meta(&v,p,n,count);
@@ -434,7 +455,7 @@ static VDelay v_ratio(int f) {
 }
 static int v_anim(Buf *b, int type) {
   int gif = type == 1, webp = type == 2, w = D.w * v_scale(), hgt = D.h * v_scale();
-  if (!z_dim(w, hgt)) return 0;
+  if (!v_export(1000000) || !z_dim(w,hgt)) return 0;
   double err=0; u32 plays=timeline_plays();
   int seq = 0, crop = !gif || D.bg >> 24 == 255; Img prev = {0};
   if (webp) {
@@ -462,7 +483,7 @@ static int v_anim(Buf *b, int type) {
       put32b(&h, seq++), put32b(&h, d.w), put32b(&h, d.h), put32b(&h, x), put32b(&h, y), put16b(&h, den.n), put16b(&h, den.d), put16(&h, 0);
       z_png(b, "fcTL", fc, 26), z_pngdata(b, &d, 4, f ? seq++ : -1);
     }
-    free(prev.p); if (b->cap < 0) return free(m.p), 0;
+    free(prev.p); if (b->cap < 0 || !io_ok()) return free(m.p), 0;
     if (crop) prev = m; else free(m.p);
   }
   free(prev.p); if (gif) put8(b, 59); else if (webp) i2_put32(b, 4, b->n - 8); else z_png(b, "IEND", 0, 0);
@@ -473,7 +494,7 @@ static int v_apng(Buf *b) { return v_anim(b, 0); }
 static int v_webp(Buf *b) { return v_anim(b, 2); }
 static int v_sheet(Buf *b) {
   int w, h, cols, rows, k = v_scale(), g = CL(A.sheet_gap, 0, 1024), d = CL(A.sheet_margin, 0, 1024);
-  if (!v_sizes(&w, &h, &cols, &rows)) return 0;
+  if (!v_export(1000000) || !v_sizes(&w,&h,&cols,&rows)) return 0;
   Img s = i2_img(w,h); if (!s.p) return 0;
   FR(f, CS.nf) {
     Img m = i2_frame(f); if (!m.p) return free(s.p), 0;
@@ -486,22 +507,23 @@ static int v_sheet(Buf *b) {
     u32 a[] = {CS.nf,roundf(1e6f/D.fps),cols|rows<<16,g|d<<16,(A.sheet_col!=0)+2*!!A.loop+4*!A.sheet_cols+(k<<8),D.w|D.h<<16,i2_word(b->p+b->n-16,4,0)};
     b->n -= 12, z_png(b,"ptSA",a,sizeof a), z_png(b,"IEND",0,0);
   }
-  return b->cap >= 0;
+  return b->cap>=0 && io_ok();
 }
 static int v_zip(Buf *b) {
-  Zip z = {0}; if (CS.nf < 1 || CS.nf > 65535) return 0;
+  Zip z = {0}; if (!v_export(65535)) return 0;
   FR(f, CS.nf) {
     Img m = v_frame(f); Buf p = {0}; char name[32];
     if (m.p) { if (f) png_write(&p,&m); else v_png(&p,&m); }
-    free(m.p); if (p.cap < 0 || !p.n || z.b.n > MEM_MAX - p.n - 256 - z.dir.n) return free(p.p), free(z.b.p), free(z.dir.p), 0;
+    free(m.p); if (!io_ok() || p.cap < 0 || !p.n || z.b.n > MEM_MAX - p.n - 256 - z.dir.n) return free(p.p), free(z.b.p), free(z.dir.p), 0;
     snprintf(name, sizeof name, "Frame-%05d.png", f + 1), zip_add(&z, name, p.p, p.n, 1), free(p.p);
   }
   zip_end(&z), *b = z.b;
+  if (b->n<22) return 0;
   if (b->cap >= 0) {
     int at = b->n; putfmt(b, "PaintTM %d %d", (int)roundf(1e6f / D.fps), !!A.loop);
-    b->p[at - 2] = b->n - at;
+    if (b->cap>=0) b->p[at-2]=b->n-at;
   }
-  return b->cap >= 0;
+  return b->cap>=0 && io_ok();
 }
 typedef struct { const u8 *e; Rd raw; int method, num; } VEntry;
 static int v_order(const void *a, const void *b) {
@@ -543,7 +565,7 @@ done:
 }
 static int v_avi(Buf *b) {
   Buf idx = {0}; int w = D.w * v_scale(), h = D.h * v_scale(), n = CS.nf;
-  if (n < 1 || n > 1000000 || !z_dim(w, h)) return 0;
+  if (!v_export(1000000) || !z_dim(w,h)) return 0;
   int size = w * h * 3;
   u32 main[] = {roundf(1e6f / D.fps), 0, 0, 16, n, 0, 1, size, w, h, 0, 0, 0, 0};
   u32 stream[] = {0, 0, 0, 1000, roundf(1000 * D.fps), 0, n, size, ~0u, 0, 0, (u32)h << 16 | w};
@@ -556,7 +578,7 @@ static int v_avi(Buf *b) {
     int at = b->n; put(b, "00dc", 4), put32(b, 0), jpg_write(b, &m, A.quality), free(m.p);
     int l = b->n - at - 8; i2_put32(b, at + 4, l); if (l & 1) put8(b, 0);
     put(&idx, "00dc", 4), put32(&idx, 16), put32(&idx, at - pos), put32(&idx, l);
-    if (b->cap < 0 || idx.cap < 0) return free(idx.p), 0;
+    if (b->cap < 0 || idx.cap < 0 || !io_ok()) return free(idx.p), 0;
   }
   i2_put32(b, pos - 4, b->n - pos), put(b, "idx1", 4), put32(b, idx.n), put(b, idx.p, idx.n), i2_put32(b, 4, b->n - 8);
   return free(idx.p), b->cap >= 0;
@@ -607,7 +629,7 @@ static int v_rw(const char *name, const u8 *p, int n) {
   return free(m.p), v_finish(&v, name, ok && !r.err);
 }
 static int v_ani(Buf *b) {
-  int n = CS.nf; if (n <= 0 || n > 65535) return 0;
+  int n = CS.nf; if (!v_export(65535)) return 0;
   double period = 60./D.fps;
   u32 h[] = {36,n,n,0,0,0,0,MAX(1,round(period)),1};
   put(b,"RIFF\0\0\0\0ACONanih",16), put32(b,36), put(b,h,sizeof h);
@@ -626,7 +648,7 @@ static int v_ani(Buf *b) {
     i2_put32(b,at-4,b->n-at);
   }
   i2_put32(b,pos-4,b->n-pos), i2_put32(b,4,b->n-8);
-  return b->cap >= 0;
+  return b->cap>=0 && io_ok();
 }
 static int v_rani(const char *name, const u8 *p, int n) {
   if (n < 68 || memcmp(p,"RIFF",4) || memcmp(p+8,"ACON",4)) return 0;
@@ -679,7 +701,7 @@ static int v_flchunk(Rd r, int t, u32 *pal, u8 *ix, int w, int h) {
     FR(j,lines) {
       int x = 0, pack = k == 2 ? rd16(&r) : rd8(&r);
       while (pack >= 0x8000) {
-        if (pack >= 0xc000) y += 65536-pack;
+        if (pack >= 0xc000) { if (65536-pack>h-y) return 0; y += 65536-pack; }
         else if (y < h) ix[y*w+w-1] = pack;
         pack = rd16(&r);
       }
@@ -766,7 +788,7 @@ static Img v_fit(int f) {
 }
 static int v_flic(Buf *b, int oldfmt) {
   int n = CS.nf, w = oldfmt ? 320 : D.w*v_scale(), h = oldfmt ? 200 : D.h*v_scale(), len = 0;
-  if (n < 1 || n > (oldfmt ? 4000 : 65535) || !z_dim(w,h)) return 0;
+  if (!v_export(oldfmt?4000:65535) || !z_dim(w,h)) return 0;
   double err=0; u32 hdr[32] = {0,0xaf12 | (u32)n<<16,w | (u32)h<<16,A.loop ? 0x30008 : 0x10008,roundf(1000/D.fps),[9]=65536,1,[20]=128};
   if (oldfmt) hdr[1]--, hdr[4] = MAX(1,roundf(70/D.fps)), hdr[9] = hdr[10] = hdr[20] = 0;
   put(b,hdr,128);
@@ -797,6 +819,7 @@ static int v_flic(Buf *b, int oldfmt) {
     }
     int pos = b->n; put32(b,0);
     if (!f || !delta || !v_lc(b,ix,ix+w*h,w,h)) {
+      if (b->cap<0) return free(ix),0;
       b->n = pos+4, put16(b,15);
       FR(y,h) {
         int start = b->n; put8(b,0);
@@ -809,16 +832,17 @@ static int v_flic(Buf *b, int oldfmt) {
     if (delta) memcpy(ix+w*h,ix,w*h);
     if (b->n&1) put8(b,0);
     i2_put32(b,pos,b->n-pos), i2_put32(b,at,b->n-at);
+    if (b->cap<0 || !io_ok()) return free(ix),0;
     if (!f) { first = b->n-at; if (!oldfmt) i2_put32(b,84,b->n); }
   }
   if (b->cap >= 0) FR(i,len) memcpy(b->p+154+3*i,old+i,3);
-  if (A.loop && z_room(b,first)) memcpy(b->p+b->n,b->p+128,first), b->n += first;
+  if (b->cap>=0 && A.loop && z_room(b,first)) memcpy(b->p+b->n,b->p+128,first), b->n += first;
   return free(ix), i2_put32(b,0,b->n), b->cap >= 0;
 }
 static int v_flc(Buf *b) { return v_flic(b,0); }
 static int v_fli(Buf *b) { return v_flic(b,1); }
 static int v_tif(Buf *b) {
-  double err=0; int pos = 0; if (CS.nf < 1 || CS.nf > 65535) return 0;
+  double err=0; int pos = 0; if (!v_export(65535)) return 0;
   FR(i,CS.nf) {
     Img m = v_frame(i); if (!m.p) return 0;
     pos = i2_twrite(b,&m,pos,2+v_ticks(i,&err,1000000,1000000000)); free(m.p); if (!pos) return 0;

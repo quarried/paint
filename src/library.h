@@ -46,31 +46,44 @@ static void *l_at(int k, int i) { return (char *)l_data(k) + (size_t)i * l_kind[
 static char *l_name(int k, int i) { return (char *)l_at(k, i) + l_kind[k].name; }
 static u16 *l_owner[LB_N];
 static int l_setof(int k,int i) { return i>=0 && i<L.n[k] ? l_owner[k][i] : -1; }
-static void l_resize(int k,int cap) {
-  void *p=realloc(l_data(k),(size_t)cap*l_kind[k].size);
+static int l_resize(int k,int cap) {
+  void *p=l_data(k);
+  if (!resize_array(l_fav+k,cap,1) || !resize_array(l_owner+k,cap,sizeof(u16)) || !resize_array(&p,cap,l_kind[k].size)) return 0;
   switch (k) {
     case LB_BRUSH:L.brush=p; break; case LB_COLOR:L.color=p; break; case LB_GRAD:L.grad=p; break;
     case LB_GRAIN:L.grain=p; break; case LB_STYLE:L.style=p; break; case LB_CANVAS:L.canvas=p; break;
   }
-  l_fav[k]=realloc(l_fav[k],cap), l_owner[k]=realloc(l_owner[k],cap*sizeof(u16));
+  return 1;
 }
 static int set_new(int kind, const char *group, const char *name, int user) {
-  l_version++; GROW(L.set, L.ns); Set *s = L.set + L.ns; *s = (Set){.kind = (u8)kind, .user = (u8)user, .first = L.n[kind]};
+  int cap=b_next(L.ns);
+  if (L.ns>=4096 || (cap && !resize_array(&L.set,cap,sizeof *L.set))) return io_limit(),-1;
+  l_version++; Set *s = L.set + L.ns; *s = (Set){.kind = (u8)kind, .user = (u8)user, .first = L.n[kind]};
   return snprintf(s->name, sizeof s->name, "%s", name), snprintf(s->group, sizeof s->group, "%s", group), L.ns++;
 }
 static int l_cap(int n) { int c = 16; while (c < n) c *= 2; return c; }
-static void l_splice(int s, int at, int d) {
-  if (L.set[s].kind==LB_COLOR) l_colorrev++;
+static int l_splice(int s, int at, int d) {
+  if ((u32)s>=L.ns) return 0;
+  int k=L.set[s].kind,n=L.n[k],a=d<0?at-d:at,b=a+d,m=0; size_t z=l_kind[k].size;
+  if (d>0) {
+    if (d>65535-L.set[s].n || d>131072-n) return io_limit();
+    int cap=l_cap(n+d);
+    if ((!n || cap>l_cap(n)) && !l_resize(k,cap)) return 0;
+  }
+  if (k==LB_COLOR) l_colorrev++;
   l_version++;
-  int k = L.set[s].kind, n = L.n[k], c = l_cap(n + d), a = d < 0 ? at - d : at, b = a + d, m = 0; size_t z = l_kind[k].size;
-  if (d > 0 && (!l_fav[k] || c > l_cap(n))) l_resize(k,c);
   if (n>a) memmove(l_at(k,b),l_at(k,a),(n-a)*z), memmove(l_fav[k]+b,l_fav[k]+a,n-a), memmove(l_owner[k]+b,l_owner[k]+a,(n-a)*sizeof(u16));
   FR(i,d) l_owner[k][at+i]=s;
   if (d > 0) memset(l_at(k, at), 0, d * z), memset(l_fav[k] + at, 0, d);
   FR(i, L.ns) if (i != s && L.set[i].kind == k && (L.set[i].first > a || (L.set[i].first == a && (L.set[i].n || i>s)))) L.set[i].first += d;
   FR(i, l_nrec[k]) { int r = l_rec[k][i]; if (r < at || r >= a) l_rec[k][m++] = r < at ? r : r + d; }
   if (k==LB_BRUSH) FR(t,LEN(l_active)) if (l_active[t]>=at && l_active[t]<n) l_active[t]=l_active[t]<a?-1:l_active[t]+d;
-  l_nrec[k] = m, L.set[s].n += d, L.n[k] += d;
+  return l_nrec[k] = m, L.set[s].n += d, L.n[k] += d,1;
+}
+static int l_append(int k,const char *group,const char *name,int n) {
+  int s=set_new(k,group,name,1);
+  if (s>=0 && n && !l_splice(s,L.n[k],n)) return L.ns--,-1;
+  return s;
 }
 static void l_setdel(int s) {
   l_splice(s,L.set[s].first,-L.set[s].n),memmove(L.set+s,L.set+s+1,(size_t)(L.ns-s-1)*sizeof(Set)),L.ns--,l_version++;
@@ -82,12 +95,15 @@ static void l_setdel(int s) {
   }
   if (color_set>=s) color_set=color_set==s?l_setof(LB_COLOR,0):color_set-1;
 }
-static void l_put(int s, int at, const void *item) { int k = L.set[s].kind; l_splice(s, at, 1), memcpy(l_at(k, at), item, l_kind[k].size); }
+static int l_put(int s,int at,const void *item) {
+  if (!l_splice(s,at,1)) return 0;
+  int k=L.set[s].kind; return memcpy(l_at(k,at),item,l_kind[k].size),1;
+}
 static int l_mine(int k) { FR(s, L.ns) if (L.set[s].kind == k && L.set[s].user && !strcmp(L.set[s].name, l_kind[k].mine)) return s; return set_new(k, "Mine", l_kind[k].mine, 1); }
 static void lib_add(int k, const void *item) {
   int s = L.ns; while (s-- && (L.set[s].kind != k || L.set[s].first + L.set[s].n != L.n[k]));
   if (s < 0) s = l_mine(k);
-  l_put(s, L.set[s].first + L.set[s].n, item);
+  if (s>=0) l_put(s, L.set[s].first + L.set[s].n, item);
 }
 static void l_recent(int k, int i) {
   int j = 0, *r = l_rec[k]; while (j < l_nrec[k] && r[j] != i) j++;
@@ -188,34 +204,55 @@ static void lib_use(int k, int i) {
 static struct { Buf *b; int n; } l_bmp[2];
 static Buf *l_bmpat(int g, int id) {
   int i=id-l_own[g], n=l_bmp[g].n;
-  if (i>=n) { int cap=l_cap(i+1); l_bmp[g].b=realloc(l_bmp[g].b,cap*sizeof(Buf)), memset(l_bmp[g].b+n,0,(cap-n)*sizeof(Buf)),l_bmp[g].n=cap; }
+  if ((u32)i>=b_store[g].n) return 0;
+  if (i>=n) {
+    int cap=l_cap(i+1); if (!resize_array(&l_bmp[g].b,cap,sizeof(Buf))) return 0;
+    memset(l_bmp[g].b+n,0,(cap-n)*sizeof(Buf)),l_bmp[g].n=cap;
+  }
   return l_bmp[g].b+i;
 }
 static const Buf *l_pack(int g, int id) {
-  Buf *b=l_bmpat(g,id), t={0}; if (b->n) return b;
+  Buf *b=l_bmpat(g,id),t={0}; if (!b || b->n) return b;
   const Tip *p=g?grain_get(id):tip_get(id); int n=p->w*p->h;
   put(&t,p->a,n); if (p->c) put(&t,p->c,n*4);
-  return put16(b,p->w),put16(b,p->h),zlib(b,t.p,t.n,0),free(t.p),b;
+  if (t.cap>=0) put16(b,p->w),put16(b,p->h),zlib(b,t.p,t.n,0);
+  free(t.p);
+  if (t.cap<0 || b->cap<0 || b->n<=4) return free(b->p),*b=(Buf){0},NULL;
+  return b;
 }
 static int l_unpack(int g, const u8 *p, int n) {
   Rd r={p,n}; int w=rd16(&r),h=rd16(&r),z=0,id=0;
-  if (r.err || !w || !h || w>B_SIDE || h>B_SIDE || n>w*h*6+512) return 0;
+  if (r.err || !w || !h) return 0;
+  if (w>B_SIDE || h>B_SIDE || n>w*h*6+512) return io_limit();
   int a=w*h; u8 *d=z_inflate(p+4,n-4,0,&z,5*a); if (!d) return 0;
   u32 *c=0;
-  if (z==5*a && (c=malloc(a*4))) memcpy(c,d+a,a*4);
+  if (z==5*a) {
+    if (!(c=malloc(a*4))) return free(d),io_limit();
+    memcpy(c,d+a,a*4);
+  }
   if (c || z==a) id=b_add(g,d,c,w,h);
-  if (id) { Buf *b=l_bmpat(g,id); if (!b->n) put(b,p,n); }
+  if (id) {
+    Buf *b=l_bmpat(g,id);
+    if (!b) id=0;
+    else if (!b->n) {
+      put(b,p,n);
+      if (b->cap<0) free(b->p),*b=(Buf){0},id=0;
+    }
+  }
   return free(d),free(c),id;
 }
 static void l_text(Buf *o, const char *s) { int n = (int)strlen(s); put8(o, n), put(o, s, n); }
 static void l_untext(Rd *r, char *s, int cap) { int n = rd8(r); const u8 *p = rdn(r, n); if (p) c_copy(s,cap,(const char *)p,n); else *s=0; }
 static int l_float(u32 v) { return (v >> 23 & 255) < 127 + 24 ? (int)v : 0; }
 static void l_out(Buf *o, int k, const void *item) {
-  Buf b = {0}; const Run *r = l_kind[k].run; const u8 *p = item; u16 h; u32 w;
-  for (; r->n; r++) if (r->type == 's') l_text(&b, (const char *)p + r->at); else FR(i, r->n) {
-    if (r->type == 'b') put8(&b, p[r->at + i]); else if (r->type == 'h') memcpy(&h, p + r->at + 2 * i, 2), put16(&b, h); else memcpy(&w, p + r->at + 4 * i, 4), put32(&b, w);
+  int at=o->n; put16(o,0); const Run *r = l_kind[k].run; const u8 *p = item; u16 h; u32 w;
+  for (; r->n; r++) if (r->type == 's') l_text(o, (const char *)p + r->at); else FR(i, r->n) {
+    if (r->type == 'b') put8(o, p[r->at + i]); else if (r->type == 'h') memcpy(&h, p + r->at + 2 * i, 2), put16(o, h); else memcpy(&w, p + r->at + 4 * i, 4), put32(o, w);
   }
-  put16(o, b.n), put(o, b.p, b.n), free(b.p);
+  if (o->cap>=0) {
+    int n=o->n-at-2;
+    if ((u32)n>65535) o->cap=-1; else o->p[at]=n,o->p[at+1]=n>>8;
+  }
 }
 static void l_in(Rd *f, int k, void *item) {
   int n = rd16(f); const u8 *q = rdn(f, n); Rd s = {q, q ? n : 0}; const Run *r = l_kind[k].run; u8 *p = item; memset(p, 0, l_kind[k].size);
@@ -255,7 +292,7 @@ static void l_packref(u16 *id,u16 *map,int *n,int v,int g) {
 static int l_unpipe(const u8 *p,int n,const int *id,int nr) {
   Rd r={p,n,2}; int count=rd16(&r);
   if (count<1 || n!=16+count*2) return 0;
-  BPipe *t=calloc(1,sizeof *t+2*count); t->n=count;
+  BPipe *t=calloc(1,sizeof *t+2*count); if (!t) return io_limit(); t->n=count;
   FR(i,4) t->rank[i]=rd16(&r);
   FR(i,4) t->mode[i]=rd8(&r);
   FR(i,count) {
@@ -265,8 +302,11 @@ static int l_unpipe(const u8 *p,int n,const int *id,int nr) {
   return b_animated(t);
 }
 static void l_write(Buf *o, int only) {
-  u16 *id[2],*map[2]; int n[2]={0}; Buf m={0};
-  FR(g,2) { int len=b_store[g].n; map[g]=calloc(len,sizeof(u16)), id[g]=malloc(len*sizeof(u16)); }
+  u16 *id[2]={0},*map[2]={0}; int n[2]={0}; Buf m={0};
+  FR(g,2) if (b_store[g].n) {
+    int len=b_store[g].n;
+    if (!(map[g]=calloc(len,sizeof(u16))) || !(id[g]=malloc(len*sizeof(u16)))) goto fail;
+  }
   FR(s, L.ns) if (only < 0 ? L.set[s].user : s == only) {
     Set *t = L.set + s; int k = t->kind; put8(&m, k), l_text(&m, t->group), l_text(&m, t->name), put32(&m, t->n);
     FR(i, t->n) {
@@ -276,12 +316,13 @@ static void l_write(Buf *o, int only) {
         l_packref(id[g],map[g],n+g,v,g);
         l_bmpid(k,&e,g,(map[g][j]-1)|L_FILE);
       }
-      l_out(&m, k, &e);
+      l_out(&m,k,&e); if (m.cap<0 || m.n>64<<20) goto fail;
     }
   }
   put8(&m, 255);
   if (only < 0) FR(k, LB_N) { FR(i, L.n[k]) if (l_fav[k][i]) put8(&m, k * 2), put32(&m, l_key(k, i)); FR(i, l_nrec[k]) put8(&m, k * 2 + 1), put32(&m, l_key(k, l_rec[k][i])); }
   if (only<0) FR(k,LB_N) put8(&m,128+k+16*l_view[k].list),put32(&m,l_setkey(l_view[k].set));
+  if (m.cap<0 || m.n>64<<20) goto fail;
   put(o, "PTL\1", 4);
   FR(g, 2) { put16(o, n[g]); FR(i,n[g]) {
     int v=id[g][i]; const BPipe *a=g?0:b_pipe(v);
@@ -290,9 +331,19 @@ static void l_write(Buf *o, int only) {
       FR(j,4) put16(o,a->rank[j]);
       put(o,a->mode,4);
       FR(j,a->n) put16(o,map[0][a->frame[j]-B_TIPS]-1);
-    } else { const Buf *b=l_pack(g,v); put32(o,b->n),put(o,b->p,b->n); }
-  } free(id[g]), free(map[g]); }
-  zlib(o, m.p, m.n, 0), free(m.p);
+    } else {
+      const Buf *b=l_pack(g,v); if (!b) goto fail;
+      put32(o,b->n),put(o,b->p,b->n);
+    }
+    if (o->cap<0) goto fail;
+  } }
+  zlib(o,m.p,m.n,0);
+  if (o->cap>=0 && io_ok()) goto done;
+fail:
+  o->cap=-1,io_limit();
+done:
+  FR(g,2) free(id[g]),free(map[g]);
+  free(m.p);
 }
 static void lib_save(void) {
   Buf b={0}; l_due=0,l_write(&b,-1);
@@ -312,8 +363,13 @@ static void l_validate(int k,Item *e) {
   }
   if (k==LB_CANVAS) e->v.w=CL(e->v.w,1,IMG_MAX),e->v.h=CL(e->v.h,1,MIN(IMG_MAX,PIX_MAX/e->v.w)),e->v.fps=CL(e->v.fps,1,120);
 }
-static void l_restore(Rd r) {
-  int last=-1,cap=0,*idx=0; u32 *key=0;
+static int l_restore(Rd r) {
+  if (r.n-r.i>5*LB_N*(131072+L_REC+1)) return io_limit();
+  int last=-1,cap=0,max=0;
+  FR(k,LB_N) max=MAX(max,L.n[k]);
+  int *idx=malloc((size_t)(l_cap(2*max)+max)*sizeof *idx);
+  if (!idx) return io_limit();
+  u32 *key=(u32 *)(idx+l_cap(2*max));
   while (r.i<r.n) {
     int t=rd8(&r), k=t/2; u32 w=rd32(&r);
     if (t>=128) {
@@ -325,8 +381,8 @@ static void l_restore(Rd r) {
     }
     if (k>=LB_N) continue;
     if (k!=last) {
-      last=k,cap=l_cap(2*L.n[k]),idx=realloc(idx,cap*sizeof(int)),key=realloc(key,L.n[k]*sizeof(u32)),memset(idx,0,cap*sizeof(int));
-      FR(i,L.n[k]) { key[i]=l_key(k,i); int q=key[i]&(cap-1); while (idx[q]) q=(q+1)&(cap-1); idx[q]=i+1; }
+      last=k,cap=l_cap(2*L.n[k]),memset(idx,0,cap*sizeof(int));
+      FR(i,L.n[k]) { key[i]=l_key(k,i); int q=key[i]&(cap-1); while (idx[q] && key[idx[q]-1]!=key[i]) q=(q+1)&(cap-1); if (!idx[q]) idx[q]=i+1; }
     }
     for (int q=w&(cap-1); idx[q]; q=(q+1)&(cap-1)) {
       int i=idx[q]-1; if (key[i]!=w) continue;
@@ -334,14 +390,15 @@ static void l_restore(Rd r) {
       break;
     }
   }
-  free(idx),free(key);
+  return free(idx),1;
 }
 static int l_read(const u8 *d,int len,int ext) {
   Rd f={d,len},r={0}; const u8 *h=rdn(&f,4); if (!h || memcmp(h,"PTL\1",4)) return 0;
   int *id[2]={0},n[2]={0},old=L.ns,z=0,start[]={b_store[0].n,b_store[1].n};
+  int was[LB_N]; memcpy(was,L.n,sizeof was);
   FR(g,2) {
-    n[g]=rd16(&f); if (n[g]>B_MAX) { f.err=1; break; }
-    id[g]=calloc(n[g]+1,sizeof(int)); if (!id[g]) { f.err=1; break; }
+    n[g]=rd16(&f); if (n[g]>B_MAX) { io_limit(),f.err=1; break; }
+    id[g]=calloc(n[g]+1,sizeof(int)); if (!id[g]) { io_limit(),f.err=1; break; }
     for (int i=0;i<n[g] && !f.err;i++) {
       int b=rd32(&f); const u8 *p=rdn(&f,b);
       if (!p || !(id[g][i]=!g && b>=4 && !p[0] && !p[1]?l_unpipe(p,b,id[g],i):l_unpack(g,p,b))) f.err=1;
@@ -349,12 +406,13 @@ static int l_read(const u8 *d,int len,int ext) {
   }
   u8 *m=f.err?0:z_inflate(d+f.i,len-f.i,0,&z,64<<20);
   if (m) r=(Rd){m,z}; else r.err=1;
-  for (int k; !r.err && (k=rd8(&r))!=255 && !r.err;) {
+  for (int k; io_ok() && !r.err && (k=rd8(&r))!=255 && !r.err;) {
     char group[24],name[40]; l_untext(&r,group,24),l_untext(&r,name,40); u32 c=rd32(&r);
-    if (k>=LB_N || c>(u32)(r.n-r.i)/2 || c>65535 || L.n[k]+c>131072 || L.ns>=4096) { r.err=1; break; }
+    if (k>=LB_N || c>(u32)(r.n-r.i)/2) { r.err=1; break; }
+    if (c>65535) { io_limit(),r.err=1; break; }
     if (ext && !c) continue;
-    int s=set_new(k,ext?"Imported":group,name,1),at=L.n[k];
-    l_splice(s,at,c);
+    int at=L.n[k];
+    if (l_append(k,ext?"Imported":group,name,c)<0) { r.err=1; break; }
     for (u32 i=0;i<c && !r.err;i++) {
       Item e; l_in(&r,k,&e);
       FR(g,2) if (l_hasbmp(k,g)) {
@@ -366,18 +424,23 @@ static int l_read(const u8 *d,int len,int ext) {
       l_validate(k,&e),memcpy(l_at(k,at+i),&e,l_kind[k].size);
     }
   }
-  int ok=!r.err && (r.n-r.i)%5==0 && (!ext || L.ns>old);
+  int ok=io_ok() && !r.err && (r.n-r.i)%5==0 && (ext?L.ns>old:l_restore(r));
   if (!ok) {
-    while (L.ns>old) l_setdel(L.ns-1);
+    L.ns=old,memcpy(L.n,was,sizeof was);
     FR(g,2) for (int i=start[g];i<b_store[g].n && i<l_bmp[g].n;i++) {
       Buf *b=l_bmp[g].b+i; free(b->p), *b=(Buf){0};
     }
     b_revert(start);
-  } else if (!ext) l_restore(r);
+  }
   return free(m),free(id[0]),free(id[1]),ui_dirty(),ok;
 }
 static int lib_load(const u8 *d,int len) { return l_read(d,len,0); }
-static void l_export(int s) { Buf b = {0}; l_write(&b, s), host_save(u_f("%s.ptset", L.set[s].name), b.p, b.n), free(b.p); }
+static void l_export(int s) {
+  Buf b={0}; l_write(&b,s);
+  if (b.cap>=0) host_save(u_f("%s.ptset",L.set[s].name),b.p,b.n);
+  else toast("Could not export presets");
+  free(b.p);
+}
 static int l_received(int s) {
   if (s < 0 || s >= L.ns || !L.set[s].n) return 0;
   int k = L.set[s].kind; l_show(k,s);
@@ -386,24 +449,30 @@ static int l_received(int s) {
 }
 static int l_register(int k, const char *name, Buf *b) {
   int n=b->n/l_kind[k].size, s=-1; char title[40];
-  if (b->cap<0 || !n || n>65535 || L.n[k]>131072-n || L.ns>=4096) return free(b->p),0;
+  if (!io_ok() || b->cap<0 || !n || b->n%l_kind[k].size) return free(b->p),0;
+  if (n>65535) return free(b->p),io_limit();
   i_stem(title,40,name);
   FR(i,L.ns) if (L.set[i].kind==k && L.set[i].n==n && !memcmp(l_at(k,L.set[i].first),b->p,b->n)) { s=i; break; }
   if (s<0) {
-    s=set_new(k,"Imported",*title?title:"Untitled",1), l_splice(s,L.n[k],n), memcpy(l_at(k,L.set[s].first),b->p,b->n);
+    s=l_append(k,"Imported",*title?title:"Untitled",n);
+    if (s<0) return free(b->p),0;
+    memcpy(l_at(k,L.set[s].first),b->p,b->n);
   }
   return free(b->p),l_received(s);
 }
 static int lib_image(int mode, const char *name, Img *m) {
   int k=mode>=5?LB_GRAIN:LB_BRUSH,a=0,s=l_view[k].set;
-  FR(i, m->w * m->h) if (m->p[i] >> 24 < 250) { a = 1; break; }
-  int id = b_img(m, mode == 4 ? IT_COLOR : a ? IT_ALPHA : IT_DARK, k == LB_GRAIN);
-  free(m->p), m->p = 0;
+  if (!m->p || !z_dim(m->w,m->h)) return 0;
+  int old[]={b_store[0].n,b_store[1].n},sets=L.ns;
+  FR(i,m->w*m->h) if (m->p[i]>>24<250) { a=1; break; }
+  int id=b_img(m,mode==4?IT_COLOR:a?IT_ALPHA:IT_DARK,k==LB_GRAIN);
+  free(m->p),m->p=0;
   if (!id) return 0;
   if (s<0 || !L.set[s].user) s=l_mine(k);
-  char title[40]; i_stem(title,40,name);
-  if (k == LB_GRAIN) { Grain g = {id}; c_copy(g.name, sizeof g.name, title, strlen(title)), l_put(s, L.set[s].first + L.set[s].n, &g); }
-  else { Brush b = b_new(title, CL(MAX(m->w, m->h), 1, 256), id); b.space = mode == 4 ? 1.1f : .1f, b.minsize = b.mindens = 1, l_put(s, L.set[s].first + L.set[s].n, &b); }
+  char title[40]; i_stem(title,40,name); Item x={0};
+  if (k==LB_GRAIN) x.r.id=id,c_copy(x.r.name,sizeof x.r.name,title,strlen(title));
+  else x.b=b_new(title,CL(MAX(m->w,m->h),1,256),id),x.b.space=mode==4?1.1f:.1f,x.b.minsize=x.b.mindens=1;
+  if (!io_ok() || s<0 || !l_put(s,L.set[s].first+L.set[s].n,&x)) return L.ns=sets,b_revert(old),0;
   if(mode==6)A.bucket.pattern=id,A.bucket.kind=INK_TILE;
   else lib_use(k,L.set[s].first+L.set[s].n-1);
   return l_received(s);
@@ -448,7 +517,7 @@ static void lib_tick(void) {
     FR(g,2) while (next[g]<b_store[g].n) {
       if (budget<=0) { ui.wake=1; return; }
       int i=next[g]++,id=i+l_own[g];
-      if ((g || !b_pipe(id)) && !l_bmpat(g,id)->n) l_pack(g,id),budget-=b_cost(b_store[g].t[i]);
+      if (g || !b_pipe(id)) { Buf *b=l_bmpat(g,id); if (b && !b->n) l_pack(g,id),budget-=b_cost(b_store[g].t[i]); }
     }
     if (ui.ms>=l_due) lib_save();
   }
@@ -467,7 +536,8 @@ static const char *const *lib_tips(int *n) {
   int base = B_TIPS, count = b_store[0].n; *n = base + count;
   if (!v || count != last || rev != l_tiprev) {
     if (v && ui.pl == v) ui.pop = 0;
-    t = realloc(t, count * sizeof *t), v = realloc(v, *n * sizeof *v), memcpy(v, names, sizeof names); FR(i,LEN(b_stickers)) v[LEN(names)+i] = b_stickers[i].name;
+    if ((count && !resize_array(&t,count,sizeof *t)) || !resize_array(&v,*n,sizeof *v)) return *n=LEN(names),last=-1,names;
+    memcpy(v, names, sizeof names); FR(i,LEN(b_stickers)) v[LEN(names)+i] = b_stickers[i].name;
     FR(i,LEN(b_play)) v[B_SINGLE+i]=b_play[i];
     FR(i,LEN(b_extra)) v[B_EXTRA+i]=b_extra[i].name;
     FR(i, count) snprintf(t[i], 40, "Stamp %d", i + 1), v[base + i] = t[i];
@@ -482,7 +552,8 @@ static const char *const *lib_tip_groups(int *n) {
   if (n) *n=count;
   if (total!=count) {
     if (groups && ui.groups==groups) ui.pop=0;
-    groups=realloc(groups,count*sizeof *groups),total=count;
+    if (!resize_array(&groups,count,sizeof *groups)) return NULL;
+    total=count;
     FR(i,LEN(b_tips)) groups[i]=i==0?0:i<11?"Shapes":i<21?"Bristles":i<31?"Dry media":i<41?"Spatter":i<56?"Nature":i<63?"Light":"Patterns";
     FR(g,LEN(b_play)) {
       for (int j=b_start(g);j<b_start(g+1);j++) groups[j]=b_play[g];
@@ -493,14 +564,50 @@ static const char *const *lib_tip_groups(int *n) {
   }
   return groups;
 }
+static void l_thumb(int,int,R);
+static struct { int *items,shift,kind; } l_pic;
+static void u_tipart(R r,int i) {
+  int h=ui.big?25:17;
+  lib_tip_preview(u_mid(r,h,h),&(Brush){.tip=i,.hard=1,.round=1},HX(0x22486f),500);
+}
+static void l_art(R r,int i) {
+  int h=ui.big?22:16;
+  R q=u_mid(r,h+2,h);int id=i-l_pic.shift,k=l_pic.kind;
+  if(l_pic.items) {
+    int a=l_pic.items[i];
+    if(a<0)return u_icon(r,a==-2?T_STAR:a==-3?I_CLOCK:I_LIB,0);
+    if(k==OUT_BRUSH)k=LB_BRUSH,id=a;
+    else {
+      if(a>=L.ns)return;
+      Set *s=L.set+a;k=s->kind,id=s->first;
+      if(!s->n)return u_icon(r,I_FOLDER,0);
+      if(k==LB_COLOR) {
+        FR(j,4) {
+          int t=s->first+j*(s->n-1)/3;
+          u32 d=L.color[t].c;R b=u_col(u_slice(q,1,j/2,2),j%2,2,0);
+          u_box(b,0,d,d,HX(0x879eb7));
+        }
+        return;
+      }
+    }
+  }
+  if(id<0)return u_icon(r,i?T_GRAD:I_PAINTS,0);
+  if(k>=0&&k<LB_N&&id<L.n[k]) {
+    if(k==LB_BRUSH)return u_tipart(r,L.brush[id].tip);
+    if(k==LB_GRAD)q=u_mid(r,h+3,ui.big?14:10);
+    l_thumb(k,id,q);
+  }
+}
+static void l_artmenu(const char *const *menu,int k,int *items,int shift) {
+  if(ui.pop==2&&ui.pl==menu)l_pic=(__typeof__(l_pic)){items,shift,k},u_pic.draw=l_art;
+}
 static void lib_pattern(R r,Fill *f) {
   static struct { int ver,n; const char **names,**groups; } menu[2];
   int t=f->kind==INK_TILE,k=t?LB_GRAIN:LB_GRAD,n=L.n[k],shift=t?-1:2,cur=0;
   __typeof__(*menu) *m=&menu[t];
   if(m->ver!=l_version || m->n!=n) {
     if(ui.pop && ui.pl==m->names)ui.pop=0;
-    m->names=realloc(m->names,(n+2)*sizeof *m->names);
-    m->groups=realloc(m->groups,(n+2)*sizeof *m->groups);
+    if (!resize_array(&m->names,n+2,sizeof *m->names) || !resize_array(&m->groups,n+2,sizeof *m->groups)) return;
     m->n=n,m->ver=l_version;
     if(!t)m->names[0]="Ink to paper",m->names[1]="Active gradient",m->groups[0]=m->groups[1]=0;
     for(int i=t;i<n;i++) {
@@ -519,6 +626,7 @@ static void lib_pattern(R r,Fill *f) {
       if(!memcmp(&f->ramp,&L.grad[i].p,sizeof(Paint))){cur=i+2;break;}
   }
   int i=u_groupcombo(r,m->names,m->groups,n+shift,cur);
+  l_artmenu(m->names,k,0,shift);
   if(i<0)return;
   if(t)f->pattern=L.grain[i+1].id;
   else {
@@ -621,12 +729,15 @@ static void l_live(Surf *s,Brush b,u32 col,int tool,int ratio) {
 }
 static void l_badge(R r,const Style *v) {
   if (!u_show(r,u_hash(v,sizeof *v))) return;
-  Surf d=ui.s; d.clip=isect(d.clip,r);
+  static u32 *buf; static int cap;
+  R clip=isect(ui.s.clip,r);
   int h=r.y1-r.y0,w=r.x1-r.x0;
-  if (h<5 || w<5) return;
+  if (h<5 || w<5 || !z_dim(w,h) || empty(clip)) return;
+  if (cap<w*h) { u32 *p=realloc(buf,(size_t)w*h*4); if (!p) return; buf=p,cap=w*h; }
+  Surf d={buf,w,h,{0,0,w,h}};
   float wide=v->line.kind?v->width:0,fx=MAX(v->shadow,MAX(v->glow,v->blur));
   float k=MIN(ui.k,MIN(w,h)/(12+wide+fx*1.5f)),pad=MAX(.5f,k*(wide+fx)*.5f),shade=v->shadow*k*.44f;
-  float a=r.x0+pad,b=r.x1-pad-shade,c=r.y0+pad,e=r.y1-pad-shade;
+  float a=pad,b=w-pad-shade,c=pad,e=h-pad-shade;
   float u=MIN(MIN(b-a,e-c)*.42f,ui.k*5),p=.552285f*u;
   Node n[]={{a,c+u,0,0,0,-p,1,1},{a+u,c,-p,0,0,0,1},{b-u,c,0,0,p,0,1},{b,c+u,0,-p,0,0,1},
     {b,e-u,0,0,0,p,1},{b-u,e,p,0,0,0,1},{a+u,e,0,0,-p,0,1},{a,e-u,0,p,0,0,1}};
@@ -634,9 +745,9 @@ static void l_badge(R r,const Style *v) {
   f_fitpaint(&s,&s.fill),f_fitpaint(&s,&s.line);
   u32 fg=v->glow?HX(0x21263b):!v->fill.kind?HX(0xe8edf2):HX(0xd3dbe5);
   int size=MAX(2,DP(6));
-  for (int y=d.clip.y0;y<d.clip.y1;y++) for (int x=d.clip.x0;x<d.clip.x1;x++)
-    d.p[y*d.w+x]=v->glow || (((x-r.x0)/size+(y-r.y0)/size)&1)?fg:~0u;
+  FR(y,h) FR(x,w) buf[y*w+x]=v->glow || ((x/size+y/size)&1)?fg:~0u;
   shapes_draw(&s,1,ID,1,0,&d);
+  for (int y=clip.y0;y<clip.y1;y++) memcpy(ui.s.p+y*ui.w+clip.x0,buf+(y-r.y0)*w+(clip.x0-r.x0),(clip.x1-clip.x0)*4);
 }
 static void l_sample(R r,const Brush *b,u32 col,int live) {
   static struct { u32 key,used; Surf s; } cache[132]; static u32 turn;
@@ -886,19 +997,18 @@ static void l_create(int k, int copy, int base) {
   Item x;
   if (copy >= 0) memcpy(&x,l_at(k,copy),l_kind[k].size); else x = l_current(k);
   int s=l_target(k); if (s<0) s=l_mine(k);
-  if (L.set[s].n>=65535 || L.n[k]>=131072) { toast("Preset library full"); return; }
+  if (s<0 || L.set[s].n>=65535 || L.n[k]>=131072) { toast("Preset library full"); return; }
   int i=L.set[s].first+L.set[s].n;
-  l_put(s,i,&x), l_show(k,s), l_changed(k), l_recent(k,i), l_rename(k,i,base);
+  if (!l_put(s,i,&x)) return;
+  l_show(k,s), l_changed(k), l_recent(k,i), l_rename(k,i,base);
   u_sc[12+k].off = u_sc[18+k].off = 1<<20;
 }
 static void l_newset(int k,int src,int base) {
   if (L.ns>=4096 || (src>=0 && L.set[src].n+L.n[k]>131072)) { toast("Preset library full"); return; }
   char title[40]="New set"; if (src>=0) snprintf(title,40,"%.30s copy",L.set[src].name);
-  int s=set_new(k,"Mine",title,1);
-  if (src>=0) {
-    int n=L.set[src].n,i=L.n[k];
-    l_splice(s,i,n); if (n) memcpy(l_at(k,i),l_at(k,L.set[src].first),(size_t)n*l_kind[k].size);
-  }
+  int n=src>=0?L.set[src].n:0,i=L.n[k],s=l_append(k,"Mine",title,n);
+  if (s<0) return;
+  if (n) memcpy(l_at(k,i),l_at(k,L.set[src].first),(size_t)n*l_kind[k].size);
   l_show(k,s),l_changed(k),l_rename(k,-s-1,base);
 }
 static void l_swap(int k,int i,int j) {
@@ -975,10 +1085,14 @@ static int l_score(int k,int i,const char *search) {
   return rank;
 }
 static int l_byrank(const void *a,const void *b) { return *(const int *)a-*(const int *)b; }
+static int l_menu(Browser *v,int n) {
+  return resize_array(&v->opt,n,sizeof *v->opt) && resize_array(&v->menu,n,sizeof *v->menu)
+      && resize_array(&v->groups,n,sizeof *v->groups) && resize_array(&v->titles,n,sizeof *v->titles);
+}
 static void lib_outopts(R r,const Fmt *f) {
   static const char *const names[]={"Brushes","Swatches","Gradients","Patterns","Styles","Canvas sizes","Set","Brush"};
   int k=!strcmp(f->ext,"ptset")?LB_N:f->flags&FM_PALETTE?LB_COLOR:!strcmp(f->ext,"pat")?LB_GRAIN:
-    !strcmp(f->ext,"bundle") || !strcmp(f->ext,"brushset")?LB_BRUSH:OUT_BRUSH;
+    !strcmp(f->ext,"bundle") || !strcmp(f->ext,"sutg") || !strcmp(f->ext,"brushset")?LB_BRUSH:OUT_BRUSH;
   u_text(u_cut(&r,'l',ui.big?86:68),k==LB_COLOR?"Palette":k==LB_GRAIN?"Pattern":k==LB_BRUSH?"Brush set":names[k],0,TXT);
   if(k==LB_GRAIN)return lib_pattern(r,&l_outfile.pat);
   static Browser b;
@@ -986,9 +1100,8 @@ static void lib_outopts(R r,const Fmt *f) {
   if(b.version!=l_version || b.set!=k || !b.count) {
     if(ui.pop && ui.pl==b.menu)ui.pop=0;
     int n=single?L.n[LB_BRUSH]+1:L.ns;
+    if (!l_menu(&b,n)) { b.count=0; return; }
     b.set=k,b.version=l_version,b.count=single;
-    b.opt=realloc(b.opt,n*sizeof *b.opt),b.menu=realloc(b.menu,n*sizeof *b.menu);
-    b.groups=realloc(b.groups,n*sizeof *b.groups),b.titles=realloc(b.titles,n*sizeof *b.titles);
     if(single)b.menu[0]="Current brush",b.groups[0]=0,b.opt[0]=-1;
     FR(i,L.ns) {
       Set *t=L.set+i;
@@ -1005,24 +1118,27 @@ static void lib_outopts(R r,const Fmt *f) {
   }
   FR(i,b.count)if(b.opt[i]==sel)cur=i;
   int i=u_groupcombo(r,b.menu,b.groups,b.count,cur);
+  l_artmenu(b.menu,k,b.opt,0);
   if(i>=0)l_outfile.id[k]=b.opt[i];
 }
 static void l_options(int k, Browser *v) {
   if (v->version != l_version) {
-    int n = L.ns + 3; v->version = l_version, v->changed = 1;
+    v->changed = 1;
     if (v->menu && ui.pop && (ui.pl==v->menu || ui.pl==v->menu+3)) ui.pop=0;
-    v->opt = realloc(v->opt,n*sizeof *v->opt), v->menu = realloc(v->menu,n*sizeof *v->menu), v->groups=realloc(v->groups,n*sizeof *v->groups),v->titles=realloc(v->titles,n*sizeof *v->titles);
+    if (!l_menu(v,L.ns+3)) { v->count=v->n=0; return; }
+    v->version=l_version;
     static const char *const top[] = {"All presets","Favourites","Recent"}; v->count = 3;
     FR(i, 3) v->menu[i]=top[i],v->groups[i]=0,v->opt[i]=-1-i;
     FR(s, L.ns) if (L.set[s].kind == k) {
       Set *t=L.set+s; int i=v->count++;
       char *leaf=v->titles[i],*path=leaf+40;
-      snprintf(path,72,"%s",l_path(t)),snprintf(leaf,40,"%s",t->name);
+      snprintf(path,72,"%s",l_path(t)),snprintf(leaf,40,"%s",k==LB_GRAIN && !t->user?"Papers & patterns":t->name);
       v->menu[i]=leaf,v->groups[i]=path,v->opt[i]=s;
     }
   }
   if (!v->changed) return;
-  v->id = realloc(v->id, (L.n[k]+1)*sizeof *v->id), v->changed = v->n = 0;
+  if (!GROW(v->id,L.n[k])) { v->n=0; return; }
+  v->changed = v->n = 0;
   char search[60]; l_terms(search,v->query,sizeof search);
   int filter = *v->query ? L_ALL : v->set, n = filter == L_USED ? l_nrec[k] : filter < 0 ? L.n[k] : L.set[filter].n;
   FR(j, n) {
@@ -1093,6 +1209,10 @@ static int l_cell(R r, int k, int i, int list) {
     if (list) u_cut(&r,'l',5); else { R t = r; r = q; q = t; }
     if (k == LB_CANVAS && w > 185) { Canvas *v = L.canvas+i; u_text(u_cut(&r,'r',90),u_f("%d x %d",v->w,v->h),2,DIM); }
     if (k == LB_COLOR && !*name) { u32 c = L.color[i].c; name = u_f("#%02X%02X%02X",CH(c,0),CH(c,1),CH(c,2)); }
+    if(k==LB_GRAIN) {
+      static const char *const brief[]={[2]="Drawing",[4]="Hot press",[5]="Cold press",[6]="Torchon",[10]="Crumpled",[11]="Corrugated"};
+      if(i<LEN(brief) && brief[i] && u_tw(name,ui.em)>r.x1-r.x0)name=brief[i];
+    }
     l_thumb(k,i,q), u_text(r,name,!list,on?0x123d72:TXT);
   }
   if (l_fav[k][i] && (!list || k == LB_COLOR)) u_box((R){r.x1-DP(5),r.y0,r.x1,r.y0+DP(5)},1,HX(0xffdf69),HX(0xffac10),HX(0xba7b04));
@@ -1111,6 +1231,16 @@ static void l_more(int k, int base, R r, Browser *v) {
     if (l_target(k)>=0) labels[n++]="Rename set...",labels[n++]="Delete set...";
     if (s<0) { memmove(labels+1,labels+2,(n-2)*sizeof *labels); n--; }
     u_popup(base+2,r,labels,n,-1);
+    int z=0;
+    u_pic.id[z++]=I_IMPORT;
+    if(s>=0)u_pic.id[z++]=I_EXPORT;
+    u_pic.id[z++]=I_CLEAR;
+    static const int icons[][4]={{I_DOC,T_STAMP,T_PENCIL,T_CLONE},{I_SWATCHES,I_SHADES,I_F_HUE,T_GRAD},{0},{I_DOC,I_LGRAIN}};
+    if(k<LEN(icons))FR(j,4)if(icons[k][j])u_pic.id[z++]=icons[k][j];
+    u_pic.id[z++]=I_NEWFOLD;
+    if(s>=0)u_pic.id[z++]=I_DUP;
+    if(l_target(k)>=0)u_pic.id[z++]=T_TEXT,u_pic.id[z++]=I_TRASH;
+    u_pic.n=z;
   }
   int c=u_picked(base+2); if (s<0 && c>0) c++;
   int p=c-(k==LB_BRUSH||k==LB_COLOR?7:k==LB_GRAIN?5:3);
@@ -1130,6 +1260,7 @@ static void l_copyhex(u32 c) {
 static void l_eraser(Brush b) { b.tool=T_ERASER,b.mode=0,l_pickbrush(b,-1); }
 static void l_png(Brush b,int grain) {
   u8 *tmp=0; Tip t=grain?*grain_get(b.grain):b_tip(b,&tmp);
+  if (!t.a) return;
   Img m={malloc((size_t)t.w*t.h*4),t.w,t.h}; Buf f={0};
   if (m.p) {
     FR(i,t.w*t.h) m.p[i]=grain?b_pattern(&t,i):t.c?unpremul(t.c[i]):(u32)t.a[i]<<24;
@@ -1145,12 +1276,13 @@ static void lib_preview(R r,const Brush *b,u32 col) {
   if (f&W_RIGHT) {
     static const char *const actions[]={"Browse brushes","Save as new preset","Use as eraser","Restore preset","Export tip as PNG...","Tip from drawing","Colour stamp from drawing","Texture from drawing"};
     u_popup(id,(R){ui.x,ui.y,ui.x,ui.y},actions,LEN(actions),-1);
+    PICS(I_BRUSHES,I_SAVEAS,T_ERASER,I_RESET,I_EXPORT,T_PENCIL,T_STAMP,I_LGRAIN);
   }
   int action=u_picked(id); if (action<0) return;
   if (!action) u_fly(LB_BRUSH);
   if (action==1) {
     int s=l_mine(LB_BRUSH);
-    if (L.n[LB_BRUSH]<131072 && L.set[s].n<65535) l_put(s,L.set[s].first+L.set[s].n,b),l_received(s);
+    if (s>=0 && l_put(s,L.set[s].first+L.set[s].n,b)) l_received(s);
   }
   if (action==2) l_eraser(*b);
   if (action==3) {
@@ -1184,6 +1316,8 @@ static void l_context(int k,int base,Browser *v,int item) {
     }
 #undef L_ACT
     u_popup(base+3,(R){ui.x,ui.y,ui.x,ui.y},menu,n,-1),ui.groups=path;
+    static const int icons[]={T_STAR,I_DUP,I_EXPORT,T_TEXT,I_SAVE,I_PREV,I_NEXT,I_TRASH,I_CHECK,T_ERASER,T_BRUSH,I_EXPORT,I_FILLBG,I_DUP,I_SHADES,I_F_HUE,T_GRAD,I_EXPORT,I_FOLDER,I_DOCS};
+    u_pic.n=n;FR(i,n)u_pic.id[i]=icons[actions[i]];
   }
   int q=u_picked(base+3),i=v->item; if (q<0 || i<0 || i>=L.n[k]) return;
   int c=actions[q];
@@ -1236,12 +1370,14 @@ static void lib_panel(int k, R r) {
   int menu = -1, picked = -1, cur = 0, row = ui.big ? 38 : 21, bt = ui.big ? 40 : 23;
   ui.id = base+5;
   l_options(k,v);
+  if (!v->count) { ui.id=prev,u_scissor(clip); return; }
   R head = u_cut(&r,'t',row), a = u_cut(&head,'r',bt); u_cut(&head,'r',2);
   l_more(k,base,a,v);
   if (u_tip(u_btn(u_cut(&head,'r',bt),I_PLUS,0,0),u_f("Save current %s",noun[k])) & W_CLICK) l_create(k,-1,base);
   u_cut(&head,'r',2);
   FR(i,v->count) if (v->opt[i] == (*v->query?L_ALL:v->set)) cur = i;
   int pick = u_groupcombo(head,v->menu,v->groups,v->count,cur);
+  l_artmenu(v->menu,k,v->opt,0);
   if (pick >= 0) l_show(k,v->opt[pick]), l_changed(k);
   u_cut(&r,'t',3);
   if (r.y1-r.y0 >= DP(row+32) || ui.edit == base+1 || v->ask) {
@@ -1364,9 +1500,16 @@ static int l_near(const int *a,int n,u32 c,int axis,int *best,int pick) {
 static int lib_nearest(u32 c) {
   const Color *s; int n=lib_palette(&s);
   if (s!=l_map.c || n!=l_map.n || l_map.rev!=l_colorrev) {
+    if ((!l_map.key && !(l_map.key=malloc(4096*4))) || (!l_map.index && !(l_map.index=malloc(4096*2))) ||
+        !resize_array(&l_map.order,n,sizeof(int))) {
+      int best=1<<30,id=0;
+      FR(i,n) {
+        u32 p=s[i].c; int r=(int)CH(c,0)-(int)CH(p,0),g=(int)CH(c,1)-(int)CH(p,1),b=(int)CH(c,2)-(int)CH(p,2);
+        int d=3*r*r+6*g*g+2*b*b; if (d<best) best=d,id=i;
+      }
+      return id;
+    }
     l_map.c=s,l_map.n=n,l_map.rev=l_colorrev;
-    l_map.order=realloc(l_map.order,n*sizeof(int));
-    if (!l_map.key) l_map.key=malloc(4096*4),l_map.index=malloc(4096*2);
     memset(l_map.key,0,4096*4);
     FR(i,n) l_map.order[i]=i;
     l_split(l_map.order,n,1);
@@ -1388,6 +1531,7 @@ static void lib_quantize(Img m,int mode) {
   const Color *pal; lib_palette(&pal);
   static const u8 bayer[]={0,48,12,60,3,51,15,63,32,16,44,28,35,19,47,31,8,56,4,52,11,59,7,55,40,24,36,20,43,27,39,23,2,50,14,62,1,49,13,61,34,18,46,30,33,17,45,29,10,58,6,54,9,57,5,53,42,26,38,22,41,25,37,21};
   int row=(m.w+2)*3; int16_t *buf=mode==2?calloc(2*row,sizeof *buf):0;
+  if (mode==2 && !buf) return;
   FR(y,m.h) {
     int16_t *line=buf?buf+row*(y&1):0,*next=buf?buf+row*(1-(y&1)):0;
     int step=buf&&(y&1)?-1:1;
@@ -1522,8 +1666,9 @@ static void l_sort(Color *c,int n,int mode) {
 static int l_palette(const char *title,const Color *c,int n) {
   if (n<=0 || n>65535 || L.n[LB_COLOR]>131072-n || L.ns>=4096) return toast("Palette library full"),0;
   char label[40]; c_copy(label,sizeof label,title,strlen(title));
-  int s=set_new(LB_COLOR,"Mine",label,1),i=L.n[LB_COLOR];
-  l_splice(s,i,n),memcpy(L.color+i,c,n*sizeof *c);
+  int s=l_append(LB_COLOR,"Mine",label,n);
+  if (s<0) return 0;
+  memcpy(L.color+L.set[s].first,c,n*sizeof *c);
   return l_show(LB_COLOR,s),l_changed(LB_COLOR),u_sc[24].off=0,1;
 }
 static int l_editable(void) {
@@ -1565,7 +1710,7 @@ static void l_make(int action) {
     if (set.n<2) { toast("Choose at least two colours"); return; }
     Grad g=l_stops(set);
     int s=l_mine(LB_GRAD);
-    l_put(s,L.set[s].first+L.set[s].n,&g),l_received(s);
+    if (s>=0 && l_put(s,L.set[s].first+L.set[s].n,&g)) l_received(s);
     return;
   }
   l_palette(label,tmp,n);
@@ -1575,7 +1720,7 @@ static void lib_pixel(R r) {
   static int boot,item;
   if (!boot) { boot=1; if (color_set==l_setof(LB_COLOR,0)) l_show(LB_COLOR,c_sprite); }
   int prev=ui.id,base=ui.sec*U_ID+(7<<18),k=LB_COLOR;
-  Browser *v=l_view+k; l_options(k,v); ui.id=base;
+  Browser *v=l_view+k; l_options(k,v); if (!v->count) return; ui.id=base;
   int bar=ui.big?38:21,bt=ui.big?39:23,cur=3;
   R clip=u_scissor(isect(ui.clip,r)),head=u_cut(&r,'t',bar),a=u_cut(&head,'r',bt);
   int cmd=-1;
@@ -1584,6 +1729,7 @@ static void lib_pixel(R r) {
     FR(i,LEN(l_make_names)) menu[i]=l_make_names[i];
     menu[10]="Map layer to palette...",menu[11]="Import palette...",menu[12]="Export palette...",menu[13]="Manage palettes...";
     u_popup(base+32,a,menu,14,-1);
+    PICS(I_PAINTS,I_SWATCHES,I_PIXELSET,I_SHADES,I_F_HUE,I_F_CA,I_F_VIBRANCE,I_F_BRIGHT,I_SWAP,T_GRAD,I_PMAP,I_IMPORT,I_EXPORT,I_SLIDERS);
   }
   cmd=u_picked(base+32);
   u_cut(&head,'r',2);
@@ -1591,6 +1737,7 @@ static void lib_pixel(R r) {
   u_cut(&head,'r',2);
   for (int i=3;i<v->count;i++) if (v->opt[i]==color_set) cur=i;
   int z=u_groupcombo(head,v->menu+3,v->groups+3,v->count-3,cur-3);
+  l_artmenu(v->menu+3,k,v->opt+3,0);
   if (z>=0) l_show(k,v->opt[z+3]),l_changed(k);
   Set set=L.set[color_set]; int n=set.n;
   u_cut(&r,'t',4);
@@ -1624,6 +1771,7 @@ static void lib_pixel(R r) {
       if (f&W_RIGHT) {
         static const char *const menu[]={"Use as background","Replace with foreground","Insert foreground","Remove colour","Copy hex","Create shade ramp","Create harmonies","Toggle favourite"};
         item=at,u_popup(base+33,(R){ui.x,ui.y,ui.x,ui.y},menu,LEN(menu),-1);
+        PICS(I_FILLBG,I_FILLFG,I_PLUS,I_MINUS,I_DUP,I_SHADES,I_F_HUE,T_STAR);
       }
     }
     q.y0+=rows*h,ui.id=base+8,u_scrolled(24,box,q,old);

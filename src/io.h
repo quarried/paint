@@ -17,10 +17,10 @@ static void i_stem(char *s, int n, const char *b) {
 }
 #include "tabs.h"
 #include "embed.h"
-static int file_open(const char *name, const u8 *d, int n) {
+static int i_load(const char *name, const u8 *d, int n) {
   i_opened=0;
   if (!name || n <= 0 || n > MEM_MAX || !d) return toast("Cannot open this file"), 0;
-  if (*name == 1) return !strcmp(name+1,"tabs") ? tb_read(d,n) : !strcmp(name + 1, "autosave") ? tb_load(d, n) : !strcmp(name + 1, "library") && lib_load(d, n);
+  if (*name == 1) return !strcmp(name+1,"faces") ? fo_restore(d,n) : !strcmp(name+1,"tabs") ? tb_read(d,n) : !strcmp(name + 1, "autosave") ? tb_load(d, n) : !strcmp(name + 1, "library") && lib_load(d, n);
   const char *b = name + strlen(name); while (b > name && b[-1] != '/' && b[-1] != '\\') b--;
   i_failed = j_lost = 0;
   int project = i_ext("ptm", b) || (n >= 41 && !memcmp(d, "\211PNG\r\n\032\n", 8) && !memcmp(d + 37, "ptMD", 4));
@@ -28,7 +28,7 @@ static int file_open(const char *name, const u8 *d, int n) {
   int embedded=!project && i_embedded(d,n);
   i_placing=0;
   const Fmt *f;
-  for (int pass=0; !embedded && !i_failed && pass<2; pass++) for (int i=0; (f=fmt_at(i)); i++) {
+  for (int pass=0; !embedded && !i_failed && io_ok() && pass<2; pass++) for (int i=0; io_ok() && (f=fmt_at(i)); i++) {
     if (!f->load || i_ext(f->ext, b) == pass) continue;
     if ((project && i) || (i_mode == 6 ? !(f->flags & FM_FONT) : i_mode >= 3 && !(f->flags & (FM_IMAGE | FM_ANIM | FM_PROJECT | FM_VECTOR)))) continue;
     i_placing = i_mode==7 || (as_image() && (f->flags & (FM_PROJECT | FM_VECTOR | FM_ANIM))) ? b : 0;
@@ -46,11 +46,17 @@ static int file_open(const char *name, const u8 *d, int n) {
   }
   return i_mode = 0, toast("This file type is not supported, or the file is damaged"), 0;
 }
-static void file_save(int i) {
+static int file_open(const char *name,const u8 *d,int n) {
+  int r=io_begin(n)?i_load(name,d,n):0;
+  if(io_end())return r;
+  i_opened=i_mode=0;
+  return toast("File too large for available memory"),-1;
+}
+static void i_save(int i) {
   const Fmt *f = fmt_at(i); Buf b = {0}; char name[128]; if (!f || !f->save) return;
   ras_commit(), f_finish();
   int gz=A.embed && f->save==vg_zip;
-  if ((gz?vg_save(&b):f->save(&b)) && b.n > 0 && b.cap >= 0) {
+  if ((gz?vg_save(&b):f->save(&b)) && b.n > 0 && b.cap >= 0 && io_ok()) {
     snprintf(name, sizeof name, "%s.%.*s", tab_name(tab_index()), (int)strcspn(f->ext, " "), f->ext);
     for (char *p = name; *p; p++) if ((u8)*p < 32 || strchr("<>:\"/\\|?*", *p)) *p = '_';
     int ok=i_attach(&b,f,name);
@@ -59,7 +65,7 @@ static void file_save(int i) {
       put(&b,"\x1f\x8b\x08\0\0\0\0\0\0\xff",10),zlib(&b,v.p,v.n,1),put32(&b,crc(v.p,v.n)),put32(&b,v.n),free(v.p);
       ok=b.cap>=0;
     }
-    if (!ok) { free(b.p); return toast("Could not attach project. Try saving as PaintTM"); }
+    if (!ok || !io_ok()) { free(b.p); return toast("Could not attach project. Try saving as PaintTM"); }
     if (!i && (j_saved!=D.rev || strcmp(A.file,D.name)))memcpy(D.name,A.file,sizeof D.name),j_store();
     i_saving = !i ? D.rev : 0, host_save(name, b.p, b.n), i_saving = 0;
   } else {
@@ -68,10 +74,19 @@ static void file_save(int i) {
   }
   free(b.p);
 }
+static void file_save(int i) {
+  if(io_begin(0))i_save(i);
+  if(!io_end()) {
+    if(!i)tb_saved(D.rev,0);
+    toast("Not enough memory to export. Try a smaller size");
+  }
+}
 static Doc i_old;
 static void doc_begin(int w, int h) {
   ras_commit(), vec_cancel(), f_finish(), i_old = D;
-  D = (Doc){.w = CL(w, 1, IMG_MAX), .h = CL(h, 1, IMG_MAX), .fps = 24, .bg = ~0u, .s = calloc(1, sizeof(Sym)), .ns = 1}, strcpy(D.s->name, "Scene 1"), D.s->nf = 1;
+  D=(Doc){.w=w,.h=h,.fps=24,.bg=~0u};
+  if(!z_dim(w,h) || !(D.s=calloc(1,sizeof(Sym)))) {io_limit();return;}
+  D.ns=1,strcpy(CS.name,"Scene 1"),CS.nf=1;
 }
 static void i_fit(Cel *c,M m,int shift) {
   if (c->ns) {
@@ -82,7 +97,7 @@ static void i_fit(Cel *c,M m,int shift) {
     }
   }
   if (m.a==1 && !m.e && !m.f && GRID(c)==(u32)(TW | TH<<16)) return;
-  Cel *b=cel_new();
+  Cel *b=cel_new();if(!b)return;
   int gw=GRID(c)&65535;
   if (!c->ns && r_int(m)) {
     FR(i,gw*(int)(GRID(c)>>16)) if (c->t[i]) {
@@ -115,7 +130,8 @@ static int i_group(Doc *d,const char *name) {
         Cel *c=l->k[k].c;
         if (!c) continue;
         int *id=j_at(&map,(uintptr_t)c);
-        if (!*id) *id=1,R_PUSH(a,n,c);
+        if(!id || (!*id && !R_PUSH(a,n,c)))return free(a),free(map.s),0;
+        *id=1;
       }
     }
   }
@@ -127,9 +143,8 @@ static int i_group(Doc *d,const char *name) {
   M m={scale,0,0,scale,floorf((D.w-scale*w)*.5f+.001f),floorf((D.h-scale*h)*.5f+.001f)};
   M mi=inv(m);
   int fit=D.w!=w || D.h!=h;
-  undo_push();
   if (fit || shift) {
-    FR(i,n) i_fit(a[i],m,shift);
+    for(int i=0;i<n && io_ok();i++)i_fit(a[i],m,shift);
     if (fit) FR(i,d->ns) FR(j,s[i].nl) {
       Layer *l=s[i].l+j;
       r_xfmask(&l->mask,w,h,m);
@@ -137,21 +152,24 @@ static int i_group(Doc *d,const char *name) {
     }
   }
   if (d->ns>1) {
-    D.s=realloc(D.s,sizeof(Sym)*(shift+d->ns));
+    if(!resize_array(&D.s,shift+d->ns,sizeof(Sym)))return free(a),0;
     memcpy(D.s+D.ns,s+1,sizeof(Sym)*(d->ns-1)),D.ns=shift+d->ns,d->ns=1;
   }
   if (d->bg>>24) {
     Layer *l=lay_new(L_VECTOR,"Paper");
+    if(!l)return free(a),0;
     l->lock=l->depth=1;
     Cel *c=l->k->c;
-    c->ns=1,c->s=malloc(sizeof(Shape));
+    if(!(c->s=malloc(sizeof(Shape))))return free(a),0;
+    c->ns=1;
     Node nodes[]={{0,0},{w,0},{w,h},{0,h}};
     *c->s=(Shape){.kind=S_PATH,.closed=1,.m=m,.alpha=1,.fill={.kind=P_SOLID,.c={d->bg}},.n=r_dup(nodes,sizeof nodes),.nn=4};
+    if(!c->s->n)return free(a),0;
     vec_cache(c);
   }
   D.lay=CS.nl+(d->cur?s->nl-1:d->lay);
   FR(j,s->nl) s->l[j].depth++;
-  CS.l=realloc(CS.l,sizeof(Layer)*(CS.nl+s->nl+1));
+  if(!resize_array(&CS.l,CS.nl+s->nl+1,sizeof(Layer)))return free(a),0;
   memcpy(CS.l+CS.nl,s->l,s->nl*sizeof(Layer)),CS.nl+=s->nl,s->nl=0;
   Layer *g=CS.l+CS.nl++;
   *g=(Layer){.kind=L_FOLDER,.op=255,.vis=1,.open=1};
@@ -163,51 +181,78 @@ static int i_group(Doc *d,const char *name) {
     else timeline_splice(old,s->nf-old);
   }
   if (fit) FR(i,n) if (a[i]->ns) vec_cache(a[i]);
-  free(a),A.play=r_has=0,F.co=0,F.node=-1,f_gen++,dirty_all();
+  free(a);if(!io_ok())return 0;
+  A.play=r_has=0,F.co=0,F.node=-1,f_gen++,dirty_all();
+  return 1;
+}
+static int i_commit(Doc old,int ok) {
+  if(!ok || !io_ok())return doc_free(&D),D=old,0;
+  memcpy(old.name,A.file,sizeof old.name);
+  r_record(old),D.rev=++r_seq,dirty_all();
   return 1;
 }
 static void doc_end(int ok) {
-  if (ok && i_mode==7 && D.s->nl) {
-    Doc d=D; D=i_old,i_old=(Doc){0};
-    if (!i_group(&d,i_placing)) i_failed=1,toast("Group too large. Try opening as a document");
-    doc_free(&d); return;
+  Doc d=D;D=i_old,i_old=(Doc){0};
+  ok=ok && io_ok() && d.s && d.ns && d.s->nl;
+  if(ok && io.depth && (uint64_t)d.w*d.h*4>io_left())ok=io_limit();
+  if(!ok)return doc_free(&d);
+  if(i_mode==7) {
+    Doc old=D;
+    D=doc_copy(&old);
+    if(!i_commit(old,D.s && i_group(&d,i_placing)))i_failed=1,toast("Group too large. Try opening as a document");
+    return doc_free(&d);
   }
-  if (ok && CS.nl && i_placing) {
-    Img m = i2_flat(); doc_free(&D), D = i_old, i_old = (Doc){0};
-    if (!img_place(i_placing, &m)) toast("Could not place this image"), j_lost = 1;
+  if(i_placing) {
+    Doc old=D;D=d;
+    Img m=i2_flat();doc_free(&D),D=old;
+    if(!img_place(i_placing,&m))toast("Could not place this image"),j_lost=1;
     return;
   }
-  Doc d = D; D = i_old; ok = ok && d.s->nl;
-  if (ok && (i_mode==1 || tb_loading)) {
-    i_old=(Doc){0};
-    if (!(i_opened=tb_open(d)))doc_free(&d),i_failed=1;
+  if(i_mode==1 || tb_loading) {
+    if(!(i_opened=tb_open(d)))doc_free(&d),i_failed=1;
     return;
   }
-  if (ok) {
-    undo_push(), i_old = D, D = d, D.rev = r_seq, r_has = 0, A.sym_c = (V){D.w * .5f, D.h * .5f}, A.play = A.sym = 0;
-    *A.file = 0, A.source_set = 0, F.co = 0, F.node = -1, f_gen++, i_opened=1;
+  Doc old=D;D=d;
+  if(!i_commit(old,1))return;
+  r_has=0,A.sym_c=(V){D.w*.5f,D.h*.5f},A.play=A.sym=0;
+  *A.file=0,A.source_set=0,F.co=0,F.node=-1,f_gen++,i_opened=1;
+}
+static Layer *lay_new(int kind,const char *name) {
+  if(!D.s || !io_ok())return 0;
+  Sym *s=&CS;
+  if(s->nl>=65536 || !GROW(s->l,s->nl))return io_limit(),(Layer *)0;
+  Layer *l=s->l+s->nl;
+  *l=(Layer){.kind=kind,.op=255,.vis=1,.open=1,.nk=kind!=L_FOLDER};
+  if(l->nk) {
+    if(!(l->k=malloc(sizeof(Key))))return 0;
+    *l->k=(Key){.c=cel_new(),.m=ID,.alpha=1};
+    if(!l->k->c)return free(l->k),(Layer *)0;
   }
-  doc_free(ok ? &i_old : &d), i_old = (Doc){0}, dirty_all();
+  snprintf(l->name,sizeof l->name,"%s",name);
+  return s->nl++,l;
 }
-static Layer *lay_new(int kind, const char *name) {
-  Sym *s = &CS; GROW(s->l, s->nl); Layer *l = s->l + s->nl++; *l = (Layer){.kind = kind, .op = 255, .vis = 1, .open = 1, .nk = kind != L_FOLDER};
-  if (l->nk) l->k = malloc(sizeof(Key)), *l->k = (Key){.c = cel_new(), .m = ID, .alpha = 1};
-  return snprintf(l->name, sizeof l->name, "%s", name), l;
-}
-static int img_place(const char *name, Img *m) {
+static int img_place(const char *name,Img *m) {
   i_opened=0;
-  if (!m->p || !z_dim(m->w, m->h)) return free(m->p), m->p = 0, 0;
-  if (i_mode >= 3 && i_mode <= 5) return lib_image(i_mode, name, m);
-  int fresh = i_mode == 1 || i_mode==7;
-  if (!i_mode && D.ns == 1 && CS.nl == 1 && CS.nf == 1 && LY.kind == L_RASTER && LY.nk <= 1) {
-    Cel *c = LY.nk ? LY.k->c : 0; fresh = !c || (!c->ns && empty(r_bounds(c)));
+  if(!m->p || !z_dim(m->w,m->h) || !io_ok())return free(m->p),m->p=0,0;
+  if(i_mode>=3 && i_mode<=5)return lib_image(i_mode,name,m);
+  int fresh=i_mode==1 || i_mode==7;
+  if(!i_mode && D.ns==1 && CS.nl==1 && CS.nf==1 && LY.kind==L_RASTER && LY.nk<=1) {
+    Cel *c=LY.nk?LY.k->c:0;fresh=!c || (!c->ns && empty(r_bounds(c)));
   }
-  char s[24]; i_stem(s, sizeof s, name);
-  if (fresh) doc_begin(m->w, m->h), D.bg = 0; else ras_commit(), f_finish(), undo_push();
-  Layer *l = lay_new(L_RASTER, *s ? s : "Layer"); D.lay = CS.nl - 1;
-  cel_blit(l->k->c, m, (D.w - m->w) / 2, (D.h - m->h) / 2), free(m->p), m->p = 0;
-  if (fresh) { if (i_mode==7) i_placing=name; doc_end(1);i_placing=0; } else dirty_all();
-  return 1;
+  char s[24];i_stem(s,sizeof s,name);
+  Doc old={0};
+  if(fresh)doc_begin(m->w,m->h),D.bg=0;
+  else ras_commit(),f_finish(),old=doc_copy(&D);
+  Layer *l=(fresh||old.s)?lay_new(L_RASTER,*s?s:"Layer"):0;
+  if(l) {
+    D.lay=CS.nl-1;
+    cel_blit(l->k->c,m,(D.w-m->w)/2,(D.h-m->h)/2);
+  }
+  free(m->p),m->p=0;
+  if(!fresh)return old.s && i_commit(old,!!l);
+  if(i_mode==7)i_placing=name;
+  doc_end(!!l),i_placing=0;
+  return l && io_ok();
 }
 static int doc_slice(int w,int h,int gap,int margin,int count,int by_col) {
   if (!z_dim(w,h) || (unsigned)gap > IMG_MAX || (unsigned)margin > IMG_MAX) return 0;
@@ -220,15 +265,17 @@ static int doc_slice(int w,int h,int gap,int margin,int count,int by_col) {
   if (!m.p) return 0;
   Img cell = i2_img(w,h); if (!cell.p) return free(m.p),0;
   float fps = D.fps;
-  doc_begin(w,h); CS.nf = count, D.fps = fps;
+  doc_begin(w,h); if(!D.s)return doc_end(0),free(cell.p),free(m.p),0;
+  CS.nf = count, D.fps = fps;
   Layer *l = lay_new(L_RASTER,"Sprites"); Key *keys = calloc(count,sizeof *keys);
-  if (!keys) return doc_end(0),free(cell.p),free(m.p),0;
+  if (!l||!keys) return doc_end(0),free(keys),free(cell.p),free(m.p),0;
   cel_free(l->k->c),free(l->k),l->k = keys,l->nk = 0;
   int ok = 1;
   FR(i,count) {
     int x = margin+(by_col ? i/ny : i%nx)*(w+gap), y = margin+(by_col ? i%ny : i/nx)*(h+gap);
     FR(j,h) memcpy(cell.p+j*w,m.p+(y+j)*m.w+x,w*4);
     keys[i] = (Key){.f=i,.c=cel_new(),.m=ID,.alpha=1}, l->nk++;
+    if(!keys[i].c){ok=0;break;}
     cel_blit(keys[i].c,&cell,0,0);
     if (j_full()) { ok = 0; break; }
   }

@@ -12,11 +12,15 @@ static void a_string(Rd *r,char *s,int cap,int n) {
 static u8 *a_pixels(Rd *r,int *w,int *h) {
   u32 top=rd32b(r), left=rd32b(r); int y=rd32b(r)-top, x=rd32b(r)-left;
   int bits=rd16b(r), method=rd8(r);
-  if (!z_dim(x,y) || x*y>1<<25 || (bits!=1 && bits!=8 && bits!=16 && bits!=32)) return 0;
+  if (r->err || x<1 || y<1 || (bits!=1 && bits!=8 && bits!=16 && bits!=32)) return 0;
+  if (!z_dim(x,y) || x*y>1<<25) return io_limit(),NULL;
   int pitch=(x*bits+7)/8, n=pitch*y; u8 *a=0;
   if (!method) {
-    const u8 *p=rdn(r,n); if (p && (a=malloc(n))) memcpy(a,p,n);
+    const u8 *p=rdn(r,n); if (!p) return 0;
+    if (!(a=malloc(n))) return io_limit(),NULL;
+    memcpy(a,p,n);
   } else if (method==1) {
+    if (y>(r->n-r->i)/2) return 0;
     int z=0; FR(i,y) z+=rd16b(r);
     const u8 *p=rdn(r,z); if (p) a=unpackbits(p,z,n);
   } else if (method==2) {
@@ -24,13 +28,14 @@ static u8 *a_pixels(Rd *r,int *w,int *h) {
   }
   if (!a) return 0;
   if (bits==1) {
-    u8 *out=malloc(x*y); if (!out) return free(a),(u8 *)0;
+    u8 *out=malloc(x*y); if (!out) return free(a),io_limit(),NULL;
     FR(j,y) FR(i,x) out[j*x+i]=a[j*pitch+i/8]&(128>>(i&7))?255:0;
     free(a),a=out;
   } else if (bits==16) FR(i,x*y) a[i]=a[2*i];
   else if (bits==32) {
     Rd f={a,n}; FR(i,x*y) a[i]=c_byte(c_float(rd32b(&f)));
   }
+  if (bits>8) { u8 *p=realloc(a,(size_t)x*y); if (p) a=p; }
   return *w=x,*h=y,a;
 }
 static int a_sample(Rd *r,float *size) {
@@ -46,7 +51,7 @@ static int a_pattern(Rd *r,char *s,char *key) {
   Rd b=a_block(r,0);rdn(&b,16);int channels=rd32b(&b);
   if(channels<1 || channels>64)return 0;
   u8 *ch[5]={0};int w=0,h=0,m=0;
-  FR(i,channels+2)if(rd32b(&b)) {
+  for (int i=0;i<channels+2 && io_ok();i++) if(rd32b(&b)) {
     Rd q=a_block(&b,0);
     if(m==4 && i<channels)continue;
     rd32b(&q);int x,y;u8 *p=a_pixels(&q,&x,&y);
@@ -55,7 +60,7 @@ static int a_pattern(Rd *r,char *s,char *key) {
     free(ch[slot]),ch[slot]=p,w=x,h=y;
   }
   int id=0;
-  if(m && !b.err) {
+  if(m && !b.err && io_ok()) {
     int color=pal || ((mode==3 || mode==4) && m>=3) || ch[4];
     u32 *pixels=color?malloc((size_t)w*h*4):0;
     if(pixels || !color) {
@@ -76,6 +81,7 @@ static int a_pattern(Rd *r,char *s,char *key) {
       }
       id=b_add(1,ch[0],pixels,w,h);
     }
+    else io_limit();
     free(pixels);
   }
   FR(i,5)free(ch[i]);
@@ -114,9 +120,13 @@ static int a_patwrite(Buf *b) {
 }
 static int a_pat(const char *name,const u8 *d,int n) {
   if (n<10 || memcmp(d,"8BPT\0\1",6)) return 0;
-  Rd r={d,n,6}; u32 count=rd32b(&r); if (!count || count>4096) return 0;
+  Rd r={d,n,6}; u32 count=rd32b(&r); if (!count || count>4096) return count?io_limit():0;
   int old[]={b_store[0].n,b_store[1].n}; Buf out={0};
-  FR(i,(int)count) { Grain t={0}; char id[48]; t.id=a_pattern(&r,t.name,id); if (!t.id) break; put(&out,&t,sizeof t); }
+  FR(i,(int)count) {
+    Grain t={0}; char id[48]; t.id=a_pattern(&r,t.name,id);
+    if (!t.id || out.cap<0 || !io_ok()) return free(out.p),b_revert(old),0;
+    put(&out,&t,sizeof t);
+  }
   return l_register(LB_GRAIN,name,&out) || (b_revert(old),0);
 }
 static int a_find(Buf *b,const char *key) {
@@ -160,7 +170,7 @@ static void a_value(ABr *z,const char *obj,const char *k,float x) {
 #undef AOJ
 }
 static int a_desc(Rd *r,ABr *z,const char *parent,const char *key,const char *type,int level) {
-  if (level>18 || r->err) return 0;
+  if (level>18 || r->err || !io_ok() || (z && z->brush.cap<0)) return 0;
   char s[48]; int skip=!z || !strcmp(key,"dualBrush");
 #define AT(a) !memcmp(type,a,4)
   if (AT("Objc") || AT("GlbO") || AT("VlLs")) {
@@ -210,7 +220,7 @@ static int a_abr(const char *name,const u8 *d,int n) {
   Rd r={d,n},desc={0}; int v=rd16b(&r), ver=rd16b(&r), old[]={b_store[0].n,b_store[1].n};
   ABr z={0}; char title[40]; i_stem(title,40,name);
   if (v==1 || v==2) {
-    FR(i,ver) {
+    for (int i=0;i<ver && z.brush.cap>=0 && io_ok();i++) {
       int type=rd16b(&r); Rd q=a_block(&r,0); if (r.err) break;
       Brush b=b_new(title,32,0); rd32b(&q),b.space=rd16b(&q)*.01f;
       if (v==2 && (type==2 || q.n>14)) a_name(&q,b.name,40);
@@ -220,23 +230,27 @@ static int a_abr(const char *name,const u8 *d,int n) {
       if (!q.err) b_push(&z.brush,b);
     }
   } else if ((v==6 || v==7 || v==10) && (ver==1 || ver==2)) {
-    while (r.n-r.i>=12) {
+    while (r.n-r.i>=12 && io_ok()) {
       const u8 *t=rdn(&r,8); if (!t || memcmp(t,"8BIM",4)) break;
       Rd b=a_block(&r,0); if (r.err) break;
       if (!memcmp(t+4,"desc",4)) { desc=b; continue; }
       int g=!memcmp(t+4,"patt",4); if (!g && memcmp(t+4,"samp",4)) continue;
-      while (!b.err && b.n-b.i>4) {
+      while (!b.err && b.n-b.i>4 && io_ok()) {
         Rd q=a_block(&b,1); AAsset a={0}; char s[28];
         if (g) a.id=a_pattern(&q,s,a.key);
         else if (q.n>=(ver==1?66:320)) {
           int len=rd8(&q); a_string(&q,a.key,48,len); q.i=ver==1?47:301;
           float size=0; if (!q.err) a.id=a_sample(&q,&size);
         }
-        if (a.id) put(&z.asset[g],&a,sizeof a);
+        if (a.id) {
+          if (z.asset[g].n>=65535*(int)sizeof a) { z.brush.cap=-1,io_limit(); break; }
+          put(&z.asset[g],&a,sizeof a);
+          if (z.asset[g].cap<0) { z.brush.cap=-1; break; }
+        }
       }
     }
     if (desc.n>4 && rd32b(&desc)==16) a_desc(&desc,&z,"","","Objc",0);
-    if (!z.brush.n) {
+    if (!z.brush.n && z.brush.cap>=0 && io_ok()) {
       AAsset *a=(AAsset *)z.asset[0].p; int count=z.asset[0].n/sizeof *a;
       FR(i,count) { const Tip *t=tip_get(a[i].id); Brush b=b_new("",MIN(512,MAX(t->w,t->h)),a[i].id); snprintf(b.name,40,"%.28s %d",title,i+1), b_push(&z.brush,b); }
     }
@@ -249,7 +263,7 @@ static int a_write(Buf *o) {
   if (!t.a) return free(p),0;
   put16b(o,2),put16b(o,1),put16b(o,2),put32b(o,38+2*n+t.w*t.h),put32b(o,0),put16b(o,MAX(1,(int)(b.space*100+.5f)));
   put32b(o,n),c_u16(o,b.name),put8(o,1),put32b(o,0),put16b(o,t.h),put16b(o,t.w),put32b(o,0),put32b(o,0),put32b(o,t.h),put32b(o,t.w);
-  return put16b(o,8),put8(o,0),put(o,t.a,t.w*t.h),free(p),1;
+  return put16b(o,8),put8(o,0),put(o,t.a,t.w*t.h),free(p),o->cap>=0;
 }
 static const Fmt abr_fmts[]={
   {"abr","Photoshop brush tip",FM_OPEN|FM_SAVE|FM_BRUSH,a_abr,a_write},

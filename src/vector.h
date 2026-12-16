@@ -291,11 +291,11 @@ static void vg_close(Shape *s, int first) {
 static int vg_parse(Shape *s, const char *p, int points) {
   int cmd = points ? 'M' : 0, last = 0, first = -1; V pos = {0}, handle = {0};
   while (*(p = vg_space(p))) {
-    if (s->nn > 262144) return 0;
+    if (!io_ok() || s->nn > 262144) return 0;
     if (strchr("MmLlHhVvQqTtSsCcAaZz",*p)) cmd = *p++;
     int k = cmd & ~32, rel = cmd & 32; if (!cmd) return 0;
     if (k == 'Z') {
-      if (first < 0) return 0;
+      if ((u32)first>=(u32)s->nn) return 0;
       vg_close(s,first), pos = (V){s->n[first].x,s->n[first].y}, last = k, cmd = 0;
       continue;
     }
@@ -395,7 +395,7 @@ static int vg_tags(VG *g, const char *s) {
     } else if (s[1] != '!' && s[1] != '?') {
       if (!g->n && !j_tag(s,"<svg")) return 0;
       if (g->n >= 65535 || d >= LEN(stack)) return 0;
-      int i = g->n; R_PUSH(g->t,g->n,(VGTag){s,i+1});
+      int i=g->n;if(!R_PUSH(g->t,g->n,(VGTag){s,i+1}))return 0;
       VGTag *t = g->t+i;t->parent=d?stack[d-1]:-1;
       if (xml_attr(s,"id",t->id,sizeof t->id)) { unsigned k = vg_hash(t->id); t->next = g->head[k], g->head[k] = i+1; }
       if (e[-1] != '/') stack[d++] = i; else if (!d) return 1;
@@ -478,7 +478,8 @@ static int vg_styles(VG *g) {
         if(k<10000000)k+=*p=='#'?10000:*p=='.'?100:(p==a||strchr(" \n\t\r>",p[-1]))&&*p!='*'&&!strchr(" \n\t\r>",*p);
         p++;
       }
-      R_PUSH(r,nr,(VGRule){a,p,q+1,(int)(e-q-1),k});p++;
+      if(!R_PUSH(r,nr,(VGRule){a,p,q+1,(int)(e-q-1),k}))return free(text.p),free(r),0;
+      p++;
     }
     p=e+1;
   }
@@ -691,6 +692,7 @@ static int vg_layer(VGState v,const char *p,int k) {
   }
   int blend = j_num(p,"data-blend",v.blend);
   Layer *l = j_lay(k,*name ? name : k == L_FOLDER ? "Group" : k == L_RASTER ? "Image" : "Paths",v.d,CL(blend,0,B_N-1),v.alpha*255+.5f,v.vis);
+  if(!l)return -1;
   if (p) l->clip = j_eq(p,"data-clip","1"), l->lock = j_eq(p,"data-lock","1"),l->mhide=xml_attr(p,"data-mask-hidden",name,sizeof name);
   return CS.nl-1;
 }
@@ -879,7 +881,7 @@ static int vg_append(VG *g,VGState v,const char *s,int separate,Shape q,int own,
   Cel *c=CS.l[l].k->c;
   if(v.fx)vg_fxread(g,v.fx,&q);
   if(own)f_typeedge(c,&q,j_num(s,"data-edge",0));
-  if(!pair || !c->ns || !vg_joinfill(c->s+c->ns-1,&q)) R_PUSH(c->s,c->ns,q);
+  if((!pair || !c->ns || !vg_joinfill(c->s+c->ns-1,&q)) && !R_PUSH(c->s,c->ns,q))return shape_free(&q),0;
   return 1;
 }
 static int vg_instance(VG *g,int ref,const char *name,VGState parent,int depth) {
@@ -887,10 +889,10 @@ static int vg_instance(VG *g,int ref,const char *name,VGState parent,int depth) 
   if(tag->symbol)return tag->symbol;
   if(D.ns>=65535 || depth>32 || (u64)(D.ns+1)*TW*TH*sizeof(Tile*)>MEM_MAX/8)return -1;
   int before=D.cur,floor=g->floor,lay=D.lay,id=D.ns;
-  tag->symbol=-1,g->floor=0,D.cur=id,D.lay=0;
-  GROW(D.s,D.ns);D.ns++;
+  if(!GROW(D.s,D.ns))return -1;
+  tag->symbol=-1,g->floor=0,D.cur=id,D.lay=0,D.ns++;
   CS=(Sym){.nf=1};
-  snprintf(CS.name,sizeof CS.name,"%s",*name?name:"Symbol");
+  u_copy(CS.name,sizeof CS.name,*name?name:"Symbol");
   VGState v={.m=ID,.fill="black",.ink="none",.color="black",.fa=1,.ia=1,.alpha=1,.w=1,.size=16,.vis=1,.layer=-1,.nz=1,.vw=parent.vw,.vh=parent.vh,.stroke={1,1}};
   int ok=1;
   for(int j=ref+1;ok && j<tag->end;j=g->t[j].end)ok=vg_visit(g,j,v,depth+1);
@@ -899,7 +901,7 @@ static int vg_instance(VG *g,int ref,const char *name,VGState parent,int depth) 
   return tag->symbol=ok?id:-1;
 }
 static int vg_visit(VG *g,int i,VGState v,int depth) {
-  if (i < 0 || i>=g->n || depth>42 || --g->budget<0) return 0;
+  if (!io_ok() || i < 0 || i>=g->n || depth>42 || --g->budget<0) return 0;
   VGTag t = g->t[i]; const char *s=t.tag; char a[96];
   v.m = mul(v.m,vg_matrix_in(s,"transform")); if (!vg_valid(v.m)) return 0;
   vg_prop(&t,"fill",v.fill,sizeof v.fill), vg_prop(&t,"stroke",v.ink,sizeof v.ink), vg_prop(&t,"color",v.color,sizeof v.color);
@@ -1002,7 +1004,7 @@ static int vg_document(VG *g,const char *s) {
   VGState v; int W,H;
   if (!vg_setup(g,s,&v,&W,&H)) return 0;
   doc_begin(W,H);
-  int ok=vg_visit(g,0,v,0);
+  int ok=D.s && io_ok() && vg_visit(g,0,v,0);
   if (ok && !CS.nl && g->bg) vg_layer(v,0,L_VECTOR);
   if(ok && D.ns>1) {
     int *cost=calloc(D.ns,sizeof(int));

@@ -116,6 +116,9 @@ API(app_nav) void app_nav(int pad,float x,float y,float dx,float dy,float zoom,f
 #endif
 #ifdef __wasm__
 HOST(host_offline) int host_offline(int);
+HOST(host_fonts) int host_fonts(int,int,int);
+static int web_fonts(int cmd,int row,int ticket) { return host_fonts(cmd,cmd==FO_READ?font_book.v[row].ref:0,ticket); }
+API(app_release) void app_release(void *p) { m_free(p); }
 API(app_icon) u32 *app_icon(int n) {
   if (n!=192 && n!=512) return 0;
   Surf a=sg_icon(n,0);
@@ -125,7 +128,7 @@ API(app_icon) u32 *app_icon(int n) {
 #endif
 API(app_boot) void app_boot(int w, int h, float k, int touch) {
 #ifdef __wasm__
-  offline_copy = host_offline;
+  offline_copy=host_offline,font_host=web_fonts;
 #endif
   copy_text = host_set_text, paste_text = host_get_text, r_request = host_paste, r_clipboard = send_clip, ui.touch = touch, app_init(w, h, k); if (touch) A.devices|=DEV_TOUCH; }
 API(app_mode) int app_mode(int m) { int v = i_mode; return i_mode = m, v; }
@@ -162,6 +165,10 @@ static void host_set_text(const char *s) {}
 static void host_get_text(void) {}
 static void host_save(const char *k,const void *p,int n) {}
 #elif !defined(__wasm__)
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 static SDL_Window *win;
@@ -202,6 +209,62 @@ static void h_trackpad(void) {
 }
 #endif
 
+#include "fontlist.h"
+#if defined(PTM_APPLE) && defined(__OBJC__)
+#include "fontmac.h"
+#elif defined(PTM_FT)
+#include "fontlinux.h"
+#elif defined(PTM_DWRITE)
+#include "fontwin.h"
+#endif
+static u8 *h_readfile(const char *path,int limit,int *n) {
+  *n=0;
+  SDL_PathInfo st;
+  if(!path || !SDL_GetPathInfo(path,&st) || st.type!=SDL_PATHTYPE_FILE || !st.size || st.size>limit)return 0;
+  SDL_IOStream *f=SDL_IOFromFile(path,"rb");
+  if(!f)return 0;
+  Sint64 size=SDL_GetIOSize(f);
+  u8 *p=size>0 && size<=limit?SDL_malloc(size):0;
+  if(p&&SDL_ReadIO(f,p,size)==(size_t)size)*n=(int)size;
+  else SDL_free(p),p=0;
+  return SDL_CloseIO(f),p;
+}
+static struct {
+  SDL_Thread *scan,*read;
+  char *path;
+  u8 *data;
+  int n,ticket;
+} hf;
+static int SDLCALL h_discover(void *p) {
+#ifdef PTM_DWRITE
+  if(h_dwrite())return 0;
+#endif
+  h_fontlist();return 0;
+}
+static int SDLCALL h_fetch(void *p) { hf.data=h_readfile(hf.path,FONT_BYTES,&hf.n);return 0; }
+static int h_fonts(int cmd,int row,int tick) {
+  if(!cmd)return FO_NATIVE;
+  if(cmd==FO_READ) {
+    if(hf.read)return 1;
+    hf.path=SDL_strdup(font_book.v[row].path),hf.ticket=tick;
+    if(hf.path&&(hf.read=SDL_CreateThread(h_fetch,"Typeface",0)))return 1;
+    return SDL_free(hf.path),hf.path=0,0;
+  }
+  return (hf.scan=SDL_CreateThread(h_discover,"Font catalog",0))!=0;
+}
+static void h_fontpoll(int stop) {
+  if(hf.scan&&(stop||SDL_GetThreadState(hf.scan)==SDL_THREAD_COMPLETE)) {
+    SDL_WaitThread(hf.scan,0),hf.scan=0;
+    if(!stop)app_font_end(1);
+  }
+  if(hf.read&&(stop||SDL_GetThreadState(hf.read)==SDL_THREAD_COMPLETE)) {
+    SDL_WaitThread(hf.read,0),hf.read=0;
+    if(!stop)app_font_data(hf.ticket,hf.data,hf.n);
+    SDL_free(hf.path),SDL_free(hf.data),hf.path=0,hf.data=0;
+    if(fo.waiting&&!stop)fo_select(fo_row(fo.key));
+  }
+  if(stop)font_clear(&font_scan),font_clear(&font_book);
+}
 typedef struct { u32 rev; int n; char name[160], ext[16]; SDL_DialogFileFilter filter; u8 data[]; } Save;
 static bool h_post(int code, char *p, u32 arg) {
   SDL_Event e = {.user = {.type = h_evt, .code = code, .data1 = p, .data2 = (void *)(uintptr_t)arg}};
@@ -289,7 +352,7 @@ static Img h_decode(const u8 *data, int n) {
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef g = a.p && cs ? CGBitmapContextCreate(a.p,w,h,8,4*w,cs,kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : 0;
     if (g) { CGContextDrawImage(g, CGRectMake(0,0,w,h), img), CGContextRelease(g); FR(i, w*h) a.p[i] = unpremul(a.p[i]); }
-    else free(a.p), a.p = 0;
+    else m_free(a.p), a.p = 0;
     if (cs) CGColorSpaceRelease(cs);
     CGImageRelease(img);
   }
@@ -303,14 +366,14 @@ static Img h_decode(const u8 *data, int n) {
   Img a = {0}; SDL_Surface *s = IMG_Load_IO(SDL_IOFromConstMem(data, n), true);
   if (s) {
     a = i2_img(s->w,s->h);
-    if (a.p && !SDL_ConvertPixels(s->w,s->h,s->format,s->pixels,s->pitch,SDL_PIXELFORMAT_RGBA32,a.p,4*s->w)) free(a.p), a.p = 0;
+    if (a.p && !SDL_ConvertPixels(s->w,s->h,s->format,s->pixels,s->pitch,SDL_PIXELFORMAT_RGBA32,a.p,4*s->w)) m_free(a.p), a.p = 0;
     SDL_DestroySurface(s);
   }
   return a;
 }
 #endif
 static void load(const char *f, const char *as, int m) {
-  SDL_PathInfo st; size_t n = 0; u8 *d = f && SDL_GetPathInfo(f, &st) && st.type == SDL_PATHTYPE_FILE && st.size <= MEM_MAX ? SDL_LoadFile(f, &n) : 0;
+  int n;u8 *d=h_readfile(f,m==6?FONT_BYTES:(int)io_input(),&n);
   if (d && n && n <= MEM_MAX) {
     i_mode = m; int ok = app_file(as, d, (int)n);
 #if defined(PTM_APPLE) || defined(PTM_IMG)
@@ -401,7 +464,7 @@ int main(int argc, char **argv) {
     FR(i,128*128) icon.p[i]=unpremul(icon.p[i]);
     SDL_Surface *s = SDL_CreateSurfaceFrom(128,128,SDL_PIXELFORMAT_RGBA32,icon.p,128*4);
     if (s) SDL_SetWindowIcon(win,s),SDL_DestroySurface(s);
-    free(icon.p);
+    m_free(icon.p);
   }
   SDL_Texture *tex = 0; SDL_Cursor *cur[8]; SDL_Event e; int w, ht, run = 1, shown = 0, typing = 0, repaint = 1;
   int force=0, mouse=0;
@@ -412,8 +475,12 @@ int main(int argc, char **argv) {
 #endif
   static const SDL_SystemCursor sc[] = {SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_CROSSHAIR, SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_EW_RESIZE, SDL_SYSTEM_CURSOR_NS_RESIZE};
   FR(i, LEN(cur)) cur[i] = SDL_CreateSystemCursor(sc[i]);
+  io.limit=(size_t)CL(SDL_GetSystemRAM()/3,512,3072)*MIB,font_host=h_fonts;
   SDL_SetRenderVSync(ren, 1), SDL_GetWindowSizeInPixels(win, &w, &ht), app_boot(w, ht, SDL_GetWindowDisplayScale(win), 0);
-  load(pref("ui"), "\1ui", 0), load(pref("library"), "\1library", 0), load(pref("tabs"), "\1tabs", 0);
+#if defined(PTM_APPLE) && defined(__OBJC__) || defined(PTM_FT) || defined(PTM_DWRITE)
+  shaper=(__typeof__(shaper)){h_faceopen,h_faceclose,h_faceline};
+#endif
+  fo_scan(FO_LOCAL),load(pref("faces"), "\1faces",0),load(pref("ui"), "\1ui", 0), load(pref("library"), "\1library", 0), load(pref("tabs"), "\1tabs", 0);
   for(int i=0;;i++){const char *key=app_recover(i);if(!key)break;load(pref(key),"\1autosave",0);}
   for (int i = 1; i < argc; i++) load(argv[i],argv[i],1);
   while (run || h_pending) {
@@ -495,6 +562,7 @@ int main(int argc, char **argv) {
       if(h_quit())break;
       run=1;
     }
+    if(hf.scan||hf.read)h_fontpoll(0);
     Frame *r = app_frame((double)SDL_GetTicksNS() / 1e6);
     h_title();
     if (r->text != typing) { if ((typing = r->text)) SDL_StartTextInput(win); else SDL_StopTextInput(win); }
@@ -507,9 +575,11 @@ int main(int argc, char **argv) {
     if (!empty(r->d) || repaint) {
       if (r->nd > 1) { FR(i, r->nd) upload(tex, r, r->rects[i]); } else if (!empty(r->d)) upload(tex, r, r->d);
       SDL_RenderTexture(ren, tex, 0, 0), SDL_RenderPresent(ren), repaint = 0;
-    } else SDL_WaitEventTimeout(0, ui.grab || A.play || j_new.b.p || ui.wake ? 5 : 80);
+    } else SDL_WaitEventTimeout(0, hf.read || ui.grab || A.play || j_new.b.p || ui.wake ? 5 : 80);
   }
   if(run)app_suspend();
+  h_fontpoll(1),fo_drop();
+  for(int i=T_FACES;i<font_count;i++)if(t_fonts[i].host)shaper.close(t_fonts[i].host);
 #if defined(PTM_APPLE) && defined(__OBJC__)
   if (h_monitor) [NSEvent removeMonitor:h_monitor];
 #endif

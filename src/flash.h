@@ -23,23 +23,29 @@ static int f_next(const Shape *s, int i) {
 static void f_ctl(const Shape *s, int i, int j, V *c) { Node *a = s->n + i, *b = s->n + j; c[0] = (V){a->x, a->y}, c[1] = (V){a->x + a->ox, a->y + a->oy}, c[2] = (V){b->x + b->ix, b->y + b->iy}, c[3] = (V){b->x, b->y}; }
 static int f_flatseg(const V *c) { return c[0].x == c[1].x && c[0].y == c[1].y && c[2].x == c[3].x && c[2].y == c[3].y; }
 static V f_bez(const V *c, float t) { V a = f_lv(c[0], c[1], t), b = f_lv(c[1], c[2], t), d = f_lv(c[2], c[3], t); return f_lv(f_lv(a, b, t), f_lv(b, d, t), t); }
-static void f_pt(V v, float w, int brk) {
-  if (f_fl.n == f_fl.cap) f_fl.p = realloc(f_fl.p, sizeof(FP) * (f_fl.cap = f_fl.cap * 2 + 256));
+static int f_points(FP **p,int *cap) {
+  int n=MIN(*cap*2+256,MEM_MAX/(int)sizeof(FP));
+  if(n<=*cap || !resize_array(p,n,sizeof(FP)))return io_limit();
+  return *cap=n,1;
+}
+static int f_pt(V v, float w, int brk) {
+  if (f_fl.n==f_fl.cap && !f_points(&f_fl.p,&f_fl.cap)) return f_fl.n=0;
   f_fl.p[f_fl.n++] = (FP){CL(v.x, -1e6f, 1e6f), CL(v.y, -1e6f, 1e6f), w, brk};
+  return 1;
 }
 #include "type.h"
 static void f_flat(const Shape *s, M m, float r) {
-  f_fl.n = 0; V c[4]; m = mul(m, s->m);
+  f_fl.n = 0; if (!s->n || !io_ok()) return; V c[4]; m = mul(m, s->m);
   FR(i, s->nn) {
     Node *a = s->n + i; int j = f_next(s, i), n = 1;
-    if (!i || a->brk) f_pt(app(m, (V){a->x, a->y}), a->w, 1);
+    if ((!i || a->brk) && !f_pt(app(m, (V){a->x, a->y}), a->w, 1)) return;
     if (j < 0) continue;
     f_ctl(s, i, j, c); FR(k, 4) c[k] = app(m, c[k]);
     if (!f_flatseg(c)) {
       float d = MAX(hypotf(c[0].x - 2 * c[1].x + c[2].x, c[0].y - 2 * c[1].y + c[2].y), hypotf(c[1].x - 2 * c[2].x + c[3].x, c[1].y - 2 * c[2].y + c[3].y));
       n = (int)CL(sqrtf(7.5f * d * (1 + r / (f_dist(c[0], c[3]) + 1))) + 1, 1.f, 200.f);
     }
-    for (int k = 1; k <= n; k++) f_pt(f_bez(c, k / (float)n), a->w + (s->n[j].w - a->w) * k / n, 0);
+    for (int k = 1; k <= n; k++) if (!f_pt(f_bez(c, k / (float)n), a->w + (s->n[j].w - a->w) * k / n, 0)) return;
   }
 }
 static int f_frame(const Shape *s, float el) { int n = MAX(1, D.s[s->sym].nf), f = s->sf + (int)el; return s->loop ? (f % n + n) % n : CL(f, 0, n - 1); }
@@ -82,7 +88,7 @@ static int f_varies(const Shape *s) {
 static void f_borderpt(Shape *d,V p,int start) {
   if(d->nn>=262144 || d->nn<0 || !isfinite(p.x+p.y)) {d->nn=-1;return;}
   if(!start && d->nn>0 && d->n[d->nn-1].x==p.x && d->n[d->nn-1].y==p.y)return;
-  R_PUSH(d->n,d->nn,(Node){.x=p.x,.y=p.y,.w=1,.brk=start});
+  if(!R_PUSH(d->n,d->nn,(Node){.x=p.x,.y=p.y,.w=1,.brk=start}))d->nn=-1;
 }
 static void f_borderarc(Shape *d,V p,float r,float a,float span,int start) {
   int n=CL((int)ceilf(span*sqrtf(r)),1,64);
@@ -186,7 +192,8 @@ static void f_dashed(FP *q,int n,float r,int cl,const LineStyle *s,float scale,i
   int k=0;
   while(k<m-1 && phase>0 && phase>=dash[k])phase-=dash[k++];
   double left=dash[k]-phase;
-  FP local[160],*buf=n<=76?local:malloc((2*n+8)*sizeof(FP));if(!buf)return;
+  FP local[160],*buf=n<=76?local:malloc((2*n+8)*sizeof(FP));
+  if(!buf){if(out)out->nn=-1;return;}
   FP *p=buf+n+4;
   int first=0,count=0,start=cl && !(k&1);
   for(int j=1;j<n && *budget>0;j++) {
@@ -226,6 +233,7 @@ static void f_tracepen(float r,int closed,const LineStyle *s,float scale,Shape *
       if(hypotf(f_fl.p[e].x-q[n-1].x,f_fl.p[e].y-q[n-1].y)>.001f)q[n++]=f_fl.p[e];
     if(s->n && s->n<=8)f_dashed(q,n,r,closed,s,scale,&budget,out);
     else f_penrun(q,n,r,closed,s,out);
+    if(out && out->nn<0)return;
   }
 }
 static void f_stroke(float r,int closed,const LineStyle *s,float scale) { f_tracepen(r,closed,s,scale,0); }
@@ -236,10 +244,14 @@ static int f_expand(const Shape *s,Shape *d) {
   a.m=ID;
   float r=a.width*.5f;
   f_flat(&a,ID,r),f_tracepen(r,a.closed,&a.stroke,1,d);
-  if (d->nn<0) return free(d->n),d->n=0,d->nn=0,0;
+  if (d->nn<0 || !io_ok()) return free(d->n),d->n=0,d->nn=0,0;
   return 1;
 }
-static Surf f_surf(int w, int h) { return (Surf){calloc((size_t)w * h + 1, 4), w, h, {0, 0, w, h}}; }
+static Surf f_surf(int w,int h) {
+  if(w<=0 || h<=0 || w>(MEM_MAX/4-1)/h)return io_limit(),(Surf){0};
+  u32 *p=calloc((size_t)w*h+1,4);
+  return p?(Surf){p,w,h,{0,0,w,h}}:(Surf){0};
+}
 static void f_blit(Surf *d, const Surf *s, int dx, int dy, float alpha) {
   R r = isect(d->clip, (R){dx, dy, dx + s->w, dy + s->h}); int k = (int)(alpha * 255 + .5f);
   for (int y = r.y0; y < r.y1; y++) for (int x = r.x0; x < r.x1; x++) { u32 c = s->p[(y - dy) * s->w + x - dx], *p = d->p + y * d->w + x; if (c) *p = over(*p, k > 254 ? c : scale8(c, k)); }
@@ -293,7 +305,7 @@ static inline void f_boxes(u8 *restrict p,u8 *restrict b,int w,int h,int r,int n
 }
 static void f_blur(Surf *s,float rad) {
   int r=f_radius(rad);
-  if(!r || s->w<1 || s->h<1)return;
+  if(!r || !s->p || s->w<1 || s->h<1)return;
   size_t n=(size_t)s->w*s->h*4;
   u8 *b=malloc(n+16*s->w);
   if(b)f_boxes((u8*)s->p,b,s->w,s->h,r,4,(u32*)(b+n)),free(b);
@@ -332,7 +344,7 @@ static void f_fx(const Shape *s,M m,float alpha,float el,Surf *d) {
   int w=a.x1-a.x0,h=a.y1-a.y0;
   size_t n=(size_t)w*h;
   R q=isect(d->clip,a);
-  if(n>6u<<20 && MAX(q.x1-q.x0,q.y1-q.y0)>512) {
+  if((uint64_t)w*h>6u<<20 && MAX(q.x1-q.x0,q.y1-q.y0)>512) {
     Surf a=*d,b=*d;
     if(q.x1-q.x0>q.y1-q.y0)a.clip.x1=b.clip.x0=(q.x0+q.x1)/2;
     else a.clip.y1=b.clip.y0=(q.y0+q.y1)/2;
@@ -350,7 +362,8 @@ static void f_fx(const Shape *s,M m,float alpha,float el,Surf *d) {
   f_blit(d,&o,a.x0,a.y0,alpha*s->alpha),free(o.p);
 }
 static void shapes_draw(Shape *s, int n, M m, float alpha, float el, Surf *d) {
-  for (; n-- > 0; s++) {
+  if(!d->p || !s)return;
+  for (; n-- > 0 && io_ok(); s++) {
     R c = isect(f_area(s, m, el), isect(d->clip, (R){0, 0, d->w, d->h})); float al = alpha * s->alpha; M e = mul(m, s->m); float r = s->width * f_scale(e) * .5f;
     if (empty(c) || al <= 0) continue;
     if (s->tint >> 24 || s->blur > 0 || s->glow > 0 || s->shadow > 0 || (al<1 && s->line.kind && s->fill.kind)) { f_fx(s, m, alpha, el, d); continue; }
@@ -376,9 +389,11 @@ static void shapes_draw(Shape *s, int n, M m, float alpha, float el, Surf *d) {
 static int shape_outline(const Shape *s, float tol, V **pts, int **cnt) {
   float k = .1f / MAX(tol, 1e-4f); int n = 0, np = 0; Shape t = *s; t.m = ID; *pts = 0, *cnt = 0; f_fl.n = 0;
   if (s->kind == S_TEXT) f_text(s, (M){k, 0, 0, k, 0, 0}, T_MAX, 0); else if (s->kind == S_PATH) f_flat(&t, (M){k, 0, 0, k, 0, 0}, 0);
+  if(!f_fl.n || !io_ok())return 0;
   *pts = malloc(sizeof(V) * (f_fl.n + 1)), *cnt = malloc(sizeof(int) * (f_fl.n + 1));
+  if(!*pts || !*cnt)return free(*pts),free(*cnt),*pts=0,*cnt=0,0;
   FR(i, f_fl.n) {
-    FP *p = f_fl.p + i; if (p->brk) (*cnt)[n++] = 0;
+    FP *p = f_fl.p + i; if (!n || p->brk) (*cnt)[n++] = 0;
     if (s->kind == S_PATH && s->closed && !p->brk && (*cnt)[n - 1] > 1 && (i + 1 == f_fl.n || p[1].brk)) continue;
     (*pts)[np++] = (V){p->x / k, p->y / k}, (*cnt)[n - 1]++;
   }
@@ -389,14 +404,14 @@ static Shape f_typepath(const Shape *s,int edge) {
   Shape p=*s;
   p.kind=S_PATH,p.text=0,p.closed=p.nonzero=!!s->nn;
   if(s->nn) {
-    p.n=r_dup(s->n,sizeof(Node)*s->nn);
+    p.n=r_dup(s->n,sizeof(Node)*s->nn);if(!p.n)p.nn=0;
     FR(i,p.nn) {
       Node *a=p.n+i;
       a->x*=s->size,a->y*=s->size,a->ix*=s->size,a->iy*=s->size,a->ox*=s->size,a->oy*=s->size;
     }
   } else {
     f_fl.n=0,f_text(s,ID,T_MAX,0);
-    p.nn=f_fl.n,p.n=malloc(p.nn*sizeof(Node));
+    p.nn=f_fl.n,p.n=p.nn?malloc(p.nn*sizeof(Node)):0;if(!p.n)p.nn=0;
     FR(i,p.nn)p.n[i]=(Node){.x=f_fl.p[i].x,.y=f_fl.p[i].y,.w=1,.brk=!!f_fl.p[i].brk};
     p.width=s->size*t_width(s)+(edge?s->width:0);
   }
@@ -410,7 +425,7 @@ static void f_typeedge(Cel *c,Shape *s,float width) {
   Shape *e=c->s+c->ns-1;
   if(e->kind!=S_PATH || e->fill.kind || !e->line.kind || memcmp(&s->m,&e->m,sizeof(M)))return;
   Shape p=f_typepath(s,1);
-  int ok=p.nn==e->nn;
+  int ok=p.nn && p.nn==e->nn;
   for(int i=0;i<p.nn && ok;i++) {
     Node a=p.n[i],b=e->n[i];
     ok=(!i || !!a.brk==!!b.brk) && fabsf(a.x-b.x)+fabsf(a.y-b.y)<.01f &&
@@ -419,15 +434,24 @@ static void f_typeedge(Cel *c,Shape *s,float width) {
   free(p.n);
   if(ok)s->width=width,s->stroke=e->stroke,s->line=e->line,shape_free(e),c->ns--;
 }
-static void f_put(Cel *c, int at, Shape s) { GROW(c->s, c->ns); memmove(c->s + at + 1, c->s + at, sizeof(Shape) * (c->ns++ - at)); c->s[at] = s; }
+static int f_put(Cel *c,int at,Shape s) {
+  if(!c || (u32)at>c->ns || !io_ok() || !GROW(c->s,c->ns))return shape_free(&s),0;
+  memmove(c->s+at+1,c->s+at,sizeof(Shape)*(c->ns++-at));
+  return c->s[at]=s,1;
+}
 static void f_del(Cel *c, int i) { shape_free(c->s+i), memmove(c->s + i, c->s + i + 1, sizeof(Shape) * (--c->ns - i)); }
-static void f_node(Shape *s, Node n) { GROW(s->n, s->nn); s->n[s->nn++] = n; }
+static int f_node(Shape *s,Node n) {
+  if(!io_ok() || !GROW(s->n,s->nn))return 0;
+  return s->n[s->nn++]=n,1;
+}
 static int f_split(Shape *s, int i, float t) {
-  int j = f_next(s, i); V c[4]; f_ctl(s, i, j, c); int line = f_flatseg(c);
+  if((u32)i>=s->nn)return i;
+  int j=f_next(s,i); if(j<0 || !io_ok() || !GROW(s->n,s->nn))return i;
+  V c[4]; f_ctl(s, i, j, c); int line = f_flatseg(c);
   V a = f_lv(c[0], c[1], t), b = f_lv(c[1], c[2], t), d = f_lv(c[2], c[3], t), e = f_lv(a, b, t), g = f_lv(b, d, t), p = line ? f_lv(c[0], c[3], t) : f_lv(e, g, t);
   Node n = {p.x, p.y, 0, 0, 0, 0, s->n[i].w + (s->n[j].w - s->n[i].w) * t, 0};
   if (!line) n.ix = e.x - p.x, n.iy = e.y - p.y, n.ox = g.x - p.x, n.oy = g.y - p.y, s->n[i].ox = a.x - c[0].x, s->n[i].oy = a.y - c[0].y, s->n[j].ix = d.x - c[3].x, s->n[j].iy = d.y - c[3].y;
-  GROW(s->n, s->nn); memmove(s->n + i + 2, s->n + i + 1, sizeof(Node) * (s->nn++ - i - 1)); s->n[i + 1] = n;
+  memmove(s->n + i + 2, s->n + i + 1, sizeof(Node) * (s->nn++ - i - 1)); s->n[i + 1] = n;
   return i + 1;
 }
 static int f_end(const Shape *s,int i) { while(++i<s->nn && !s->n[i].brk){} return i; }
@@ -438,13 +462,20 @@ static void f_rev(Shape *s) {
     for(int a=i;a<j;a++) {Node *n=s->n+a,t=*n;n->ix=t.ox,n->iy=t.oy,n->ox=t.ix,n->oy=t.iy,n->brk=a==i;}
   }
 }
-static void f_open(Shape *s) {
-  Shape d = *s; d.n = 0, d.nn = 0, d.closed = 0;
-  FR(i, s->nn) { int j = f_next(s, i); f_node(&d, s->n[i]); if (!i) d.n[0].brk = 1; if (j >= 0 && j <= i) f_node(&d, s->n[j]), d.n[d.nn - 1].brk = 0; }
-  free(s->n), *s = d;
+static int f_open(Shape *s) {
+  if(!s->closed){if(s->nn)s->n[0].brk=1;return 1;}
+  Shape d=*s; d.n=0,d.nn=d.closed=0;
+  if(s->nn && !resize_array(&d.n,2u*s->nn,sizeof(Node)))return 0;
+  FR(i,s->nn) {
+    int j=f_next(s,i);
+    d.n[d.nn++]=s->n[i]; if(!i)d.n[0].brk=1;
+    if(j>=0 && j<=i)d.n[d.nn]=s->n[j],d.n[d.nn++].brk=0;
+  }
+  return free(s->n),*s=d,1;
 }
 static void f_xf(Shape *d, const Shape *b, M t) {
   if (b->kind != S_PATH) { d->m = mul(t, b->m); return; }
+  if(d->nn<b->nn || !d->n)return;
   FR(i, b->nn) {
     Node n = b->n[i], *o = d->n + i; V p = app(t, (V){n.x, n.y}); o->x = p.x, o->y = p.y;
     o->ix = t.a * n.ix + t.c * n.iy, o->iy = t.b * n.ix + t.d * n.iy, o->ox = t.a * n.ox + t.c * n.oy, o->oy = t.b * n.ox + t.d * n.oy;
@@ -456,7 +487,16 @@ static void f_line_scale(Shape *s,float z) {
   FR(i,s->stroke.n)s->stroke.dash[i]*=z;
 }
 static void f_bake(Cel *c) { FR(i, c->ns) { Shape *s = c->s + i; M m = s->m, o = ID; if (s->kind == S_PATH && memcmp(&m, &o, sizeof m)) f_xf(s, s, m), f_line_scale(s,f_scale(m)), s->m = ID; } }
-static Cel *f_copy(const Cel *c, int el) { Cel *d = cel_new(); FR(i, c->ns) f_put(d, i, f_dup(c->s + i)), d->s[i].sf += el; return d; }
+static Cel *f_copy(const Cel *c,int el) {
+  Cel *d=cel_new(); if(!d)return 0;
+  if(c->ns && !resize_array(&d->s,c->ns,sizeof(Shape)))return cel_free(d),NULL;
+  FR(i,c->ns) {
+    Shape q=f_dup(c->s+i);
+    if(q.nn!=c->s[i].nn || (*t_str(c->s+i) && !q.text))return shape_free(&q),cel_free(d),NULL;
+    q.sf+=el,d->s[d->ns++]=q;
+  }
+  return d;
+}
 static Box f_celbox(const Cel *c, M m, float el, int tight) {
   Box b = f_nil; if (c->ns) { FR(i, c->ns) b = f_jbox(b, f_box(c->s + i, m, el, tight)); return b; }
   R r = c->t ? r_bounds(c) : (R){0}; return empty(r) ? b : f_xbox((Box){{r.x0, r.y0}, {r.x1, r.y1}}, m);
@@ -464,7 +504,7 @@ static Box f_celbox(const Cel *c, M m, float el, int tight) {
 
 static Key *f_span(Layer *l, float f, Key **nx, float *t) {
   Key *k = key_at(l, (int)f); *nx = 0, *t = 0;
-  if (!k || !k->c || !k->tween || k + 1 >= l->k + l->nk || f <= k->f) return k;
+  if (!k || !k->c || !k->tween || k + 1 >= l->k + l->nk || !k[1].c || f <= k->f) return k;
   float u = (f - k->f) / (k[1].f - k->f); *nx = k + 1, *t = u + k->ease * u * (1 - u);
   return k;
 }
@@ -504,7 +544,11 @@ static Shape f_lerps(const Shape *a, const Shape *b, float t, int spin) {
 }
 static Shape f_sub(const Shape *s, int k) {
   Shape d = *s; d.n = 0, d.nn = 0; k++;
-  FR(i, s->nn) if (k -= !i || s->n[i].brk, !k) f_node(&d, s->n[i]);
+  FR(i,s->nn) if(k-=!i || s->n[i].brk,!k) {
+    d.nn=f_end(s,i)-i;
+    d.n=r_dup(s->n+i,d.nn*sizeof(Node));if(!d.n)d.nn=-1;
+    break;
+  }
   return d;
 }
 static V f_mean(const Shape *s) { V c = {0, 0}; FR(i, s->nn) c = f_add(c, (V){s->n[i].x, s->n[i].y}, 1.f / s->nn); return c; }
@@ -512,20 +556,27 @@ static Shape f_morph(const Shape *a, const Shape *b, float t) {
   Shape r = f_lerps(a, b, t, 0); r.n = 0, r.nn = 0, r.closed = a->closed && b->closed;
   for (int k = 0;; k++) {
     Shape s[2] = {f_sub(a, k), f_sub(b, k)}; V c[2]; float area[2] = {0};
+    if(s[0].nn<0 || s[1].nn<0)goto fail;
     if (!s[0].nn && !s[1].nn) return free(s[0].n), free(s[1].n), r;
-    FR(i, 2) if (!s[i].nn) { V m = f_mean(s + !i); FR(j, s[!i].nn) f_node(s + i, (Node){m.x, m.y, 0, 0, 0, 0, s[!i].n[j].w, !j}); s[i].closed = s[!i].closed; }
-    FR(i, 2) if (s[i].closed && !r.closed) f_open(s + i);
+    FR(i, 2) if (!s[i].nn) { V m = f_mean(s + !i); FR(j, s[!i].nn) if(!f_node(s + i, (Node){m.x, m.y, 0, 0, 0, 0, s[!i].n[j].w, !j}))goto fail; s[i].closed = s[!i].closed; }
+    FR(i, 2) if (s[i].closed && !r.closed && !f_open(s + i))goto fail;
     FR(i, 2) while (s[i].nn < s[!i].nn) {
       int at = 0; float best = -1; FR(j, s[i].nn) { int e = f_next(s + i, j); if (e < 0) continue; float d = f_dist((V){s[i].n[j].x, s[i].n[j].y}, (V){s[i].n[e].x, s[i].n[e].y}); if (d > best) best = d, at = j; }
-      if (best < 0) f_node(s + i, s[i].n[0]), s[i].n[s[i].nn - 1].brk = 0; else f_split(s + i, at, .5f);
+      if(best<0) {
+        if(!f_node(s+i,s[i].n[0]))goto fail;
+        s[i].n[s[i].nn-1].brk=0;
+      } else if(f_split(s+i,at,.5f)==at)goto fail;
     }
     int n = s[0].nn, off = 0; float best = 1e30f;
     FR(i, 2) { c[i] = f_mean(s + i); FR(j, n) { Node *p = s[i].n + j, *q = s[i].n + (j + 1) % n; area[i] += p->x * q->y - q->x * p->y; } }
     #define F_N(i, j) (V){s[i].n[(j) % n].x - c[i].x, s[i].n[(j) % n].y - c[i].y}
     if (r.closed ? area[0] * area[1] < 0 : f_dist(F_N(0, 0), F_N(1, 0)) + f_dist(F_N(0, n - 1), F_N(1, n - 1)) > f_dist(F_N(0, 0), F_N(1, n - 1)) + f_dist(F_N(0, n - 1), F_N(1, 0))) f_rev(s + 1);
     if (r.closed) FR(o, n) { float d = 0; FR(j, n) { V p = F_N(0, j), q = F_N(1, j + o); d += (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y); } if (d < best) best = d, off = o; }
-    FR(j, n) { Node p = s[0].n[j], q = s[1].n[(j + off) % n]; float *x = &p.x, *y = &q.x; FR(l, 7) x[l] += (y[l] - x[l]) * t; p.brk = !j, f_node(&r, p); }
+    FR(j, n) { Node p = s[0].n[j], q = s[1].n[(j + off) % n]; float *x = &p.x, *y = &q.x; FR(l, 7) x[l] += (y[l] - x[l]) * t; p.brk = !j; if(!f_node(&r,p))goto fail; }
     free(s[0].n), free(s[1].n);
+    continue;
+fail:
+    return free(s[0].n),free(s[1].n),free(r.n),(Shape){0};
   }
 }
 static int f_same(const Shape *p, const Shape *q) { return p->kind == q->kind && (p->kind == S_PATH || (p->kind == S_TEXT ? !strcmp(t_str(p),t_str(q)) : p->sym == q->sym)); }
@@ -541,22 +592,26 @@ static Box f_symbox(int sym, int f, int tight) { Box b = f_nil; FR(i, D.s[sym].n
 
 static R f_tiles(R a) { return isect((R){a.x0 & -TS, a.y0 & -TS, (a.x1 + TS - 1) & -TS, (a.y1 + TS - 1) & -TS}, (R){0, 0, TW * TS, TH * TS}); }
 static void f_ras(Cel *c, R a) {
-  a = f_tiles(a); if (empty(a)) return;
-  Surf s = f_surf(a.x1 - a.x0, a.y1 - a.y0); shapes_draw(c->s, c->ns, (M){1, 0, 0, 1, -a.x0, -a.y0}, 1, 0, &s);
+  a = f_tiles(a); if (empty(a) || !c || !c->t || GRID(c)!=(u32)(TW|TH<<16) || !io_ok()) return;
+  Surf s = f_surf(a.x1 - a.x0, a.y1 - a.y0); if(!s.p)return;
+  shapes_draw(c->s, c->ns, (M){1, 0, 0, 1, -a.x0, -a.y0}, 1, 0, &s);
+  if(!io_ok()){free(s.p);return;}
   for (int y = a.y0; y < a.y1; y += TS) for (int x = a.x0; x < a.x1; x += TS) {
-    u32 *p = s.p + (size_t)(y - a.y0) * s.w + x - a.x0, any = 0; Tile **t = c->t + y / TS * TW + x / TS; r_drop(*t), *t = 0; FR(j, TS) FR(i, TS) any |= p[(size_t)j * s.w + i];
-    if (any) { u32 *q = tile_own(c, x / TS, y / TS); FR(j, TS) memcpy(q + j * TS, p + (size_t)j * s.w, TS * 4); }
+    u32 *p = s.p + (size_t)(y - a.y0) * s.w + x - a.x0, any = 0; Tile **t = c->t + y / TS * TW + x / TS; FR(j, TS) FR(i, TS) any |= p[(size_t)j * s.w + i];
+    if(!any)r_drop(*t),*t=0;
+    else { u32 *q = tile_own(c, x / TS, y / TS); if(!q){free(s.p);return;} FR(j, TS) memcpy(q + j * TS, p + (size_t)j * s.w, TS * 4); }
   }
   free(s.p);
 }
 static R f_keyr(const Cel *c, R a) { Key *k = D.lay < CS.nl ? key_at(&LY, D.f) : 0; return empty(a) || !k || k->c != c ? a : f_rect(f_xbox((Box){{a.x0, a.y0}, {a.x1, a.y1}}, k->m)); }
 static void f_touch(Cel *c, R a) { f_gen++, f_ras(c, a); if (A.onion) dirty_all(); else dirty(f_keyr(c, a)); }
 static void vec_cache(Cel *c) {
+  if(!c || !c->t || !io_ok() || GRID(c)!=(u32)(TW|TH<<16))return;
   R a = {0}; if (c->ns) a = f_rect(f_celbox(c, ID, 0, 0));
   FR(i, TW * TH) if (c->t[i]) a = join(a, (R){i % TW * TS, i / TW * TS, i % TW * TS + TS, i / TW * TS + TS});
   f_touch(c, a);
 }
-static struct { const Cel *a, *b; Cel out; float t; u32 gen; } f_pool[64]; static int f_turn;
+static struct { const Cel *a, *b; Cel out; float t; u32 gen; } f_pool[64]; static unsigned f_turn;
 static int key_eval(Layer *l, float f, Cel **out, M *m, float *alpha) {
   Key *n; float t; Key *k = f_span(l, f, &n, &t); if (!k || !k->c) return 0;
   Cel *a = k->c, *b = n ? n->c : 0, *o; int pair = f_pair(k, n), at = -1;
@@ -565,20 +620,39 @@ static int key_eval(Layer *l, float f, Cel **out, M *m, float *alpha) {
   FR(i, LEN(f_pool)) if (f_pool[i].a == a && f_pool[i].b == b && f_pool[i].t == t && f_pool[i].gen == f_gen) at = i;
   if (at < 0) {
     at = f_turn++ % LEN(f_pool), o = &f_pool[at].out; FR(i, o->ns) shape_free(o->s+i); free(o->s);
-    *o = (Cel){.rc = 1}, f_pool[at].a = a, f_pool[at].b = b, f_pool[at].t = t, f_pool[at].gen = f_gen;
-    FR(i, a->ns) {
-      Shape *p = a->s + i, s; if (!pair && (i >= b->ns || !f_same(p, b->s + i))) { s = f_dup(p), s.alpha *= 1 - t, f_put(o, i, s); continue; }
-      if (p->kind != S_PATH) { s = f_lerps(p, b->s + i, t, pair ? k->spin : 0), f_put(o, i, f_dup(&s)); continue; }
-      Shape z[2] = {f_dup(p), f_dup(b->s + i)}; f_bake(&(Cel){.s = z, .ns = 2}), f_put(o, i, f_morph(z, z + 1, t)), free(z[0].n), free(z[1].n);
+    *o=(Cel){.rc=1},f_pool[at].a=0;
+    int cap=a->ns;
+    if(!pair)FR(i,b->ns)cap+=i>=a->ns || !f_same(a->s+i,b->s+i);
+    if(cap && !resize_array(&o->s,cap,sizeof(Shape)))return 1;
+    FR(i,a->ns) {
+      Shape *p=a->s+i,s;
+      if(!pair && (i>=b->ns || !f_same(p,b->s+i)))s=f_dup(p),s.alpha*=1-t;
+      else if(p->kind!=S_PATH) { Shape q=f_lerps(p,b->s+i,t,pair?k->spin:0);s=f_dup(&q); }
+      else {
+        Shape z[2]={f_dup(p),f_dup(b->s+i)};
+        if(z[0].nn!=p->nn || z[1].nn!=b->s[i].nn){free(z[0].n),free(z[1].n);goto fail;}
+        f_bake(&(Cel){.s=z,.ns=2}),s=f_morph(z,z+1,t),free(z[0].n),free(z[1].n);
+      }
+      o->s[o->ns++]=s;
+      if((p->nn && !s.nn) || (*t_str(p) && !s.text) || !io_ok())goto fail;
     }
-    FR(i, b->ns) if (!pair && (i >= a->ns || !f_same(a->s + i, b->s + i))) { Shape s = f_dup(b->s + i); s.alpha *= t, f_put(o, o->ns, s); }
+    FR(i,b->ns) if(!pair && (i>=a->ns || !f_same(a->s+i,b->s+i))) {
+      Shape s=f_dup(b->s+i);s.alpha*=t,o->s[o->ns++]=s;
+      if(s.nn!=b->s[i].nn || (*t_str(b->s+i) && !s.text) || !io_ok())goto fail;
+    }
+    f_pool[at].a=a,f_pool[at].b=b,f_pool[at].t=t,f_pool[at].gen=f_gen;
   }
   *out = o = &f_pool[at].out; FR(i, MIN(a->ns, o->ns)) o->s[i].sel = a->s[i].sel;
   return 1;
+fail:
+  FR(i,o->ns)shape_free(o->s+i);
+  free(o->s),*o=(Cel){0};
+  return 1;
 }
 
-static void f_fit(const FP *p, int n, V a, V b, float tol, Shape *o) {
+static int f_fit(const FP *p, int n, V a, V b, float tol, Shape *o,int depth) {
   V p0 = {p->x, p->y}, p3 = {p[n - 1].x, p[n - 1].y}, c[4]; float *u = malloc(sizeof(float) * n), L = 0; int at = n / 2;
+  if(!u)return 0;
   u[0] = 0; for (int i = 1; i < n; i++) u[i] = L += hypotf(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y);
   FR(i, n) u[i] /= MAX(L, 1e-6f);
   FR(it, 5) {
@@ -591,7 +665,7 @@ static void f_fit(const FP *p, int n, V a, V b, float tol, Shape *o) {
     if (l < L * .01f || r < L * .01f || l > L * 2 || r > L * 2) l = r = f_dist(p0, p3) / 3;
     c[0] = p0, c[1] = f_add(p0, a, l), c[2] = f_add(p3, b, r), c[3] = p3;
     FR(i, n) { V q = f_bez(c, u[i]); float dx = q.x - p[i].x, dy = q.y - p[i].y, dw = (p->w + (p[n - 1].w - p->w) * u[i] - p[i].w) * tol * 8, e = dx * dx + dy * dy + dw * dw; if (e > worst) worst = e, at = i; }
-    if (worst <= tol * tol || n < 3) { o->n[o->nn - 1].ox = a.x * l, o->n[o->nn - 1].oy = a.y * l; f_node(o, (Node){p3.x, p3.y, b.x * r, b.y * r, 0, 0, p[n - 1].w, 0}); free(u); return; }
+    if (worst <= tol * tol || n < 3) { o->n[o->nn - 1].ox = a.x * l, o->n[o->nn - 1].oy = a.y * l; free(u); return f_node(o,(Node){p3.x,p3.y,b.x*r,b.y*r,0,0,p[n-1].w,0}); }
     if (worst > tol * tol * 16) break;
     for (int i = 1; i < n - 1; i++) {
       float t = u[i], s = 1 - t; V q = f_bez(c, t), d1 = {0}, d2 = {0}; q.x -= p[i].x, q.y -= p[i].y;
@@ -600,12 +674,15 @@ static void f_fit(const FP *p, int n, V a, V b, float tol, Shape *o) {
       float g = d1.x * d1.x + d1.y * d1.y + q.x * d2.x + q.y * d2.y; if (fabsf(g) > 1e-6f) u[i] = CL(t - (q.x * d1.x + q.y * d1.y) / g, 0.f, 1.f);
     }
   }
-  free(u), at = CL(at, 1, n - 2); int i = MAX(at - 2, 0), j = MIN(at + 2, n - 1); V t = f_unit((V){p[j].x, p[j].y}, (V){p[i].x, p[i].y});
-  f_fit(p, at + 1, a, t, tol, o), f_fit(p + at, n - at, (V){-t.x, -t.y}, b, tol, o);
+  free(u), at = depth<48?CL(at,1,n-2):n/2; int i = MAX(at - 2, 0), j = MIN(at + 2, n - 1); V t = f_unit((V){p[j].x, p[j].y}, (V){p[i].x, p[i].y});
+  return f_fit(p,at+1,a,t,tol,o,depth+1) && f_fit(p+at,n-at,(V){-t.x,-t.y},b,tol,o,depth+1);
 }
-static void f_fitpath(FP *p, int n, int closed, float tol, float win, int sharp, Shape *o) {
+static int f_fitpath(FP *p, int n, int closed, float tol, float win, int sharp, Shape *o) {
   #define F_Q(i) ((V){q[i].x, q[i].y})
-  FP *q = malloc(sizeof(FP) * (n * 2 + 2)); float *turn = calloc(n * 2 + 2, sizeof(float)); int top = 0, N = n + closed, from = 0;
+  if(n<1 || n>=(int)(MEM_MAX/(sizeof(FP)+sizeof(float)+1)))return io_limit();
+  int top=0,N=n+closed,from=0,first=o->nn;
+  FP *q=malloc((sizeof(FP)+sizeof(float)+1)*N);if(!q)return 0;
+  float *turn=(float *)(q+N);u8 *cut=(u8 *)(turn+N);memset(cut,0,N);
   FR(pass, closed ? 2 : 1) {
     FR(i, N) q[i] = p[closed ? (i + top) % n : i];
     FR(i, N) {
@@ -614,7 +691,7 @@ static void f_fitpath(FP *p, int n, int closed, float tol, float win, int sharp,
     }
     if (!pass) { int m = 0; FR(i, n) if (turn[i] > turn[m]) m = i; top = m; }
   }
-  int smooth = closed && turn[0] < .4f, last = 0; u8 *cut = calloc(N + 1, 1); cut[0] = cut[N - 1] = 1;
+  int smooth = closed && turn[0] < .4f, last = 0; cut[0] = cut[N - 1] = 1;
   for (int i = 1, best = 0; i < N; i++) {
     int bent = i < N - 1 && turn[i] > .4f;
     if (best && (!bent || f_dist(F_Q(i), F_Q(i - 1)) > win / 2)) { if (f_dist(F_Q(best), F_Q(0)) > win / 2 && f_dist(F_Q(best), F_Q(N - 1)) > win / 2) cut[best] = 1; best = 0; }
@@ -625,55 +702,65 @@ static void f_fitpath(FP *p, int n, int closed, float tol, float win, int sharp,
     V A = F_Q(a - 1 - k), B = F_Q(a - 1), C = F_Q(i + 1 + k), E = F_Q(i + 1), u = f_add(B, A, -1), v = f_add(E, C, -1), w = f_add(C, A, -1); float d = u.x * v.y - u.y * v.x; if (fabsf(d) < .3f * k * k) continue;
     V X = f_add(A, u, (w.x * v.y - w.y * v.x) / d); if (f_dist(X, F_Q(i)) < 3) q[i].x = X.x, q[i].y = X.y, q[a] = q[i];
   }
-  f_node(o, (Node){q->x, q->y, 0, 0, 0, 0, q->w, 1}); int first = o->nn - 1;
+  if(!f_node(o,(Node){q->x,q->y,0,0,0,0,q->w,1}))goto fail;
   for (int i = 1; i < N; i++) if (cut[i]) {
     int m = i - last + 1; V a = F_Q(last), b = F_Q(i), d = f_unit(a, b); float off = 0; from = last, last = i;
     for (int j = from; j <= i; j++) off = MAX(off, fabsf((q[j].x - a.x) * d.y - (q[j].y - a.y) * d.x) + fabsf(q[j].w - q[from].w - (q[i].w - q[from].w) * (j - from) / (m - 1.f)) * tol * 8);
-    if (off < tol && f_dist(a, b) > tol) { f_node(o, (Node){b.x, b.y, 0, 0, 0, 0, q[i].w, 0}); continue; }
+    if (off < tol && f_dist(a, b) > tol) { if(!f_node(o,(Node){b.x,b.y,0,0,0,0,q[i].w,0}))goto fail;continue; }
     V ta = f_unit(a, F_Q(from + MIN(2, m - 1))), tb = f_unit(b, F_Q(i - MIN(2, m - 1))); if (smooth) ta = f_unit(F_Q(N - 1 - MIN(2, n / 2)), F_Q(MIN(2, n / 2))), tb = (V){-ta.x, -ta.y};
-    f_fit(q + from, m, ta, tb, tol, o);
+    if(!f_fit(q+from,m,ta,tb,tol,o,0))goto fail;
   }
   if (closed && o->nn - first > 2) { Node *e = o->n + --o->nn; o->n[first].ix = e->ix, o->n[first].iy = e->iy; }
-  free(q), free(turn), free(cut);
+  return free(q),1;
+fail:
+  return free(q),o->nn=first,0;
 }
 static void f_refit(Shape *s, float tol) {
-  Shape o = *s; o.n = 0, o.nn = 0; f_flat(s, ID, 0); int n = f_fl.n; FP *p = malloc(sizeof(FP) * (n + 1)); memcpy(p, f_fl.p, sizeof(FP) * n);
-  for (int i = 0, e; i < n; i = e) { int m = i + 1; for (e = i + 1; e < n && !p[e].brk; e++) if (hypotf(p[e].x - p[m - 1].x, p[e].y - p[m - 1].y) > .05f) p[m++] = p[e]; m -= i; f_fitpath(p + i, MAX(1, m - (s->closed && m > 3)), s->closed && m > 3, tol, MAX(3, tol * 4), 0, &o); }
-  free(p), free(s->n), *s = o;
+  Shape o = *s; o.n = 0, o.nn = 0; f_flat(s, ID, 0); int n=f_fl.n; if(!n)return; FP *p=f_fl.p;
+  for (int i = 0, e; i < n; i = e) { int m = i + 1; for (e = i + 1; e < n && !p[e].brk; e++) if (hypotf(p[e].x - p[m - 1].x, p[e].y - p[m - 1].y) > .05f) p[m++] = p[e]; m -= i; if(!f_fitpath(p+i,MAX(1,m-(s->closed && m>3)),s->closed && m>3,tol,MAX(3,tol*4),0,&o)){free(o.n);return;} }
+  free(s->n),*s=o;
 }
-static void f_trace(const Surf *m, int iso, V org, float k, float tol, Shape *o) {
+static int f_trace(const Surf *m, int iso, V org, float k, float tol, Shape *o) {
+  if(!m->p || m->w<=0 || m->h<=0 || m->w>MEM_MAX/4/m->h || !(k>0) || !io_ok())return 0;
   static const int dx[] = {1, 0, -1, 0}, dy[] = {0, 1, 0, -1}; u8 *seen = calloc((size_t)m->w * m->h + 1, 1); FP *p = 0; int cap = 0;
   #define F_A(x, y) ((x) >= 0 && (y) >= 0 && (x) < m->w && (y) < m->h ? (int)(m->p[(size_t)(y) * m->w + (x)] >> 24) : 0)
-  o->closed = 1;
+  if(!seen)return 0;
+  int start=o->nn; o->closed=1;
   FR(y, m->h) FR(x, m->w) if (F_A(x, y) > iso && F_A(x + 1, y) <= iso && !(seen[(size_t)y * m->w + x] & 1)) {
     int X = x, Y = y, d = 0, n = 0; float area = 0;
     do {
       int a = F_A(X, Y), b = F_A(X + dx[d], Y + dy[d]), e = (d + 1) & 3, x1 = X + dx[e], y1 = Y + dy[e]; float t = (a - iso) / (float)(a - b); seen[(size_t)Y * m->w + X] |= 1 << d;
-      if (n + 1 >= cap) p = realloc(p, sizeof(FP) * (cap = cap * 2 + 256));
+      if(n==cap && !f_points(&p,&cap))goto fail;
       p[n++] = (FP){X + .5f + dx[d] * t, Y + .5f + dy[d] * t, 1, 0}; if (n > 1) area += p[n - 2].x * p[n - 1].y - p[n - 1].x * p[n - 2].y;
       if (F_A(x1, y1) <= iso) d = e; else if (F_A(x1 + dx[d], y1 + dy[d]) <= iso) X = x1, Y = y1; else X = x1 + dx[d], Y = y1 + dy[d], d = (d + 3) & 3;
     } while (X != x || Y != y || d);
     area+=p[n-1].x*p[0].y-p[0].x*p[n-1].y;
     if (n < 6 || fabsf(area) < 6) continue;
-    int i = o->nn; f_fitpath(p, n, 1, tol / k, 4, 1, o);
+    int i=o->nn;if(!f_fitpath(p,n,1,tol/k,4,1,o))goto fail;
     for (; i < o->nn; i++) { Node *q = o->n + i; q->x = org.x + q->x * k, q->y = org.y + q->y * k, q->ix *= k, q->iy *= k, q->ox *= k, q->oy *= k; }
   }
-  free(seen), free(p);
+  return free(seen),free(p),1;
+fail:
+  o->nn=start;
+  if(!start)free(o->n),o->n=0;
+  return free(seen),free(p),0;
 }
 #include "paths.h"
 static int f_combine(Shape *o, const Shape *s, int n, int op) {
   if (pb_combine(o,s,n,op)) return o->nn;
   Box b = f_nil; FR(i, op==1 || op==2 ? 1 : n) b = f_jbox(b, f_box(s + i, ID, 0, 0)); R r = f_rect(b); if (empty(r)) return 0;
   float W = r.x1 - r.x0, H = r.y1 - r.y0, k = MIN(MIN(sqrtf(6e6f / (W * H)),16384/MAX(W,H)),4); Surf a = f_surf((int)(W * k) + 1, (int)(H * k) + 1), t = f_surf(a.w, a.h); size_t N = (size_t)a.w * a.h;
-  if(!a.p || !t.p)return free(a.p),free(t.p),0;
+  if(!a.p || !t.p)return free(a.p),free(t.p),-1;
   FR(i, n) {
     Shape q = s[i]; memset(t.p, 0, N * 4); q.alpha = 1, q.tint = 0, q.blur = q.glow = q.shadow = 0; q.fill.c[0] = q.line.c[0] = ~0u;
     if (q.fill.kind || q.closed) q.fill.kind = P_SOLID, q.line.kind = P_NONE; else q.line.kind = P_SOLID;
     shapes_draw(&q, 1, (M){k, 0, 0, k, -r.x0 * k, -r.y0 * k}, 1, 0, &t);
     for (size_t j = 0; j < N; j++) { u32 u = a.p[j] >> 24, v = t.p[j] >> 24; a.p[j] = (!i || !op ? MAX(u, v) : op == 1 ? MIN(u, 255 - v) : op==3 ? MAX(u,v)-MIN(u,v) : MIN(u, v)) << 24; }
   }
-  o->n = 0, o->nn = 0, o->m=ID, o->closed=1, o->nonzero=0, f_trace(&a, 127, (V){r.x0, r.y0}, 1 / k, .2f, o), free(a.p), free(t.p);
-  return o->nn;
+  o->n = 0, o->nn = 0, o->m=ID, o->closed=1, o->nonzero=0;
+  int ok=f_trace(&a, 127, (V){r.x0, r.y0}, 1 / k, .2f, o);
+  free(a.p), free(t.p);
+  return ok?o->nn:-1;
 }
 
 static float f_near(const Shape *s, V p, int *seg, float *at) {
@@ -704,12 +791,12 @@ static int f_hit(const Cel *c, V p, float tol) {
   for (int i = c->ns - 1, seg; i >= 0; i--) {
     Shape *s = c->s + i; float t; Box b = f_box(s, ID, 0, 0); if (p.x < b.a.x - tol || p.y < b.a.y - tol || p.x > b.b.x + tol || p.y > b.b.y + tol) continue;
     if (s->kind == S_PATH ? f_onedge(s,p,tol,&seg,&t) || (s->fill.kind && f_inside(s, p)) : s->kind == S_TEXT) return i;
-    if (s->kind == S_SYM) { int r = CL((int)tol, 1, 16), w = 2 * r + 1; u32 any = 0; Surf q = f_surf(w, w); Shape u = *s; u.alpha = 1; shapes_draw(&u, 1, (M){1, 0, 0, 1, r - p.x, r - p.y}, 1, 0, &q); FR(j, w * w) any |= q.p[j] >> 24; free(q.p); if (any) return i; }
+    if (s->kind == S_SYM) { int r = CL((int)tol, 1, 16), w = 2 * r + 1; u32 any = 0; Surf q=f_surf(w,w); if(!q.p)return -1; Shape u=*s; u.alpha = 1; shapes_draw(&u, 1, (M){1, 0, 0, 1, r - p.x, r - p.y}, 1, 0, &q); FR(j, w * w) any |= q.p[j] >> 24; free(q.p); if (any) return i; }
   }
   return -1;
 }
 
-enum { G_NONE, G_MARQ, G_MOVE, G_SCALE, G_ROT, G_SKEW, G_BEND, G_NODE, G_HANDLE, G_GRAD, G_DRAW, G_PEN, G_FREE, G_SNAP, G_ERASE, G_STAMP, G_TYPE };
+enum { G_NONE, G_MARQ, G_MOVE, G_SCALE, G_ROT, G_SKEW, G_BEND, G_NODE, G_HANDLE, G_GRAD, G_RAMP, G_WIDTH, G_DRAW, G_PEN, G_FREE, G_SNAP, G_ERASE, G_STAMP, G_TYPE };
 static void stamp_begin(void),stamp_drag(Key *,V);
 static struct {
   int down, mode, pushed, i, j, h, node, live, tool, cur, lay, f, caret, anchor, written, op, copies, back[2]; float t, rest, press, press0;
@@ -728,13 +815,19 @@ static Cel *f_view(void) {
 }
 static R f_selarea(const Cel *c) { R r = {0}; FR(i, c->ns) if (c->s[i].sel) r = join(r, f_area(c->s + i, ID, f_el)); return r; }
 static void f_unbase(void) { cel_free(F.base), F.base = 0; }
-static Key *f_rebase(Key *k) { f_unbase(), F.base = cel_ref(k->c), cel_own(k); return k; }
+static Key *f_rebase(Key *k) {
+  f_unbase();
+  if(!k || !(F.base=cel_ref(k->c)) || !cel_own(k))return f_unbase(),NULL;
+  return k;
+}
 static Key *f_insert(Layer *l, int f, int blank) {
   Key *k = key_at(l, f); if (k && k->f == f) return k;
   Key q = {.f = f, .m = ID, .alpha = 1}; Cel *c = 0; int at = k ? (int)(k - l->k) + 1 : 0;
   if (k && !blank && key_eval(l, (float)f, &c, &q.m, &q.alpha)) q.tween = k->tween, q.ease = k->ease, q.c = c == k->c && f_insts(c) < 2 ? cel_ref(c) : f_copy(c, f - k->f); else q.c = cel_new();
-  if (q.c->ns) vec_cache(q.c);
-  GROW(l->k, l->nk); memmove(l->k + at + 1, l->k + at, sizeof(Key) * (l->nk++ - at)); l->k[at] = q;
+  if(!q.c)return 0;
+  if(q.c->ns)vec_cache(q.c);
+  if(!io_ok() || !GROW(l->k,l->nk))return cel_free(q.c),NULL;
+  memmove(l->k + at + 1, l->k + at, sizeof(Key) * (l->nk++ - at)); l->k[at] = q;
   return l->k + at;
 }
 static int f_locked(void) { int n = !r_editable(); if (n) toast("This layer is locked, hidden or a folder"); return n; }
@@ -742,26 +835,28 @@ static Key *f_edit(void) {
   if (f_locked()) return 0;
   undo_push(); Key *k = f_key(), *n; float t;
   if (!k) k = key_cur(); else if (f_span(&LY, (float)D.f, &n, &t), n) k = f_insert(&LY, D.f, 0);
-  if (k) f_bake(cel_own(k)), f_key();
+  if(k){Cel *c=cel_own(k);if(!c)return 0;f_bake(c),f_key();}
   return k;
 }
-static Key *f_begin(void) { Key *k = f_edit(); if (k) f_rebase(k), F.pushed = 1; return k; }
+static Key *f_begin(void) { Key *k=f_rebase(f_edit());if(k)F.pushed=1;return k; }
 static Key *f_again(int op) {
-  Key *k = f_key(); if (k && k->c == F.co && k->c->rc == 1 && F.op == op) return k;
+  Key *k = f_key(); if (k && k->c && k->c == F.co && k->c->rc == 1 && F.op == op) return k;
   if ((k = f_edit())) F.co = k->c, F.op = op;
   return k;
 }
 static void f_show(Key *k, R a) {
   if (!f_ras_layer()) { f_touch(k->c, a); return; }
   if (!F.base || empty(a = f_tiles(a))) return;
-  Cel *c = k->c; Surf s = f_surf(a.x1 - a.x0, a.y1 - a.y0); shapes_draw(c->s, c->ns, (M){1, 0, 0, 1, -a.x0, -a.y0}, 1, 0, &s);
+  Cel *c = k->c; Surf s = f_surf(a.x1 - a.x0, a.y1 - a.y0); if(!s.p)return;
+  shapes_draw(c->s, c->ns, (M){1, 0, 0, 1, -a.x0, -a.y0}, 1, 0, &s);
+  if(!io_ok()){free(s.p);return;}
   if(F.mode==G_STAMP && c->ns>F.copies) stamp_fade(&s);
   for (int y = a.y0; y < a.y1; y += TS) for (int x = a.x0; x < a.x1; x += TS) {
     Tile **t = c->t + y / TS * TW + x / TS; u32 *d = 0; r_drop(*t), *t = r_ref(F.base->t[t - c->t]);
     FR(j, TS) FR(i, TS) {
       u32 q = s.p[(size_t)(y - a.y0 + j) * s.w + x - a.x0 + i]; if (!q) continue;
       if (D.sel) { V v = app(k->m, (V){x + i + .5f, y + j + .5f}); q = v.x < 0 || v.y < 0 || v.x >= D.w || v.y >= D.h ? 0 : scale8(q, D.sel[(size_t)v.y * D.w + (int)v.x]); }
-      if (!d) d = tile_own(c, x / TS, y / TS);
+      if (!d && !(d=tile_own(c,x/TS,y/TS))){free(s.p);return;}
       u32 *e = d + j * TS + i; *e = LY.alock ? scale8(q, *e >> 24) + scale8(*e, 255 - (q >> 24)) : over(*e, q);
     }
   }
@@ -779,8 +874,12 @@ static void f_finish(void) {
   Layer *l = F.cur < D.ns && F.lay < D.s[F.cur].nl ? D.s[F.cur].l + F.lay : 0; Key *k = l ? key_at(l, F.f) : 0;
   if (k && k->c && F.i >= 0 && F.i < k->c->ns) {
     Shape *s = k->c->s + F.i; R a = f_area(s, ID, 0); int dud = s->kind == S_TEXT ? !*t_str(s) : s->nn < 2;
-    if (F.live == T_PEN && !dud) for (int j = 1; j < F.copies; j++) cel_own(k), f_put(k->c, k->c->ns, f_moved(k->c->s + F.i, f_symmetry(j))), f_show(k, f_area(k->c->s + k->c->ns - 1, ID, 0));
-    if (l->kind == L_RASTER) { cel_own(k); while (k->c->ns) f_del(k->c, 0); } else if (dud) cel_own(k), f_del(k->c, F.i), f_touch(k->c, a);
+    if (F.live==T_PEN && !dud)for(int j=1;j<F.copies;j++) {
+      if(!cel_own(k) || !f_put(k->c,k->c->ns,f_moved(k->c->s+F.i,f_symmetry(j))))break;
+      f_show(k,f_area(k->c->s+k->c->ns-1,ID,0));
+    }
+    if(l->kind==L_RASTER) { if(cel_own(k))while(k->c->ns)f_del(k->c,0); }
+    else if(dud && cel_own(k))f_del(k->c,F.i),f_touch(k->c,a);
   }
   F.live = 0, F.node = -1, f_unbase(), dirty_all();
 }
@@ -807,11 +906,21 @@ static Shape f_shape(int kind) { Shape s = {.kind = (u8)kind, .fill = A.fill, .l
 static Shape *f_add_shape(Shape s, int copies) {
   f_desel(); Key *k = f_begin(); if (!k) { shape_free(&s); return 0; }
   if (f_ras_layer()) while (k->c->ns) f_del(k->c, 0);
-  F.i = k->c->ns, F.copies = copies; FR(j, copies) f_put(k->c, F.i + j, j ? f_moved(&s, f_symmetry(j)) : s);
+  Cel *c=k->c; F.i=c->ns,F.copies=copies;
+  if(!resize_array(&c->s,(size_t)c->ns+copies,sizeof(Shape)))return shape_free(&s),F.pushed=0,NULL;
+  FR(j,copies) {
+    Shape d=j?f_moved(&s,f_symmetry(j)):s;
+    if(d.nn!=s.nn || (*t_str(&s) && !d.text)) {
+      shape_free(&d);while(c->ns>F.i)f_del(c,c->ns-1);
+      return F.pushed=0,NULL;
+    }
+    c->s[c->ns++]=d;
+  }
   return k->c->s + F.i;
 }
 static void f_set(Key *k, Shape *from) {
-  FR(j, F.copies) { Shape *s = k->c->s + F.i + j; R a = f_area(s, ID, 0); free(s->n), *s = f_moved(from, f_symmetry(j)), f_show(k, join(a, f_area(s, ID, 0))); }
+  if(!k || !k->c || F.i<0 || F.i>k->c->ns-F.copies){free(from->n);return;}
+  FR(j, F.copies) { Shape *s = k->c->s + F.i + j; R a = f_area(s, ID, 0); Shape d=f_moved(from,f_symmetry(j));if(from->nn!=d.nn){shape_free(&d);break;}free(s->n), *s=d, f_show(k, join(a, f_area(s, ID, 0))); }
   free(from->n), from->n = 0, from->nn = 0;
 }
 static const V f_hpos[] = {{0, 0}, {.5f, 0}, {1, 0}, {1, .5f}, {1, 1}, {.5f, 1}, {0, 1}, {0, .5f}};
@@ -829,17 +938,19 @@ static const float f_ghand[2][4][2] = {{{.5f, 0}, {1, 0}, {1, .5f}, {.5f, .5f}},
 static Paint *f_gpaint(Shape *s);
 static M f_gm(const Shape *s, const Paint *p) { return s->kind == S_PATH ? p->g : mul(s->m, p->g); }
 
-static void f_prim(Shape *s, V a, V b) {
+static int f_prim(Shape *s, V a, V b) {
   float w = b.x - a.x, h = b.y - a.y; int sh = A.mods & MOD_SHIFT; s->nn = 0; const float K = .5522848f;
+  int cap=A.tool==T_STAR?2*CL(A.sides,3,64):A.tool==T_LINE?2:A.tool==T_OVAL?4:8;
+  if(!resize_array(&s->n,cap,sizeof(Node)))return 0;
   if (A.tool == T_LINE) {
     if (sh) { float l = hypotf(w, h), t = roundf(atan2f(h, w) / .78539816f) * .78539816f; w = cosf(t) * l, h = sinf(t) * l; }
     if (A.mods & MOD_ALT) a = (V){a.x - w, a.y - h}, w *= 2, h *= 2;
-    f_node(s, (Node){a.x, a.y, 0, 0, 0, 0, 1, 1}), f_node(s, (Node){a.x + w, a.y + h, 0, 0, 0, 0, 1, 0}); return;
+    s->n[s->nn++]=(Node){a.x, a.y, 0, 0, 0, 0, 1, 1}, s->n[s->nn++]=(Node){a.x + w, a.y + h, 0, 0, 0, 0, 1, 0}; return 1;
   }
   if (A.tool == T_STAR) {
     int n = CL(A.sides, 3, 64), star = A.inner > 0 && A.inner < .999f; float r = hypotf(w, h), t = atan2f(h, w); if (sh) t = roundf(t / .26179939f) * .26179939f;
-    FR(i, star ? n * 2 : n) { float q = t + i * 6.2831853f / (star ? n * 2 : n), u = star && i & 1 ? r * A.inner : r; f_node(s, (Node){a.x + cosf(q) * u, a.y + sinf(q) * u, 0, 0, 0, 0, 1, !i}); }
-    return;
+    FR(i, star ? n * 2 : n) { float q = t + i * 6.2831853f / (star ? n * 2 : n), u = star && i & 1 ? r * A.inner : r; s->n[s->nn++]=(Node){a.x + cosf(q) * u, a.y + sinf(q) * u, 0, 0, 0, 0, 1, !i}; }
+    return 1;
   }
   if (sh) { float l = MAX(fabsf(w), fabsf(h)); w = copysignf(l, w), h = copysignf(l, h); }
   if (A.mods & MOD_ALT) a = (V){a.x - w, a.y - h}, w *= 2, h *= 2;
@@ -848,11 +959,12 @@ static void f_prim(Shape *s, V a, V b) {
   float m = MIN(w, h) / 2, rx = A.tool == T_OVAL ? w / 2 : MIN(A.radius, m), ry = A.tool == T_OVAL ? h / 2 : rx; V c[] = {{a.x, a.y}, {a.x + w, a.y}, {a.x + w, a.y + h}, {a.x, a.y + h}};
   static const V d[] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
   FR(i, 4) {
-    V u = d[(i + 3) & 3], v = d[i]; if (rx < .01f) { f_node(s, (Node){c[i].x, c[i].y, 0, 0, 0, 0, 1, !i}); continue; }
-    if (A.tool == T_RECT || i == 0) f_node(s, (Node){c[i].x - u.x * rx, c[i].y - u.y * ry, 0, 0, u.x * rx * K, u.y * ry * K, 1, !i});
+    V u = d[(i + 3) & 3], v = d[i]; if (rx < .01f) { s->n[s->nn++]=(Node){c[i].x, c[i].y, 0, 0, 0, 0, 1, !i}; continue; }
+    if (A.tool == T_RECT || i == 0) s->n[s->nn++]=(Node){c[i].x - u.x * rx, c[i].y - u.y * ry, 0, 0, u.x * rx * K, u.y * ry * K, 1, !i};
     if (A.tool == T_OVAL) { if (i) s->n[i].ox = u.x * rx * K, s->n[i].oy = u.y * ry * K; if (i == 3) { s->n->ix = -v.x * rx * K, s->n->iy = -v.y * ry * K; continue; } }
-    f_node(s, (Node){c[i].x + v.x * rx, c[i].y + v.y * ry, -v.x * rx * K, -v.y * ry * K, 0, 0, 1, 0});
+    s->n[s->nn++]=(Node){c[i].x + v.x * rx, c[i].y + v.y * ry, -v.x * rx * K, -v.y * ry * K, 0, 0, 1, 0};
   }
+  return 1;
 }
 static void f_corner(Shape *s, int j) {
   Node *n = s->n + j; if (n->ix || n->iy || n->ox || n->oy) { n->ix = n->iy = n->ox = n->oy = 0; return; }
@@ -870,42 +982,68 @@ static void f_bucket(V p) {
     Shape *s = k->c->s + i; s->fill = fill, f_fitpaint(s, &s->fill), f_touch(k->c, f_area(s, ID, 0)); return;
   }
   int X = (int)floorf(p.x), Y = (int)floorf(p.y), w = D.w, h = D.h, g = CL(A.gap, 0, 32); if (X < 0 || Y < 0 || X >= w || Y >= h) return;
-  Surf wall = f_surf(w, h), m = f_surf(w, h); int *st = malloc(sizeof(int) * ((size_t)w * h + 1)), n = 0; if (c) shapes_draw(c->s, c->ns, ID, 1, 0, &wall);
+  Surf wall = f_surf(w, h), m = f_surf(w, h); int *st = malloc(sizeof(int) * ((size_t)w * h + 1)), n = 0;
+  if(!wall.p || !m.p || !st){free(wall.p),free(m.p),free(st);return;}
+  if(c)shapes_draw(c->s,c->ns,ID,1,0,&wall);
   FR(q, w * h) wall.p[q] = wall.p[q] >> 24 > 127 ? ~0u : 0;
-  Surf fat = f_surf(w, h); memcpy(fat.p, wall.p, (size_t)w * h * 4); if (g) { f_blur(&fat, g); FR(q, w * h) fat.p[q] = fat.p[q] >> 24 > 24 || wall.p[q] ? ~0u : 0; if (fat.p[Y * w + X]) memcpy(fat.p, wall.p, (size_t)w * h * 4); }
+  Surf fat=wall;
+  if(g) {
+    memcpy(m.p,wall.p,(size_t)w*h*4),f_blur(&m,g);
+    FR(q,w*h)m.p[q]=m.p[q]>>24>24 || wall.p[q] ? ~0u:0;
+    if(!m.p[Y*w+X])fat=m,m=wall;
+    memset(m.p,0,(size_t)w*h*4);
+  }
   if (!fat.p[Y * w + X]) m.p[st[n++] = Y * w + X] = ~0u;
   while (n) { int q = st[--n], x = q % w, y = q / w, nb[] = {x ? q - 1 : q, x < w - 1 ? q + 1 : q, y ? q - w : q, y < h - 1 ? q + w : q}; FR(j, 4) if (!m.p[nb[j]] && !fat.p[nb[j]]) m.p[st[n++] = nb[j]] = ~0u; }
+  free(fat.p),free(st);
   f_blur(&m, (float)MAX(2, g));
-  Shape s = f_shape(S_PATH); s.line.kind = P_NONE, s.fill = fill, f_trace(&m, g ? 12 : 40, (V){0, 0}, 1, .6f, &s); free(wall.p), free(m.p), free(fat.p), free(st);
+  Shape s = f_shape(S_PATH); s.line.kind = P_NONE, s.fill = fill, f_trace(&m, g ? 12 : 40, (V){0, 0}, 1, .6f, &s); free(m.p);
   Key *k = s.nn ? f_edit() : 0; if (!k) { free(s.n); return; }
-  f_fitpaint(&s, &s.fill), f_put(k->c, 0, s), f_touch(k->c, f_area(k->c->s, ID, 0));
+  f_fitpaint(&s,&s.fill);if(f_put(k->c,0,s))f_touch(k->c,f_area(k->c->s,ID,0));
 }
 static int f_under(V p) { int seg; float t; return f_near(&F.er, p, &seg, &t) < F.er.width / 2; }
-static void f_cut(Shape *s) {
-  f_open(s); Shape o = *s; o.n = 0, o.nn = 0; V c[4];
+static int f_cut(Shape *s) {
+  if(!f_open(s))return 0;
+  Shape o = *s; o.n = 0, o.nn = 0; V c[4];
   for (int i = 0, j; i < s->nn; i++) if ((j = f_next(s, i)) >= 0) {
     f_ctl(s, i, j, c); int n = CL((int)(6 * f_dist(c[0], c[3]) / F.er.width), 12, 400), was = f_under(f_bez(c, .25f / n));
-    FR(k, n) if (f_under(f_bez(c, (k + .75f) / n)) != was) { float a = MAX(0, k - .25f) / n, b = (k + .75f) / n; FR(l, 10) { float m = (a + b) / 2; if (f_under(f_bez(c, m)) == was) a = m; else b = m; } f_split(s, i, (a + b) / 2); break; }
+    FR(k, n) if (f_under(f_bez(c, (k + .75f) / n)) != was) { float a = MAX(0, k - .25f) / n, b = (k + .75f) / n; FR(l, 10) { float m = (a + b) / 2; if (f_under(f_bez(c, m)) == was) a = m; else b = m; } if(f_split(s,i,(a+b)/2)==i)return 0;break; }
   }
   for (int i = 0, on = 0, j; i < s->nn; i++) {
     if (s->n[i].brk) on = 0;
     if ((j = f_next(s, i)) < 0) continue;
     f_ctl(s, i, j, c); if (f_under(f_bez(c, .5f))) { on = 0; continue; }
-    if (!on) f_node(&o, s->n[i]), o.n[o.nn - 1].brk = 1;
-    f_node(&o, s->n[j]), on = 1;
+    if(!on) { if(!f_node(&o,s->n[i]))return free(o.n),0; o.n[o.nn-1].brk=1; }
+    if(!f_node(&o,s->n[j]))return free(o.n),0;
+    on=1;
   }
-  free(s->n), *s = o;
+  return free(s->n),*s=o,1;
 }
-static void f_erase(Key *k) {
+static int f_erase(Key *k) {
   R e = f_area(&F.er, ID, 0), a = e; Cel *c = k->c;
   for (int i = c->ns - 1; i >= 0; i--) {
     Shape s = c->s[i], p[2]; if (s.kind != S_PATH || empty(isect(e, f_area(&s, ID, 0)))) continue;
     a = join(a, f_area(&s, ID, 0)); p[0] = s, p[0].n = 0, p[0].nn = 0, p[0].line.kind = P_NONE, p[1] = f_dup(&s), p[1].fill.kind = P_NONE;
-    if (s.fill.kind) { p[1].line.kind = P_NONE; Shape q[2] = {p[1], F.er}; q[0].fill = s.fill; f_combine(p, q, 2, 1); p[1].line = s.line; }
-    if (s.line.kind) f_cut(p + 1);
-    f_del(c, i); FR(j, 2) if (p[j].nn && (j ? p[j].line.kind : p[j].fill.kind)) f_put(c, i + (j && p[0].nn), p[j]); else free(p[j].n);
+    if (s.fill.kind) { p[1].line.kind = P_NONE; Shape q[2] = {p[1], F.er}; q[0].fill = s.fill; if(f_combine(p,q,2,1)<0){free(p[1].n);r_rollback();return 0;} p[1].line = s.line; }
+    if(p[1].nn!=s.nn || (s.line.kind && !f_cut(p+1))) {free(p[0].n),free(p[1].n),r_rollback();return 0;}
+    f_del(c,i);
+    FR(j,2) {
+      if(!p[j].nn || !(j?p[j].line.kind:p[j].fill.kind))free(p[j].n);
+      else if(!f_put(c,i+(j && p[0].nn),p[j])){if(!j)free(p[1].n);r_rollback();return 0;}
+    }
   }
-  f_show(k, a);
+  f_show(k, a);return 1;
+}
+static V f_width_axis(const Shape *s,int i,int j,float t) {
+  V a[4];f_ctl(s,i,j,a);
+  V c=f_lv(a[1],a[2],t),u=f_unit(f_lv(f_lv(a[0],a[1],t),c,t),f_lv(c,f_lv(a[2],a[3],t),t));
+  if(!u.x&&!u.y)u=t==0?f_unit(a[0],a[2]):t==1?f_unit(a[1],a[3]):f_unit(f_bez(a,MAX(t-.01f,0)),f_bez(a,MIN(t+.01f,1)));
+  if(!u.x&&!u.y)u=f_unit(a[0],a[3]);
+  return u.x||u.y?(V){-u.y,u.x}:(V){0,1};
+}
+static V f_width_normal(const Shape *s,int j) {
+  int next=f_next(s,j);
+  return next>=0?f_width_axis(s,j,next,0):j&&!s->n[j].brk?f_width_axis(s,j-1,j,1):(V){0,1};
 }
 static void vec_down(float x, float y, float p) {
   if (F.live && (A.tool != F.live || D.cur != F.cur || D.lay != F.lay || D.f != F.f)) f_finish();
@@ -914,8 +1052,8 @@ static void vec_down(float x, float y, float p) {
   Cel *c = f_view(); Key *k = f_key(); V v = app(inv(F.km), (V){x, y}); float tol = f_tol(), t; int seg = 0, ras = f_ras_layer(), sh = A.mods & MOD_SHIFT; Shape *s;
   F.down = 1, F.mode = F.pushed = 0, F.p0 = F.p = F.lp = v, F.tool = A.tool, F.T = ID, F.co = 0; if (ras && !F.live) c = 0;
   if (A.tool==T_STAMP) return stamp_begin();
-  int hit = c ? f_hit(c, v, tol * .6f) : -1; if (hit >= 0 && hit >= k->c->ns) hit = -1;
-  if (ras && (A.tool == T_ARROW || A.tool == T_SUBSEL || A.tool == T_GXF || A.tool == T_INK)) { toast("This tool edits shapes: pick a vector layer"); return; }
+  int hit = c && A.tool!=T_WIDTH ? f_hit(c, v, tol * .6f) : -1; if (hit >= 0 && hit >= k->c->ns) hit = -1;
+  if (ras && (A.tool == T_ARROW || A.tool == T_SUBSEL || A.tool == T_WIDTH || A.tool == T_INK)) { toast("This tool edits shapes: pick a vector layer"); return; }
   switch (A.tool) {
   case T_ARROW:
     if (f_selbox(c, &F.box, &F.bm)) {
@@ -947,15 +1085,44 @@ static void vec_down(float x, float y, float p) {
     if (hit < 0 || (!sh && !c->s[hit].sel)) f_desel();
     if (hit >= 0) F.i = hit, k->c->s[hit].sel = 1, F.mode = G_MOVE; else F.mode = G_MARQ;
     ui_dirty(); return;
-  case T_GXF:
+  case T_WIDTH:
+    if(c && (u32)F.i<c->ns && (s=c->s+F.i)->sel && s->kind==S_PATH && s->line.kind && (u32)F.node<s->nn) {
+      Node *n=s->n+F.node;
+      V axis=f_width_normal(s,F.node),origin={n->x,n->y};
+      float d=(v.x-origin.x)*axis.x+(v.y-origin.y)*axis.y,w=copysignf(s->width*n->w*.5f,d);
+      if(fabsf(d)>fabsf(w)*.5f && f_dist(v,f_add(origin,axis,w))<=tol) {
+        F.j=F.node,F.bm=(M){.a=axis.x,.b=axis.y,.e=w-d},F.mode=G_WIDTH,ui_dirty();
+        return;
+      }
+    }
+    if(c)for(int i=c->ns-1;i>=0;i--) {
+      Shape *w=c->s+i;
+      if(w->kind!=S_PATH||!w->line.kind||!f_onedge(w,v,tol,&seg,&t))continue;
+      int j=f_next(w,seg);if(j<0)continue;
+      V a[4];f_ctl(w,seg,j,a);
+      if(f_dist(a[0],v)<=tol)t=0;
+      else if(f_dist(a[3],v)<=tol)t=1;
+      f_desel(),k->c->s[i].sel=1,F.i=i,F.h=seg,F.node=F.j=t==0?seg:t==1?j:-1;
+      V axis=F.j<0?f_width_axis(w,seg,j,t):f_width_normal(w,F.j);
+      F.t=t,F.bm=(M){.a=axis.x,.b=axis.y},F.mode=G_WIDTH,ui_dirty();
+      return;
+    }
+    return f_desel();
+  case T_GRAD:
     FR(i, c ? c->ns : 0) if (c->s[i].sel && f_gpaint(c->s + i)) { Paint *g = f_gpaint(c->s + i); FR(h, 4) if (f_dist(v, app(f_gm(c->s + i, g), (V){f_ghand[g->kind - P_LINEAR][h][0], f_ghand[g->kind - P_LINEAR][h][1]})) < tol) { F.i = i, F.h = h, F.mode = G_GRAD; return; } }
-    f_desel(); if (hit >= 0) { k->c->s[hit].sel = 1; if (!f_gpaint(c->s + hit)) toast("This shape has no gradient"); }
+    if(hit>=0&&c->s[hit].kind==S_SYM)return toast("Edit the symbol to fill its shapes");
+    f_desel(),F.i=hit,F.mode=G_RAMP,F.h=0;
+    if(hit>=0) {
+      s=c->s+hit,k->c->s[hit].sel=1;
+      F.h=s->line.kind&&(!s->fill.kind||(s->kind==S_PATH&&f_onedge(s,v,tol*.4f,&seg,&t)));
+    }
+    ui_dirty();
     return;
   case T_PEN: {
     Node n = {v.x, v.y, 0, 0, 0, 0, 1, 0}; s = f_live(); F.mode = G_PEN; if (s && F.live != T_PEN) s = 0;
     if (s) {
       int close = s->nn > 1 && f_dist(v, (V){s->n->x, s->n->y}) < tol; if (!ras) { if (!(k = f_begin())) return; s = k->c->s + F.i; }
-      if (close) { s->closed = 1, s->fill = A.fill, f_fitpaint(s, &s->fill), F.j = 0, F.h = 1; } else f_node(s, n), F.j = s->nn - 1, F.h = 0;
+      if (close) { s->closed = 1, s->fill = A.fill, f_fitpaint(s, &s->fill), F.j = 0, F.h = 1; } else if(f_node(s,n))F.j=s->nn-1,F.h=0;else {F.mode=G_NONE;return;}
       f_show(k, f_area(s, ID, 0)); return;
     }
     FR(i, c ? c->ns : 0) if (c->s[i].kind == S_PATH && !c->s[i].closed && c->s[i].nn) {
@@ -967,7 +1134,8 @@ static void vec_down(float x, float y, float p) {
     s = f_add_shape(f_shape(S_PATH), 1); if (!s) return;
     F.copies = f_ncopies();
     if (!s->line.kind) s->line = f_solid(A.col[0]);
-    s->fill.kind = P_NONE, s->sel = 1, n.brk = 1, f_node(s, n), F.j = F.h = 0;
+    s->fill.kind=P_NONE,s->sel=1,n.brk=1,F.j=F.h=0;
+    if(!f_node(s,n)){F.mode=G_NONE;f_del(f_key()->c,F.i);return;}
   pending: F.live = T_PEN, F.cur = D.cur, F.lay = D.lay, F.f = D.f; f_show(f_key(), f_area(s, ID, 0)); return;
   }
   case T_TEXT:
@@ -1001,7 +1169,7 @@ static void vec_down(float x, float y, float p) {
   case T_BUCKET: f_bucket(v); return;
   case T_ERASER:
     if (!c) return;
-    F.er=(Shape){.kind=S_PATH,.n=F.er.n,.m=ID,.alpha=1,.width=MAX(A.b[T_ERASER].size,1),.line=f_solid(~0u)}, f_node(&F.er, (Node){v.x, v.y, 0, 0, 0, 0, 1, 1}); if (f_begin()) F.mode = G_ERASE, vec_move(x, y, p);
+    F.er=(Shape){.kind=S_PATH,.n=F.er.n,.m=ID,.alpha=1,.width=MAX(A.b[T_ERASER].size,1),.line=f_solid(~0u)}; if(f_node(&F.er,(Node){v.x,v.y,0,0,0,0,1,1}) && f_begin()) F.mode = G_ERASE, vec_move(x, y, p);
     return;
   case T_LINE: case T_RECT: case T_OVAL: case T_STAR: case T_VPENCIL: case T_VBRUSH: F.mode = A.tool >= T_VPENCIL ? G_FREE : G_DRAW, F.still = v, F.rest = 0; if (F.mode == G_FREE) F.press0 = F.press = MAX(pen_press(p), .04f); return;
   }
@@ -1010,27 +1178,43 @@ static void f_point(V v) {
   Key *k = f_key(); if (!k) return;
   if (!F.pushed) {
     Shape s = f_shape(S_PATH); s.line = f_ink();
-    s.fill.kind = P_NONE; f_node(&s, (Node){F.p0.x, F.p0.y, 0, 0, 0, 0, F.press0, 1}); if (!f_add_shape(s, f_ncopies())) { F.mode = G_NONE; return; }
+    s.fill.kind=P_NONE;if(!f_node(&s,(Node){F.p0.x,F.p0.y,0,0,0,0,F.press0,1}) || !f_add_shape(s,f_ncopies())) { F.mode = G_NONE; return; }
     k = f_key();
   }
+  if(!k || !k->c || (u32)F.i>=k->c->ns || F.copies>k->c->ns-F.i || !k->c->s[F.i].nn)return;
   Node e = k->c->s[F.i].n[k->c->s[F.i].nn - 1]; if (f_dist(v, (V){e.x, e.y}) < .3f) return;
   FR(j, F.copies) {
-    Shape *s = k->c->s + F.i + j, tail; V q = app(f_symmetry(j), v); f_node(s, (Node){q.x, q.y, 0, 0, 0, 0, F.press, 0});
+    Shape *s = k->c->s + F.i + j, tail; V q = app(f_symmetry(j), v); if(!f_node(s,(Node){q.x,q.y,0,0,0,0,F.press,0}))return;
     tail = *s, tail.n += MAX(0, s->nn - 4), tail.nn = MIN(4, s->nn), f_show(k, f_area(&tail, ID, 0));
   }
 }
 static void f_snap(void) {
-  Key *k = f_key(); Shape *s = k->c->s + F.i, d = *s; V *in = malloc(sizeof(V) * s->nn), *out = 0, c = {0, 0}; float len = 0, w = 0, px = ov_px().x / MAX(f_scale(F.km), 1e-3f); int closed = 0, n;
+  Key *k = f_key();if(!k || !k->c || (u32)F.i>=k->c->ns)return;
+  Shape *s = k->c->s + F.i, d = *s; V *in = malloc(sizeof(V) * s->nn), *out = 0, c = {0, 0}; float len = 0, w = 0, px = ov_px().x / MAX(f_scale(F.km), 1e-3f); int closed = 0, n;
+  if(!in)return;
   FR(i, s->nn) in[i] = (V){s->n[i].x, s->n[i].y}, w += s->n[i].w / s->nn, len += i ? f_dist(in[i], in[i - 1]) : 0;
   n = len > 30 * px ? snap_fit(in, s->nn, &out, &closed) : 0, free(in), F.rest = -1e9f; if (!n) return;
-  d.n = 0, d.nn = 0, d.closed = (u8)closed; FR(i, n) f_node(&d, (Node){out[i].x, out[i].y, 0, 0, 0, 0, w, !i}), c = f_add(c, out[i], 1.f / n);
+  d.n=0,d.nn=n,d.closed=(u8)closed;
+  if(!out || !resize_array(&d.n,n,sizeof(Node))){free(out);return;}
+  FR(i,n)d.n[i]=(Node){out[i].x,out[i].y,0,0,0,0,w,!i},c=f_add(c,out[i],1.f/n);
   F.p0 = closed ? c : out[0], F.lp = F.p, F.mode = G_SNAP, free(out); if (n > 9) f_refit(&d, .3f);
-  free(F.er.n), F.er = f_dup(&d), f_set(k, &d);
+  Shape copy=f_dup(&d);if(copy.nn!=d.nn){free(d.n);F.mode=G_FREE;return;}
+  free(F.er.n), F.er=copy, f_set(k,&d);
 }
 static void vec_tick(double dt) {
   if (F.mode != G_FREE) return;
   if (A.stab && f_dist(F.lp, F.p) > .3f) F.lp = f_lv(F.lp, F.p, 1 - expf((float)-dt * 150 / (1 + .5f*A.stab))), f_point(F.lp);
   if (A.snap && F.pushed && F.mode == G_FREE && (F.rest += (float)dt) > .5f) f_snap();
+}
+static void f_width_at(Shape *s,const Shape *base,int j,float w) {
+  float prior=base->width;
+  w=CL(w,0,256);
+  float top=MAX(.01f,MAX(prior,w));
+  if(s!=base || top!=prior) {
+    float scale=prior/top;
+    FR(i,s->nn)if(i!=j)s->n[i].w=CL(base->n[i].w*scale,0,1);
+  }
+  s->n[j].w=w/top,s->width=top;
 }
 static void vec_move(float x, float y, float p) {
   if (!F.down) f_view();
@@ -1054,29 +1238,79 @@ static void vec_move(float x, float y, float p) {
     Shape s = f_moved(&F.er, f_about((M){re, im, -im, re, 0, 0}, F.p0)); f_set(k, &s); return;
   }
   if (F.mode != G_ERASE && F.mode != G_PEN && !F.pushed && f_dist(v, F.p0) < slop) return;
+  if(F.mode==G_RAMP) {
+    if(!F.pushed) {
+      if(F.i<0) {
+        Shape q=f_shape(S_PATH);q.closed=q.sel=1,q.line.kind=P_NONE;
+        M mi=inv(F.km);
+        FR(i,4) {
+          V p=app(mi,(V){i==1||i==2?D.w:0,i>=2?D.h:0});
+          if(!f_node(&q,(Node){.x=p.x,.y=p.y,.w=1,.brk=!i}))return shape_free(&q);
+        }
+        if(!(k=f_begin()))return shape_free(&q),vec_cancel();
+        if(!f_put(k->c,0,q))return vec_cancel();
+        F.i=0;
+      } else if(!(k=f_begin()))return vec_cancel();
+      if((u32)F.i>=k->c->ns)return vec_cancel();
+      Shape *s=k->c->s+F.i;
+      Paint *g=F.h?&s->line:&s->fill;
+      if(g->kind<P_LINEAR) {
+        Paint def=F.h&&A.line.kind>=P_LINEAR?A.line:r_gradient(0);
+        if(!def.n&&def.c[0]==def.c[1])def.c[1]=(def.c[0]&255)>127?0xff181818:~0u;
+        *g=def;
+      }
+    }
+    Shape *s=k->c->s+F.i;
+    Paint *g=F.h?&s->line:&s->fill;
+    float len=MAX(.01f,hypotf(d.x,d.y));
+    if(A.mods&MOD_SHIFT) {
+      float a=roundf(atan2f(d.y,d.x)*3.819718634f)*.261799388f;
+      d=(V){len*cosf(a),len*sinf(a)};
+    } else if(len<=.01f)d=(V){.01f,0};
+    M gm={d.x,d.y,-d.y,d.x,F.p0.x,F.p0.y};
+    g->g=s->kind==S_PATH?gm:mul(inv(s->m),gm);
+    return f_show(k,f_area(s,ID,0)),ui_dirty();
+  }
   if (F.mode == G_DRAW) {
     if (!F.pushed) { Shape s = f_shape(S_PATH); s.closed = A.tool != T_LINE; if (A.tool == T_LINE) { s.fill.kind = P_NONE; if (!s.line.kind) s.line = f_solid(A.col[0]); } else if (!s.fill.kind && !s.line.kind) s.fill = f_solid(A.col[1]); if (!f_add_shape(s, f_ncopies())) { F.mode = G_NONE; return; } k = f_key(); }
-    Shape s = k->c->s[F.i]; s.n = 0, s.nn = 0, f_prim(&s, F.p0, v), f_fitpaint(&s, &s.fill), f_fitpaint(&s, &s.line), f_set(k, &s); return;
+    Shape s = k->c->s[F.i]; s.n=0,s.nn=0;if(!f_prim(&s,F.p0,v))return; f_fitpaint(&s, &s.fill), f_fitpaint(&s, &s.line), f_set(k, &s); return;
   }
   if (!F.pushed) {
     if (F.mode == G_PEN && f_dist(v, F.p0) < slop) return;
     if (F.mode != G_PEN && !(k = f_begin())) { F.mode = 0; return; }
-    if (F.mode == G_MOVE && A.mods & MOD_ALT) { int n = k->c->ns; FR(i, n) if (k->c->s[i].sel) { Shape s = f_dup(k->c->s + i); k->c->s[i].sel = 0, f_put(k->c, k->c->ns, s); } f_rebase(k); }
+    if(F.mode==G_WIDTH&&F.j<0) {
+      if((u32)F.i>=k->c->ns)return vec_cancel();
+      Shape *s=k->c->s+F.i;int n=s->nn;
+      F.j=F.node=f_split(s,F.h,F.t);
+      if(n==s->nn||!f_rebase(k))return vec_cancel();
+    }
+    if (F.mode == G_MOVE && A.mods & MOD_ALT) {
+      Cel *c=k->c;int n=c->ns;
+      FR(i,n)if(c->s[i].sel){
+        Shape *p=c->s+i,d=f_dup(p);
+        if(d.nn!=p->nn || (*t_str(p)&&!d.text)){shape_free(&d);vec_cancel();return;}
+        if(!f_put(c,c->ns,d)){vec_cancel();return;}
+        c->s[i].sel=0;
+      }
+      if(!f_rebase(k)){vec_cancel();return;}
+    }
     if (F.mode == G_BEND) {
       Shape *s = k->c->s + F.i; int e = f_next(s, F.j); Node *a = s->n + F.j, *b = s->n + MAX(e, 0); float u = f_dist(F.p0, (V){a->x, a->y}), w = f_dist(F.p0, (V){b->x, b->y}), tol = f_tol();
       if (MIN(u, w) < tol || e < 0) F.mode = G_NODE, F.j = u < w || e < 0 ? F.j : e;
       else if (A.mods & MOD_CTRL) F.j = f_split(s, F.j, F.t), F.mode = G_NODE;
       else if (!a->ox && !a->oy && !b->ix && !b->iy) a->ox = (b->x - a->x) / 3, a->oy = (b->y - a->y) / 3, b->ix = -a->ox, b->iy = -a->oy;
-      f_rebase(k);
+      if(!f_rebase(k)){vec_cancel();return;}
     }
   }
-  Cel *cel = k->c, *base = F.base; Shape *s = F.i < cel->ns ? cel->s + F.i : 0, *o = base && F.i < base->ns ? base->s + F.i : s; R a; M T = ID, vb = inv(F.bm); int sh = A.mods & MOD_SHIFT;
+  Cel *cel = k->c, *base = F.base; Shape *s = (u32)F.i < cel->ns ? cel->s + F.i : 0, *o = base && (u32)F.i < base->ns ? base->s + F.i : s; R a; M T = ID, vb = inv(F.bm); int sh = A.mods & MOD_SHIFT;
+  if(F.mode>=G_MOVE && F.mode<=G_SKEW && !base)return;
   switch (F.mode) {
   case G_ERASE: {
-    V e = {F.er.n[F.er.nn - 1].x, F.er.n[F.er.nn - 1].y}; f_node(&F.er, (Node){v.x, v.y, 0, 0, 0, 0, 1, 0});
+    if(!F.er.nn)return;
+    V e={F.er.n[F.er.nn-1].x,F.er.n[F.er.nn-1].y};if(!f_node(&F.er,(Node){v.x,v.y,0,0,0,0,1,0}))return;
     Shape t = F.er; Node n[2] = {{e.x, e.y, 0, 0, 0, 0, 1, 1}, {v.x, v.y, 0, 0, 0, 0, 1, 0}}; t.n = n, t.nn = 2; a = isect(f_area(&t, ID, 0), (R){0, 0, D.w, D.h}); if (empty(a)) return;
-    Surf m = f_surf(a.x1 - a.x0, a.y1 - a.y0); shapes_draw(&t, 1, (M){1, 0, 0, 1, -a.x0, -a.y0}, 1, 0, &m);
-    for (int Y = a.y0; Y < a.y1; Y++) for (int X = a.x0; X < a.x1; X++) { u32 q = m.p[(Y - a.y0) * m.w + X - a.x0] >> 24; if (q && cel->t[Y / TS * TW + X / TS]) { u32 *z = tile_own(cel, X / TS, Y / TS) + Y % TS * TS + X % TS; *z = scale8(*z, 255 - q); } }
+    Surf m = f_surf(a.x1 - a.x0, a.y1 - a.y0); if(!m.p)return; shapes_draw(&t, 1, (M){1, 0, 0, 1, -a.x0, -a.y0}, 1, 0, &m);
+    for (int Y = a.y0; Y < a.y1; Y++) for (int X = a.x0; X < a.x1; X++) { u32 q = m.p[(Y - a.y0) * m.w + X - a.x0] >> 24; if (q && cel->t[Y / TS * TW + X / TS]) { u32 *z=tile_own(cel,X/TS,Y/TS);if(!z){free(m.p);return;}z+=Y%TS*TS+X%TS;*z=scale8(*z,255-q); } }
     free(m.p), dirty(f_keyr(cel, a)); return;
   }
   case G_MOVE: if (sh) { if (fabsf(d.x) > fabsf(d.y)) d.y = 0; else d.x = 0; } T.e = d.x, T.f = d.y; break;
@@ -1094,9 +1328,12 @@ static void vec_move(float x, float y, float p) {
   }
   if (F.mode >= G_MOVE && F.mode <= G_SKEW) { F.T = T, a = f_selarea(cel); FR(i, MIN(cel->ns, base->ns)) if (cel->s[i].sel) f_xf(cel->s + i, base->s + i, T); f_show(k, join(a, f_selarea(cel))), ui_dirty(); return; }
   if (!s) return;
+  if((F.mode==G_BEND || F.mode==G_NODE || F.mode==G_HANDLE) && ((u32)F.j>=s->nn || (u32)F.j>=o->nn))return;
+  if(F.mode==G_PEN && (u32)F.j>=s->nn)return;
   a = f_area(s, ID, 0);
   if (F.mode == G_BEND) {
-    int e = f_next(s, F.j); float t = CL(F.t, .05f, .95f), u = 1 - t, w = 3 * u * t * (u * u + t * t); Node *n = s->n + F.j, *m = s->n + e, *n0 = o->n + F.j, *m0 = o->n + e;
+    int e = f_next(s, F.j);if((u32)e>=o->nn)return;
+    float t = CL(F.t, .05f, .95f), u = 1 - t, w = 3 * u * t * (u * u + t * t); Node *n = s->n + F.j, *m = s->n + e, *n0 = o->n + F.j, *m0 = o->n + e;
     n->ox = n0->ox + d.x * u / w, n->oy = n0->oy + d.y * u / w, m->ix = m0->ix + d.x * t / w, m->iy = m0->iy + d.y * t / w;
   }
   if (F.mode == G_NODE) s->n[F.j].x = o->n[F.j].x + d.x, s->n[F.j].y = o->n[F.j].y + d.y;
@@ -1107,8 +1344,15 @@ static void vec_move(float x, float y, float p) {
     if (F.h == 2) out = d, in = (V){-d.x, -d.y}; else { *h = f_add(*h, d, 1); if (tied && !(A.mods & MOD_ALT)) { V u = f_unit(*h, (V){0, 0}); *q = (V){u.x * l, u.y * l}; } }
     n->ix = in.x, n->iy = in.y, n->ox = out.x, n->oy = out.y;
   }
+  if(F.mode==G_WIDTH) {
+    if((u32)F.j>=s->nn||s->nn!=o->nn)return;
+    Node *n=s->n+F.j;
+    float at=CL(2*fabsf((v.x-n->x)*F.bm.a+(v.y-n->y)*F.bm.b+F.bm.e),0,256);
+    if(sh)at=roundf(at);
+    f_width_at(s,o,F.j,at);
+  }
   if (F.mode == G_GRAD) {
-    Paint *g = f_gpaint(s), *g0 = f_gpaint(o); int rad = g->kind == P_RADIAL; M gm = f_gm(o, g0), L = ID; V l = {f_ghand[rad][0][0], f_ghand[rad][0][1]}, q = app(inv(gm), v), q0 = app(inv(gm), F.p0); c = app(gm, l);
+    Paint *g = f_gpaint(s), *g0 = f_gpaint(o); if(!g||!g0)return; int rad = g->kind == P_RADIAL; M gm = f_gm(o, g0), L = ID; V l = {f_ghand[rad][0][0], f_ghand[rad][0][1]}, q = app(inv(gm), v), q0 = app(inv(gm), F.p0); c = app(gm, l);
     if (!F.h) L.e = d.x, L.f = d.y, gm = mul(L, gm);
     else if (F.h == 2) { float t = atan2f(v.y - c.y, v.x - c.x) - atan2f(F.p0.y - c.y, F.p0.x - c.x); gm = mul(f_about((M){cosf(t), sinf(t), -sinf(t), cosf(t), 0, 0}, c), gm); }
     else { if (F.h == 1) L.a = MAX(.01f, (q.x - l.x) / (q0.x - l.x)); else L.d = MAX(.01f, (q.y - l.y) / (q0.y - l.y)); gm = mul(gm, f_about(L, l)); }
@@ -1126,12 +1370,15 @@ static void vec_up(void) {
   if (mode == G_PEN) { if (F.h) f_finish(); return; }
   if (mode == G_FREE) { FR(i, 4) f_point(F.lp = i < 3 ? f_lv(F.lp, b, .5f) : b); if (!F.pushed) return; }
   if (mode == G_FREE || mode == G_SNAP) {
-    k = f_key(); Shape s = f_dup(k->c->s + F.i), o = s; float px = ov_px().x / MAX(f_scale(F.km), 1e-3f), tol = CL(px * .8f, .1f, 4);
-    if (A.tool == T_VBRUSH && !f_ras_layer()) { if (s.closed) f_open(&s); o = s, o.closed = 1, o.fill = s.line, o.line.kind = P_NONE; if (f_combine(&o, &s, 1, 0)) free(s.n), s = o, f_fitpaint(&s, &s.fill); }
+    k = f_key(); if(!k || !k->c || (u32)F.i>=k->c->ns)return;
+    Shape s = f_dup(k->c->s + F.i), o = s;
+    if(s.nn!=k->c->s[F.i].nn){f_unbase();return;}
+    float px = ov_px().x / MAX(f_scale(F.km), 1e-3f), tol = CL(px * .8f, .1f, 4);
+    if (A.tool == T_VBRUSH && !f_ras_layer()) { if (s.closed) f_open(&s); o = s, o.closed = 1, o.fill = s.line, o.line.kind = P_NONE; if (f_combine(&o, &s, 1, 0)>0) free(s.n), s = o, f_fitpaint(&s, &s.fill); }
     else if (mode == G_FREE) { if (s.nn > 8 && f_dist((V){s.n->x, s.n->y}, (V){s.n[s.nn - 1].x, s.n[s.nn - 1].y}) < 4 * px) s.closed = 1, s.nn--; f_refit(&s, tol); }
     f_set(k, &s);
   }
-  if (mode == G_ERASE) f_erase(k);
+  if(mode==G_ERASE && !f_erase(k)){f_unbase();return;}
   if (mode==G_STAMP&&!f_ras_layer()) f_bake(k->c);
   if (f_ras_layer() && F.pushed && !F.live) while (k->c->ns) f_del(k->c, 0);
   if (!F.live) f_unbase();
@@ -1170,7 +1417,8 @@ static void f_word(void) {
 static Key *f_writekey(void) {
   Key *k=F.written?f_key():f_edit();
   if (!k || !k->c || F.i<0 || F.i>=k->c->ns || k->c->s[F.i].kind!=S_TEXT) return 0;
-  F.written=1,cel_own(k),D.rev=++r_seq;
+  if(!cel_own(k))return 0;
+  F.written=1,D.rev=++r_seq;
   return k;
 }
 static int f_replace(int a,int b,const char *insert,int len) {
@@ -1306,7 +1554,20 @@ static void vec_overlay(void) {
       if (on) FR(h, 2) { V e = {h ? n->ox : n->ix, h ? n->oy : n->iy}; if (e.x || e.y) e = app(m, (V){n->x + e.x, n->y + e.y}), ov_line(a, e, 0), ov_handle(e, 1); }
     }
   }
-  if (t == T_GXF) FR(i, c->ns) if (c->s[i].sel && f_gpaint(c->s + i)) {
+  if(t==T_WIDTH)FR(i,c->ns)if(c->s[i].sel&&c->s[i].kind==S_PATH) {
+    Shape *s=c->s+i;f_oline(s,m);
+    FR(j,s->nn) {
+      Node *n=s->n+j;V p={n->x,n->y};int on=i==F.i&&j==F.node;
+      if(on) {
+        V e=F.mode==G_WIDTH?(V){F.bm.a,F.bm.b}:f_width_normal(s,j);
+        float w=s->width*n->w*.5f;
+        V a=app(m,f_add(p,e,w)),b=app(m,f_add(p,e,-w));
+        ov_line(a,b,0),ov_handle(a,1),ov_handle(b,1);
+      }
+      ov_handle(app(m,p),on?3:0);
+    }
+  }
+  if (t == T_GRAD) FR(i, c->ns) if (c->s[i].sel && f_gpaint(c->s + i)) {
     Paint *g = f_gpaint(c->s + i); int rad = g->kind == P_RADIAL; M gm = mul(m, f_gm(c->s + i, g));
     if (rad) FR(k, 48) { float u = k * .1308997f, w = u + .1308997f; ov_line(app(gm, (V){cosf(u), sinf(u)}), app(gm, (V){cosf(w), sinf(w)}), 2); } else FR(k, 2) ov_line(app(gm, (V){(float)k, -.5f}), app(gm, (V){(float)k, .5f}), 2);
     FR(h, 4) { V p = app(gm, (V){f_ghand[rad][h][0], f_ghand[rad][h][1]}); if (h) ov_line(app(gm, (V){f_ghand[rad][0][0], f_ghand[rad][0][1]}), p, 0); ov_handle(p, h == 0 ? 1 : h == 2 ? 2 : 0); }
@@ -1315,7 +1576,7 @@ static void vec_overlay(void) {
 
 static Shape *vec_sel(void) {
   Cel *c = f_cel(); if (!c || f_ras_layer()) return 0;
-  FR(i, c->ns) if (c->s[i].sel) return cel_own(f_key())->s + i;
+  FR(i,c->ns)if(c->s[i].sel){Key *k=f_key();Cel *d=k?cel_own(k):0;return d && i<d->ns?d->s+i:0;}
   return 0;
 }
 static Key *f_selkey(void) { Cel *c = f_cel(); if (!c || f_ras_layer() || empty(f_selarea(c))) return 0; f_finish(); return f_edit(); }
@@ -1372,7 +1633,7 @@ static void vec_inkpath(int reset) {
     if(!f_expand(s,&ring)) {r_rollback(),toast("Stroke is too complex to outline");return;}
     if(!ring.nn){free(ring.n);continue;}
     pb_even(&ring);
-    if (s->fill.kind) s->line=(Paint){0},f_put(c,i+1,ring);
+    if(s->fill.kind) {if(!f_put(c,i+1,ring)){r_rollback();return;}c->s[i].line=(Paint){0};}
     else free(s->n),*s=ring;
   }
   F.node=-1,f_touch(c,join(dirty,f_selarea(c)));
@@ -1385,8 +1646,20 @@ static void vec_order(int d) {
 }
 static void vec_copy(int cut) {
   Cel *c = f_cel(); if (!vec_sel()) return;
-  while (F.nclip) shape_free(F.clip+--F.nclip);
-  c = f_cel(); FR(i, c->ns) if (c->s[i].sel) { GROW(F.clip, F.nclip); F.clip[F.nclip++] = f_dup(c->s + i); }
+  c=f_cel();if(!c)return;
+  int n=0;FR(i,c->ns)n+=!!c->s[i].sel;
+  Shape *a=0;if(!n || !resize_array(&a,n,sizeof *a))return;
+  n=0;
+  FR(i,c->ns)if(c->s[i].sel) {
+    Shape *s=c->s+i; a[n]=f_dup(s);
+    if(a[n].nn!=s->nn || (*t_str(s) && !a[n].text)) {
+      for(;n>=0;n--)shape_free(a+n);
+      free(a);return;
+    }
+    n++;
+  }
+  while(F.nclip)shape_free(F.clip+--F.nclip);
+  free(F.clip),F.clip=a,F.nclip=n;
   if (cut) F.node = -1, vec_key(K_DEL, 0);
 }
 static int f_uses(int s, int target) { if (s == target) return 1; FR(i, D.s[s].nl) FR(j, D.s[s].l[i].nk) { Cel *c = D.s[s].l[i].k[j].c; FR(n, c ? c->ns : 0) if (c->s[n].kind == S_SYM && f_uses(c->s[n].sym, target)) return 1; } return 0; }
@@ -1397,7 +1670,9 @@ static void vec_paste(void) {
   FR(i, F.nclip) {
     Shape *s = F.clip + i; f_xf(s, s, (M){1, 0, 0, 1, 10, 10});
     if (s->kind == S_SYM && (s->sym <= 0 || s->sym >= D.ns || (D.cur && f_uses(s->sym, D.cur)))) continue;
-    f_put(k->c, k->c->ns, f_dup(s)), k->c->s[k->c->ns - 1].sel = 1;
+    Shape d=f_dup(s);
+    if(d.nn!=s->nn || (*t_str(s) && !d.text)){shape_free(&d),r_rollback();return;}
+    d.sel=1;if(!f_put(k->c,k->c->ns,d)){r_rollback();return;}
   }
   f_touch(k->c, f_selarea(k->c));
 }
@@ -1417,7 +1692,8 @@ static void vec_straighten(void) { f_reshape(1.5f, 1); }
 static float f_center(const Shape *s, int x) { V c = f_mid(f_box(s, ID, f_el, 1)); return x ? c.x : c.y; }
 static void vec_align(int how) {
   Key *k = f_selkey(); if (!k) return;
-  Cel *c = k->c; Box all = f_nil, b; int n = 0, *ix = malloc(sizeof(int) * (c->ns + 1)); R a = f_selarea(c); FR(i, c->ns) if (c->s[i].sel) all = f_jbox(all, f_box(c->s + i, ID, 0, 1)), ix[n++] = i;
+  Cel *c = k->c; Box all = f_nil, b; int n = 0, *ix = malloc(sizeof(int) * (c->ns + 1)); if(!ix)return; R a = f_selarea(c); FR(i, c->ns) if (c->s[i].sel) all = f_jbox(all, f_box(c->s + i, ID, 0, 1)), ix[n++] = i;
+  if(!n){free(ix);return;}
   if (n == 1) all = (Box){{0, 0}, {D.w, D.h}};
   #define F_C(i) f_center(c->s + ix[i], how == 6)
   float lo = 0, hi = 0; if (how > 5) { FR(i, n) for (int j = i; j && F_C(j) < F_C(j - 1); j--) { int t = ix[j]; ix[j] = ix[j - 1], ix[j - 1] = t; } lo = F_C(0), hi = F_C(n - 1); }
@@ -1476,10 +1752,21 @@ static int f_separate(Cel *c) {
     for(int a=0,b;a<s->nn;a=b) {
       b=f_end(s,a);
       Shape t=*s;
-      t.nn=b-a,t.n=r_dup(s->n+a,t.nn*sizeof(Node)),t.n->brk=1,v[n++]=t;
+      t.nn=b-a,t.n=r_dup(s->n+a,t.nn*sizeof(Node));
+      if(!t.n) {
+        int k=0;
+        FR(j,i) {
+          Shape *q=c->s+j;
+          if(!f_pathsel(q) || f_end(q,0)==q->nn){k++;continue;}
+          for(int at=0;at<q->nn;at=f_end(q,at))free(v[k++].n);
+        }
+        while(k<n)free(v[k++].n);
+        return free(v),0;
+      }
+      t.n->brk=1,v[n++]=t;
     }
-    free(s->n);
   }
+  FR(i,c->ns)if(f_pathsel(c->s+i) && f_end(c->s+i,0)!=c->s[i].nn)free(c->s[i].n);
   return free(c->s),c->s=v,c->ns=n,1;
 }
 static int f_mergepaths(Cel *c,int op) {
@@ -1537,29 +1824,57 @@ static void vec_path(int op) {
 }
 
 static int f_newsym(const char *name, int kind, Cel *c) {
-  Layer l = {.name = "Layer 1", .kind = (u8)kind, .op = 255, .vis = 1, .nk = 1}; Sym s = {.nl = 1, .nf = 1}; l.k = malloc(sizeof(Key)), *l.k = (Key){.c = c, .m = ID, .alpha = 1}; s.l = malloc(sizeof(Layer)), *s.l = l;
-  snprintf(s.name, sizeof s.name, name, D.ns); GROW(D.s, D.ns); D.s[D.ns] = s; return D.ns++;
+  if(!c || !io_ok())return -1;
+  Layer l={.name="Layer 1",.kind=(u8)kind,.op=255,.vis=1,.nk=1,.k=malloc(sizeof(Key))};
+  Sym s={.nl=1,.nf=1,.l=malloc(sizeof(Layer))};
+  snprintf(s.name,sizeof s.name,name,D.ns);
+  if(!l.k || !s.l || !GROW(D.s,D.ns))return free(l.k),free(s.l),-1;
+  *l.k=(Key){.c=c,.m=ID,.alpha=1},*s.l=l,D.s[D.ns]=s;
+  return D.ns++;
 }
 static Shape f_inst(int sym, M m) { Shape s = f_shape(S_SYM); s.sym = sym, s.m = m, s.fill.kind = s.line.kind = P_NONE, s.sel = 1; return s; }
-static void f_swapcel(Key *k, Cel *c) { if (k->c) cel_free(k->c); k->c = c; }
-static void f_symbolise(Layer *l, Key *k, const char *name) {
-  Cel *c = k->c; FR(i, c->ns) c->s[i].sel = 0;
-  int id = f_newsym(name, l->kind, c); k->c = cel_new(), f_put(k->c, 0, f_inst(id, ID));
+static int f_swapcel(Key *k,Cel *c) {
+  if(!k || !c)return cel_free(c),0;
+  return cel_free(k->c),k->c=c,1;
+}
+static int f_symbolise(Layer *l,Key *k,const char *name) {
+  Cel *c=k->c,*d=cel_new();
+  if(!d || !f_put(d,0,f_inst(D.ns,ID)) || f_newsym(name,l->kind,c)<0)return cel_free(d),0;
+  FR(i,c->ns)c->s[i].sel=0;
+  return k->c=d,1;
 }
 static void f_convert(const char *name) {
   if (f_locked()) return;
   f_finish(); Key *k = f_edit(); if (!k) return;
   Cel *c = k->c; int at = 0;
   if (f_ras_layer()) {
-    Layer *l = &LY; Cel **o = malloc(sizeof(Cel *) * (l->nk + 1)); FR(i, l->nk) o[i] = l->k[i].c;
-    FR(i, l->nk) { int j = 0; while (o[j] != o[i]) j++; if (f_celbox(o[i], ID, 0, 0).a.x > 1e8f) f_swapcel(l->k + i, cel_new()); else if (j < i) f_swapcel(l->k + i, cel_ref(l->k[j].c)); else f_symbolise(l, l->k + i, name); }
-    l->kind = L_VECTOR; FR(i, l->nk) vec_cache(l->k[i].c); free(o), dirty_all(); return;
+    Layer *l=&LY;Cel **o=malloc(sizeof *o*l->nk);if(!o)return;
+    FR(i,l->nk)o[i]=l->k[i].c;
+    FR(i,l->nk) {
+      int j=0;while(o[j]!=o[i])j++;
+      int ok=!o[i] || f_celbox(o[i],ID,0,0).a.x>1e8f?f_swapcel(l->k+i,cel_new()):
+        j<i?f_swapcel(l->k+i,cel_ref(l->k[j].c)):f_symbolise(l,l->k+i,name);
+      if(!ok){free(o),r_rollback();return;}
+    }
+    l->kind=L_VECTOR;FR(i,l->nk)vec_cache(l->k[i].c);
+    free(o),dirty_all();return;
   }
-  if (!c->ns) { toast("Nothing to convert"); return; }
-  if (empty(f_selarea(c))) f_symbolise(&LY, k, name);
+  if(!c->ns){toast("Nothing to convert");return;}
+  if(empty(f_selarea(c))) {if(!f_symbolise(&LY,k,name))return;}
   else {
-    Cel *n = cel_new(); FR(i, c->ns) if (c->s[i].sel) { f_put(n, n->ns, f_dup(c->s + i)), n->s[n->ns - 1].sel = 0, f_del(c, i--), at = i + 1; }
-    f_put(c, at, f_inst(f_newsym(name, L_VECTOR, n), ID)), vec_cache(n);
+    int count=0;FR(i,c->ns)count+=!!c->s[i].sel;
+    Cel *n=cel_new();
+    if(!n || !resize_array(&n->s,count,sizeof(Shape))){cel_free(n);return;}
+    int id=f_newsym(name,L_VECTOR,n);
+    if(id<0){cel_free(n);return;}
+    int keep=0;
+    FR(i,c->ns) {
+      Shape q=c->s[i];
+      if(q.sel)at=keep,q.sel=0,n->s[n->ns++]=q;
+      else c->s[keep++]=q;
+    }
+    memmove(c->s+at+1,c->s+at,(keep-at)*sizeof(Shape));
+    c->ns=keep+1,c->s[at]=f_inst(id,ID),vec_cache(n);
   }
   vec_cache(k->c), dirty_all();
 }
@@ -1575,7 +1890,9 @@ static void vec_break(void) {
       if(!g.nn){free(g.n);continue;}
       if(s.line.kind) {
         Shape edge=f_typepath(&s,1);
-        c->s[i]=edge,f_put(c,i+1,g);
+        if(!edge.nn){free(g.n),free(edge.n);continue;}
+        if(!f_put(c,i+1,g)){free(edge.n),r_rollback();return;}
+        c->s[i]=edge;
       } else c->s[i]=g;
       shape_free(&s);
       continue;
@@ -1591,8 +1908,10 @@ static void vec_break(void) {
           if(!f_fl.n) continue;
           Shape g=f_shape(S_PATH);
           g.line=s.fill,g.line.g=mul(s.m,s.fill.g),g.fill.kind=P_NONE,g.width=s.size*t_width(&s)*f_scale(s.m),g.alpha=s.alpha,g.sel=1,g.stroke=(LineStyle){0};
-          FR(h,f_fl.n) f_node(&g,(Node){f_fl.p[h].x,f_fl.p[h].y,0,0,0,0,1,f_fl.p[h].brk});
-          f_put(c,at++,g);
+          if(!resize_array(&g.n,f_fl.n,sizeof(Node))){free(s.text),r_rollback();return;}
+          g.nn=f_fl.n;
+          FR(h,g.nn)g.n[h]=(Node){f_fl.p[h].x,f_fl.p[h].y,0,0,0,0,1,f_fl.p[h].brk};
+          if(!f_put(c,at++,g)){free(s.text),r_rollback();return;}
         }
         j=t_ch[n].pos;if(!t_str(&s)[j])break;
         j++,y+=s.leading>0?s.leading:1.25f;
@@ -1600,8 +1919,20 @@ static void vec_break(void) {
       free(s.text);
     } else FR(j, D.s[s.sym].nl) {
       Layer *l = D.s[s.sym].l + j; Cel *e; M m; float al; if (!l->vis || l->kind == L_FOLDER || !key_eval(l, (float)f_frame(&s, 0), &e, &m, &al)) continue;
-      m = mul(s.m, m), al *= s.alpha * l->op / 255; if (l->kind == L_RASTER) { Shape g = f_inst(f_newsym("Bitmap %d", L_RASTER, cel_ref(e)), m); g.alpha = al, f_put(c, at++, g); continue; }
-      FR(n, e->ns) { Shape g = f_dup(e->s + n); f_xf(&g, e->s + n, m), g.alpha *= al, g.sel = 1; if (g.kind == S_PATH) f_line_scale(&g,f_scale(m)); f_put(c, at++, g); }
+      m = mul(s.m, m), al *= s.alpha * l->op / 255; if(l->kind==L_RASTER) {
+        Cel *q=cel_ref(e);int id=f_newsym("Bitmap %d",L_RASTER,q);
+        if(id<0){cel_free(q),r_rollback();return;}
+        Shape g=f_inst(id,m);g.alpha=al;
+        if(!f_put(c,at++,g)){r_rollback();return;}
+        continue;
+      }
+      FR(n,e->ns) {
+        Shape g=f_dup(e->s+n);
+        if(g.nn!=e->s[n].nn || (*t_str(e->s+n) && !g.text)){shape_free(&g),r_rollback();return;}
+        f_xf(&g,e->s+n,m),g.alpha*=al,g.sel=1;
+        if(g.kind==S_PATH)f_line_scale(&g,f_scale(m));
+        if(!f_put(c,at++,g)){r_rollback();return;}
+      }
     }
   }
   f_touch(c, join(a, f_selarea(c)));
@@ -1615,10 +1946,16 @@ static void sym_place(int s, float x, float y) {
   if (s < 1 || s >= D.ns) return;
   if (D.cur && f_uses(s, D.cur)) { toast("A symbol cannot contain itself"); return; }
   f_finish(), f_desel(); Key *k;
-  if (D.lay < CS.nl && LY.kind == L_VECTOR) k = f_edit(); else undo_push(), r_insert(CS.nl ? D.lay + 1 : 0, r_layer(L_VECTOR, CS.nl ? LY.depth : 0)), k = f_key(), cel_own(k);
+  if(D.lay<CS.nl && LY.kind==L_VECTOR)k=f_edit();
+  else {
+    int n=CS.nl;
+    undo_push(),r_insert(n?D.lay+1:0,r_layer(L_VECTOR,n?LY.depth:0));
+    if(CS.nl==n || !(k=f_key()) || !cel_own(k)){r_rollback();return;}
+  }
   if (!k) return;
   V c = f_mid(f_symbox(s, 0, 1)), v = app(inv(k->m), (V){x, y}); if (fabsf(c.x) > 1e6f) c = (V){0, 0};
-  f_put(k->c, k->c->ns, f_inst(s, (M){1, 0, 0, 1, v.x - c.x, v.y - c.y})), f_touch(k->c, f_selarea(k->c)), ui_dirty();
+  if(f_put(k->c,k->c->ns,f_inst(s,(M){1,0,0,1,v.x-c.x,v.y-c.y})))f_touch(k->c,f_selarea(k->c)),ui_dirty();
+  else r_rollback();
 }
 static void sym_del(int s) {
   if (s < 1 || s >= D.ns) return;
@@ -1645,7 +1982,7 @@ static void tl_resize(int count,int at) {
 static void f_newkey(int blank) {
   if (!f_tl()) return;
   Key *k = f_key(); int f = D.f + (k && k->f == D.f && CS.nf > 0); tl_resize(MAX(CS.nf, f + 1),CS.nf);
-  f_insert(&LY, f, blank), tl_goto(f);
+  if(f_insert(&LY,f,blank))tl_goto(f);else r_rollback();
 }
 static void tl_key(void) { f_newkey(0); }
 static void tl_blank(void) { f_newkey(1); }
@@ -1660,31 +1997,39 @@ static void tl_remove(void) {
 }
 static void tl_clear(void) {
   Key *k = f_key(); if (!k || k->f != D.f || !f_tl()) return;
-  k = f_key(); if (k > LY.k) f_rmkey(&LY, (int)(k - LY.k)); else f_swapcel(k, cel_new()), k->tween = 0, k->m = ID, k->alpha = 1;
+  k = f_key(); if (k > LY.k) f_rmkey(&LY, (int)(k - LY.k)); else if(f_swapcel(k,cel_new()))k->tween=0,k->m=ID,k->alpha=1;
 }
 static void tl_copy(int cut) {
   f_finish(); Cel *c = f_view(), *n; if (!c) return;
-  Key *k = f_key(); n = c == k->c ? cel_ref(c) : f_copy(c, 0); cel_free(f_kclip.k.c);
+  Key *k = f_key(); n=c==k->c?cel_ref(c):f_copy(c,0);if(!n)return;cel_free(f_kclip.k.c);
   f_kclip.k = *k, f_kclip.k.c = n, f_kclip.k.m = F.km, f_kclip.kind = LY.kind;
-  if (cut && f_tl()) f_swapcel(f_insert(&LY, D.f, 0), cel_new());
+  if(cut && f_tl() && !f_swapcel(f_insert(&LY,D.f,0),cel_new()))r_rollback();
 }
 static void tl_paste(void) {
   if (!f_kclip.k.c || !f_tl()) return;
-  Key *k = f_insert(&LY, D.f, 1), q = {.c = cel_ref(f_kclip.k.c)}; Cel *c = cel_own(&q); tl_resize(MAX(CS.nf,D.f+1),CS.nf);
-  if (f_kclip.kind == L_RASTER && LY.kind == L_VECTOR) { int id = f_newsym("Bitmap %d", L_RASTER, c); c = cel_new(), f_put(c, 0, f_inst(id, ID)); }
+  Key *k=f_insert(&LY,D.f,1),q={.c=cel_ref(f_kclip.k.c)};
+  if(!k || !q.c || !cel_own(&q) || (f_kclip.kind==L_RASTER && LY.kind==L_VECTOR &&
+     !f_symbolise(&(Layer){.kind=L_RASTER},&q,"Bitmap %d"))){cel_free(q.c),r_rollback();return;}
+  Cel *c=q.c;
+  tl_resize(MAX(CS.nf,D.f+1),CS.nf);
   for (int i = c->ns - 1; i >= 0; i--) if (LY.kind == L_RASTER || (c->s[i].kind == S_SYM && (c->s[i].sym >= D.ns || (D.cur && f_uses(c->s[i].sym, D.cur))))) f_del(c, i);
   k->m = f_kclip.k.m, k->alpha = f_kclip.k.alpha, k->ease = f_kclip.k.ease, k->spin = f_kclip.k.spin, k->tween = f_kclip.k.tween, f_swapcel(k, c); if (LY.kind == L_VECTOR) vec_cache(c);
 }
 static void tl_reverse(void) {
   if (LY.kind == L_FOLDER || !LY.nk || !f_tl()) return;
-  Layer *l = &LY; Key *o = l->k, *r = malloc(sizeof(Key) * (l->nk * 2 + 1)); int n = 0, tw = 0;
+  Layer *l=&LY;Key *o=l->k,*r=malloc(sizeof(Key)*(l->nk*2u+1));if(!r)return;int n=0,tw=0;
   for (int i = l->nk - 1; i >= 0; i--) {
     Key k = o[i]; int at = CS.nf - 1 - k.f, hold = !k.tween || i == l->nk - 1; tw = i && o[i - 1].tween; k.tween = 0, k.spin = 0, k.act = 0;
     if (hold) k.f = CS.nf - (i + 1 < l->nk ? o[i + 1].f : CS.nf), r[n++] = k;
-    if (tw) { if (!n || r[n - 1].f != at) { k.f = at, k.c = hold ? cel_ref(k.c) : k.c; r[n++] = k; } r[n - 1].tween = o[i - 1].tween, r[n - 1].ease = -o[i - 1].ease, r[n - 1].spin = -o[i - 1].spin; }
+    if (tw) { if (!n || r[n - 1].f != at) { k.f = at, r[n++] = k; } r[n - 1].tween = o[i - 1].tween, r[n - 1].ease = -o[i - 1].ease, r[n - 1].spin = -o[i - 1].spin; }
     else if (!hold) k.f = at, r[n++] = k;
   }
-  free(o), l->k = r, l->nk = n;
+  FR(i,n)if(r[i].c && !(r[i].c=cel_ref(r[i].c))){
+    FR(j,i)cel_free(r[j].c);
+    free(r);return;
+  }
+  FR(i,l->nk)cel_free(o[i].c);
+  free(o),l->k=r,l->nk=n;
 }
 static V f_landmark(const Shape *s, int i) { return app(s->m, s->kind == S_PATH ? (V){s->n[i].x, s->n[i].y} : (V){i == 1 ? 50 : 0, i == 2 ? 50 : 0}); }
 static int f_affine(const Cel *a, const Cel *b, M *m) {
@@ -1696,6 +2041,7 @@ static int f_affine(const Cel *a, const Cel *b, M *m) {
       u = f_add(u, p, -1 / n), v = f_add(v, q, -1 / n); s[0] += u.x * u.x, s[1] += u.x * u.y, s[3] += u.y * u.y, c[0] += v.x * u.x, c[1] += v.y * u.x, c[2] += v.x * u.y, c[3] += v.y * u.y;
     }
   }
+  if(!n)return 0;
   float e = (s[0] + s[3]) * 1e-4f + 1e-3f; M l = mul((M){c[0] + e, c[1], c[2], c[3] + e, 0, 0}, inv((M){s[0] + e, s[1], s[1], s[3] + e, 0, 0})); V d = app(l, (V){p.x / n, p.y / n});
   l.e = q.x / n - d.x, l.f = q.y / n - d.y, *m = l; return n > 0;
 }
@@ -1706,8 +2052,17 @@ static void tl_tween(int kind) {
   k = f_key(), k->tween = (u8)kind; Key *n = k + 1 < LY.k + LY.nk ? k + 1 : 0; M m; if (kind != TW_MOTION || LY.kind != L_VECTOR || !k->c) return;
   #define F_ONE(k) ((k)->c->ns == 1 && (k)->c->s->kind == S_SYM)
   int fit = n && n->c && k->c->ns && !F_ONE(k) && f_affine(k->c, n->c, &m);
-  if (!F_ONE(k) && k->c->ns) f_symbolise(&LY, k, "Tween %d"), vec_cache(k->c);
-  if (fit) f_swapcel(n, cel_new()), f_put(n->c, 0, f_inst(k->c->s->sym, m)), vec_cache(n->c); else if (n && n->c && !F_ONE(n) && n->c->ns) f_symbolise(&LY, n, "Tween %d"), vec_cache(n->c);
+  if(!F_ONE(k) && k->c->ns){
+    if(!f_symbolise(&LY,k,"Tween %d")){r_rollback();return;}
+    vec_cache(k->c);
+  }
+  if(fit) {
+    if(!f_swapcel(n,cel_new()) || !f_put(n->c,0,f_inst(k->c->s->sym,m))){r_rollback();return;}
+    vec_cache(n->c);
+  } else if(n && n->c && !F_ONE(n) && n->c->ns) {
+    if(!f_symbolise(&LY,n,"Tween %d")){r_rollback();return;}
+    vec_cache(n->c);
+  }
 }
 static void tl_movekey(int lay, int from, int to) {
   if (lay < 0 || lay >= CS.nl || from == to || to < 0 || CS.l[lay].lock) return;
@@ -1715,7 +2070,7 @@ static void tl_movekey(int lay, int from, int to) {
   f_finish(), undo_push(), l = CS.l + lay, k = key_at(l, from); Key q = *k; memmove(k, k + 1, sizeof(Key) * (--l->nk - (k - l->k)));
   if ((k = key_at(l, to)) && k->f == to) f_rmkey(l, (int)(k - l->k));
   int at = 0; while (at < l->nk && l->k[at].f < to) at++;
-  GROW(l->k, l->nk); memmove(l->k + at + 1, l->k + at, sizeof(Key) * (l->nk++ - at)); q.f = to, l->k[at] = q; if (l->k[0].f > 0) f_insert(l, 0, 1);
+  memmove(l->k + at + 1, l->k + at, sizeof(Key) * (l->nk++ - at)); q.f = to, l->k[at] = q; if(l->k[0].f>0 && !f_insert(l,0,1)){r_rollback();return;}
   tl_resize(MAX(CS.nf,to+1),CS.nf), dirty_all(), ui_dirty();
 }
 static void tl_goto(int f) {

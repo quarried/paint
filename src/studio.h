@@ -1,3 +1,15 @@
+static int st_begin(int w,int h) {
+  if (!io_ok()) return 0;
+  doc_begin(w,h);
+  if (!D.s || !io_ok()) return doc_end(0),0;
+  return 1;
+}
+static int st_mask(Layer *l,u8 v) {
+  if (!(l->mask=r_mask(0))) return 0;
+  if (v) memset(l->mask,v,D.w*D.h);
+  return 1;
+}
+static int st_ready(const Buf *b) { return b->cap>=0 && io_ok(); }
 static int st_repeat(u8 *p,int i,int distance,int len,int end) {
   if (distance<1 || distance>i || len<1 || len>end-i) return 0;
   p+=i;
@@ -81,6 +93,7 @@ static void st_blit(StPro *a,Layer *l,int x,int y,int w,int h,int mask) {
   if (!mask) r_stamp(l->k->c,&(Surf){a->dst,W,H},u,v,255,B_NORMAL,0);
 }
 static int st_tiles(StPro *a,KPlist z,Layer *l,int mask,int required) {
+  if (!l) return 0;
   char id[80]={0},path[256]; k_string(&z,"UUID",id,sizeof id);
   if (!*id || !strcmp(id,"$null")) return 0;
   int len=strlen(id),m,n=0,count=0;
@@ -92,11 +105,12 @@ static int st_tiles(StPro *a,KPlist z,Layer *l,int mask,int required) {
     if (x<0 || y<0 || x>(a->w-1)/a->tile || y>(a->h-1)/a->tile || j_full()) return 0;
     x*=a->tile,y*=a->tile;
     int w=MIN(a->tile,a->w-x),h=MIN(a->tile,a->h-y),need=w*h*(mask?1:4);
-    if (rd32(&(Rd){e,46,24})>(u32)need*2+4096) return 0;
+    if (rd32(&(Rd){e,46,24})>(u32)need*2+4096 || !io_charge(need)) return 0;
     u8 *d=z_extract(e,raw,m,&n); if (!d) return 0;
     int ok=lz4?st_lz4((Rd){d,n},a->src,need):st_lzo((Rd){d,n},a->src,need);
     free(d); if (!ok) return 0;
     st_blit(a,l,x,y,w,h,mask), count++;
+    if (!io_ok()) return 0;
   }
   return !required || count;
 }
@@ -113,6 +127,7 @@ static int st_layers(StPro *a,KPlist z,const char *name,int depth) {
     if (!*label || !strcmp(label,"$null")) strcpy(label,group?"Group":"Layer");
     int blend=k_num(&t,"extendedBlend2",k_num(&t,"extendedBlend",k_num(&t,"blend",0)));
     Layer *l=j_lay(group?L_FOLDER:L_RASTER,label,depth,(u32)blend<LEN(st_pmode)?st_pmode[blend]:0,c_byte(k_num(&t,"opacity",1)),!k_num(&t,group?"isHidden":"hidden",0));
+    if (!l) return 0;
     if (group && k_num(&t,"paintPass",0)) l->blend=B_PASS;
     if (t.brush.p==a->active) a->chosen=CS.nl;
     l->open=!k_num(&t,"isCollapsed",0),l->clip=!!k_num(&t,group?"isClipped":"clipped",0),l->lock=!!k_num(&t,group?"isLocked":"locked",0),l->alock=!!k_num(&t,"preserve",0);
@@ -121,10 +136,8 @@ static int st_layers(StPro *a,KPlist z,const char *name,int depth) {
     if (mask.k==13) {
       if (a->active==mask.p) a->chosen=CS.nl,l->medit=1;
       t.brush=mask,l->mhide=!!k_num(&t,"hidden",0);
-      if ((a->masks+=(size_t)D.w*D.h)>MEM_MAX/2) return 0;
-      l->mask=r_mask(0);
-      memset(l->mask,255,D.w*D.h);
-      if (!st_tiles(a,t,l,1,0)) return 0;
+      if ((a->masks+=(size_t)D.w*D.h)>MEM_MAX/2) return io_limit();
+      if (!st_mask(l,255) || !st_tiles(a,t,l,1,0)) return 0;
     }
   }
   return 1;
@@ -146,11 +159,10 @@ static int st_procreate(const char *name,const u8 *d,int n) {
     Rd r={color.p,16}; FR(i,4) bg|=(u32)c_byte(c_float(rd32(&r)))<<(8*i);
   }
   int width=rot>=3?h:w,height=rot>=3?w:h;
-  doc_begin(width,height);
+  if (!st_begin(width,height)) return free(p),free(a.src),free(a.dst),0;
   int ok=st_layers(&a,z,k_prop(&z,"unwrappedLayers").k==13?"unwrappedLayers":"layers",0);
   ok=j_finish(ok,bg,a.chosen);
-  if (!ok && (z.brush=k_prop(&z,"composite")).k==13) {
-    doc_begin(width,height);
+  if (!ok && io_ok() && (z.brush=k_prop(&z,"composite")).k==13 && st_begin(width,height)) {
     ok=j_done(st_tiles(&a,z,j_lay(L_RASTER,"Composite",0,0,255,1),0,1));
     if (ok && !as_image()) toast("Opened the Procreate composite"), j_lost=1;
   }
@@ -288,68 +300,78 @@ static int st_cb(void *ctx,int t,StFields *f) {
   }
   if (t==6 && f->n[0] && !c->preview.n) put(&c->preview,f->p[0],f->n[0]);
   if (t==7 && f->n[1]==40) { StPath a={v[0]}; memcpy(a.key,f->p[1],40),put(&c->paths,&a,sizeof a); }
-  return c->layers.n<=10000*(int)sizeof(StLayer);
+  return io_ok() && c->layers.n<=10000*(int)sizeof(StLayer);
 }
 static int st_cmp(const void *a,const void *b) { int x=*(const int *)a,y=*(const int *)b; return (x>y)-(x<y); }
 static int st_chunkcmp(const void *a,const void *b) { return memcmp(((const StChunk *)a)->key,((const StChunk *)b)->key,40); }
 static void *st_index(Buf b,int size,int id) { return b.n?bsearch(&id,b.p,b.n/size,size,st_cmp):0; }
 static int st_link(Buf b,int id) { StLink *p=st_index(b,sizeof *p,id); return p?p->target:0; }
+static int st_block(Rd *r,int i,int planes,u8 **out) {
+  int size=rd32b(r);
+  if(size<104)return 0;
+  const u8 *p=rdn(r,size-4);
+  if(!p)return 0;
+  Rd v={p,size-4,42};
+  if((int)rd32b(&v)!=i)return 0;
+  if(!out)return 1;
+  int raw=rd32b(&v);rdn(&v,8);
+  if(!rd32b(&v))return !v.err;
+  u32 pack=rd32b(&v);int n=rd32(&v),z=0;
+  p=rdn(&v,n);
+  if(!p || pack-4!=(u32)n || raw<65536 || raw>5*65536)return 0;
+  u8 *s=z_inflate(p,n,0,&z,raw);
+  if(!s || z!=(planes+1)*65536)return free(s),0;
+  return *out=s,1;
+}
+static u32 st_rgba(const u8 *s,int i,int planes) {
+  if(planes==4) { const u8 *p=s+65536+i*4;return RGBA(p[2],p[1],p[0],s[i]); }
+  return (planes?s[i+65536]*0x10101u:0)|((u32)s[i]<<24);
+}
 static int st_plane(StClip *c,Layer *l,int id,int X,int Y,int mask,u32 paper) {
   int ix=st_link(c->info,st_link(c->mips,id)); StPlane *p=st_index(c->planes,sizeof *p,ix);
   if (!p || (mask?p->planes!=0:p->planes!=4 && p->planes!=1)) return 0;
   StChunk *q=c->chunks.n?bsearch(&(StChunk){p->key},c->chunks.p,c->chunks.n/sizeof(StChunk),sizeof(StChunk),st_chunkcmp):0;
   Rd r=q?q->data:(Rd){0};
   u32 bg=paper?paper:p->bg;
-  if (mask && (c->masks+=(size_t)D.w*D.h)>MEM_MAX/2) return 0;
-  if (mask) { l->mask=r_mask(0); if (bg) memset(l->mask,bg>>24,D.w*D.h); }
+  if (mask && (c->masks+=(size_t)D.w*D.h)>MEM_MAX/2) return io_limit();
+  if (mask && !st_mask(l,bg>>24)) return 0;
   if (!q && !bg) return 1;
   if (p->cols*p->rows>65536) return 0;
   int ok=1; u32 *px=mask?0:malloc(256*256*4); if (!mask && !px) return 0;
   for (int i=0;ok && i<p->cols*p->rows;i++) {
     int x=(i%p->cols)*256,y=(i/p->cols)*256, w=MIN(256,p->w-x),h=MIN(256,p->h-y); x+=X,y+=Y;
-    Rd rec={0};
-    if (q) {
-      int size=rd32b(&r); if (size<104) { ok=0; break; }
-      const u8 *bytes=rdn(&r,size-4); if (!bytes) { ok=0; break; }
-      rec=(Rd){bytes,size-4,42}; if ((int)rd32b(&rec)!=i) { ok=0; break; }
-    }
-    R box=isect(CANVAS,(R){x,y,x+w,y+h}); if (empty(box)) continue;
+    R box=isect(CANVAS,(R){x,y,x+w,y+h});
     u8 *s=0;
-    if (q) {
-      int raw=rd32b(&rec); rdn(&rec,8);
-      if (rd32b(&rec)) {
-        u32 pack=rd32b(&rec); int n=rd32(&rec),z=0; const u8 *d=rdn(&rec,n);
-        if (!d || pack-4!=(u32)n || raw<65536 || raw>5*65536 || !(s=z_inflate(d,n,0,&z,raw)) || z!=(p->planes+1)*65536) { free(s); ok=0; break; }
-      }
-    }
-    if (!s && (mask || !bg)) continue;
+    if(q && !st_block(&r,i,p->planes,empty(box)?0:&s)){ok=0;break;}
+    if(empty(box) || (!s && (mask || !bg)))continue;
     if (mask) {
       for (int j=box.y0;j<box.y1;j++) memcpy(l->mask+j*D.w+box.x0,s+(j-y)*256+box.x0-x,box.x1-box.x0);
     } else {
-      FR(j,h) FR(k,w) {
-        int pos=j*256+k; u32 v=bg;
-        if (s && p->planes==4) { const u8 *b=s+65536+pos*4; v=RGBA(b[2],b[1],b[0],s[pos]); }
-        else if (s) v=(s[pos+65536]*0x10101u)|((u32)s[pos]<<24);
-        px[j*w+k]=v;
-      }
+      FR(j,h)FR(k,w)px[j*w+k]=s?st_rgba(s,j*256+k,p->planes):bg;
       cel_blit(l->k->c,&(Img){px,w,h},x,y);
     }
-    free(s); if (j_full()) ok=0;
+    free(s); if (j_full() || !io_ok()) ok=0;
   }
   return free(px),ok;
 }
-static void st_fill(Layer *l,u32 color) {
-  Shape s={.kind=S_PATH,.closed=1,.fill=f_solid(color),.m=ID,.alpha=1};
-  FR(i,4) f_node(&s,(Node){i==1||i==2?D.w:0,i>=2?D.h:0,0,0,0,0,1,!i});
-  l->kind=L_VECTOR,f_put(l->k->c,0,s),vec_cache(l->k->c);
+static Shape *st_shape(Cel *c,Shape s) {
+  if (!io_ok() || !R_PUSH(c->s,c->ns,s)) return shape_free(&s),(Shape *)0;
+  return c->s+c->ns-1;
 }
-static void st_edge(Layer *l,u32 color,float size) {
-  Cel *c=l->k->c; R b=r_bounds(c); if (empty(b)) return;
+static int st_fill(Layer *l,u32 color) {
+  Shape s={.kind=S_PATH,.closed=1,.fill=f_solid(color),.m=ID,.alpha=1,.nn=4,.n=malloc(4*sizeof(Node))};
+  if (!s.n) return 0;
+  FR(i,4) s.n[i]=(Node){i==1||i==2?D.w:0,i>=2?D.h:0,0,0,0,0,1,!i};
+  if (!st_shape(l->k->c,s)) return 0;
+  return l->kind=L_VECTOR,vec_cache(l->k->c),io_ok();
+}
+static int st_edge(Layer *l,u32 color,float size) {
+  Cel *c=l->k->c; R b=r_bounds(c); if (empty(b)) return 1;
   int pad=(int)ceilf(size)+2; b=isect(RR(b,pad),CANVAS);
   int w=b.x1-b.x0,h=b.y1-b.y0,n=w*h;
-  if (n>MEM_MAX/24) return;
-  float *z=malloc(n*sizeof(float)); if (!z) return;
-  u32 *a=r_flat(c,b);
+  if (n>MEM_MAX/24) return io_limit();
+  float *z=malloc(n*sizeof(float)); if (!z) return 0;
+  u32 *a=r_flat(c,b); if (!a) return free(z),0;
   FR(i,n) z[i]=(a[i]>>24)?.5f-(a[i]>>24)/255.f:size+2;
   FR(pass,2) {
     int f=pass?-1:1;
@@ -366,7 +388,10 @@ static void st_edge(Layer *l,u32 color,float size) {
     }
   }
   FR(i,n) if (z[i]<size+1) a[i]=over(scale8(color,c_byte(.5f+(size-z[i])*.5f)),a[i]);
-  cel_free(c),l->k->c=cel_new(),r_stamp(l->k->c,&(Surf){a,w,h},b.x0,b.y0,255,0,0),free(a),free(z);
+  free(z); Cel *d=cel_new(); if (!d) return free(a),0;
+  r_stamp(d,&(Surf){a,w,h},b.x0,b.y0,255,0,0),free(a);
+  if (!io_ok()) return cel_free(d),0;
+  return cel_free(c),l->k->c=d,1;
 }
 static int st_cpath(Cel *o,Rd r,StLayer *l) {
   while (r.i<r.n) {
@@ -378,12 +403,13 @@ static int st_cpath(Cel *o,Rd r,StLayer *l) {
     float size=c_num(rdf64b(&r));
     if (size<=0 || size>4096 || !alpha) return 0;
     Shape s={.kind=S_PATH,.closed=!!(flag&16),.line=f_solid(st_rgb(color)),.width=size,.m=ID,.alpha=alpha};
+    s.nn=m,s.n=malloc(m*sizeof(Node)); if (!s.n) return 0;
     r.i=at+n;
     FR(j,m) {
       int k=r.i; double x=rdf64b(&r),y=rdf64b(&r);
       if (!(x>=-1e6 && x<=1e6 && y>=-1e6 && y<=1e6)) return free(s.n),0;
       r.i=k+36; float pressure=c_float(rd32b(&r));r.i=k+88;
-      f_node(&s,(Node){x+l->dx,y+l->dy,0,0,0,0,pressure>0?MIN(pressure,1):1,!j});
+      s.n[j]=(Node){x+l->dx,y+l->dy,0,0,0,0,pressure>0?MIN(pressure,1):1,!j};
     }
     if ((flag&128) && m>2) {
       FR(j,m) {
@@ -391,13 +417,14 @@ static int st_cpath(Cel *o,Rd r,StLayer *l) {
         t->ox=(v->x-u->x)*.25f,t->oy=(v->y-u->y)*.25f,t->ix=-t->ox,t->iy=-t->oy;
       }
     }
-    f_put(o,o->ns,s);
+    if (!st_shape(o,s)) return 0;
   }
   return o->ns>0;
 }
 static void st_glyphs(StClip *c,Shape *s,Cel *src,float wide,float pitch) {
   if (s->nn || !src || !src->t) return;
   float em=s->size,z=CL(2.5f*hypotf(s->m.c,s->m.d),.05f,8.f),lo=.375f*em+pitch*.5f;
+  if (!(wide>=0 && (wide+.5f*em)*z<=32768 && pitch*z>0 && pitch*z<=32768)) return;
   int w=ceilf((wide+.5f*em)*z),h=ceilf(pitch*z);
   if (w<2 || h<2 || w>32768 || h>32768 || w*h>1<<21 || w*h+c->work>1<<24 || f_scale(s->m)<.01f) return;
   c->work+=w*h;
@@ -440,7 +467,9 @@ static int st_ctext(StClip *c,Cel *o,Cel *src,Rd str,Rd a,const StLayer *l) {
     int n=str.i-start; if (n>T_MAX || rows>=256) return 0;
     if (n) {
       Shape s=base; s.text=t_copy((const char *)str.p+start,n);
-      t_layout(&s,ID,T_MAX,&wide,0),s.m.f=rows,f_put(o,o->ns,s);
+      if (!s.text) return 0;
+      t_layout(&s,ID,T_MAX,&wide,0),s.m.f=rows;
+      if (!st_shape(o,s)) return 0;
     }
     rows++;
     if (str.i>=str.n || !str.p[str.i]) break;
@@ -452,7 +481,8 @@ static int st_ctext(StClip *c,Cel *o,Cel *src,Rd str,Rd a,const StLayer *l) {
   for (int i=at;i<o->ns;i++) {
     Shape *s=o->s+i; float k=(base.size*.75f+pitch*s->m.f)/sy-.5f;
     s->m=(M){u.x/wide,u.y/wide,v.x/sy,v.y/sy,x-u.x*.5f+v.x*k,y-u.y*.5f+v.y*k};
-    t_bake(s),st_glyphs(c,s,src,wide,rows>1?pitch:base.size*1.4f);
+    t_bake(s); if (!io_ok()) return 0;
+    st_glyphs(c,s,src,wide,rows>1?pitch:base.size*1.4f); if (!io_ok()) return 0;
     if (l->edge) {
       if (!s->nn || f_scale(s->m)<.01f) return 0;
       s->line=f_solid(l->edge),s->width=(l->border*2.16f+.72f)/f_scale(s->m);
@@ -487,26 +517,31 @@ static int st_clayers(StClip *c,int id,int depth) {
     p->used=1; int group=p->folder&1;
     if (group && !st_clayers(c,p->child,depth+1)) return 0;
     Layer *l=j_lay(group?L_FOLDER:L_RASTER,*p->name?p->name:group?"Group":"Layer",depth,(u32)p->mode<LEN(cl_modes)?cl_modes[p->mode]:0,(CL(p->op,0,256)*255+128)/256,p->vis&1);
+    if (!l) return 0;
     if (p->id==c->current) c->chosen=CS.nl;
     l->lock=p->lock&1,l->alock=!!(p->lock&16),l->clip=!!p->clip,l->open=!(p->folder&16);
     if (!group) {
       int have=!p->solid && st_plane(c,l,p->mip,p->x,p->y,0,p->kind==1584?p->paper:0);
-      if (p->solid) st_fill(l,p->solid);
+      if (!io_ok()) return 0;
+      if (p->solid) { if (!st_fill(l,p->solid)) return 0; }
       else if (!as_image() && ((p->path && !p->edge) || p->len) && st_objects(c,l,p)) {}
       else if (!have) c->missing++;
-      else if (p->edge) st_edge(l,p->edge,p->border*1.08f+.36f);
+      else if (p->edge && !st_edge(l,p->edge,p->border*1.08f+.36f)) return 0;
+      if (!io_ok()) return 0;
     }
     if (p->mask) {
       l->mhide=!(p->vis&2); if (!st_plane(c,l,p->mask,p->maskx,p->masky,1,0)) c->missing++;
     }
+    if (!io_ok()) return 0;
     id=p->next;
   }
   return 1;
 }
 static int st_roomref(void) { return !as_image() && !j_full() && CS.nl<9999 && D.w*D.h<=MEM_MAX/32 && r_ntile+TW*TH<MEM_MAX/(int)sizeof(Tile); }
-static void st_reference(Img m) {
+static int st_reference(Img m) {
   Layer *l=j_lay(L_RASTER,"Original preview",0,0,255,0);
-  cel_blit(l->k->c,&m,0,0),l->lock=1;
+  if (!l) return 0;
+  return cel_blit(l->k->c,&m,0,0),l->lock=1,io_ok();
 }
 static int st_clip(const char *name,const u8 *d,int n) {
   (void)name; if (n<64 || memcmp(d,"CSFCHUNK",8)) return 0;
@@ -520,29 +555,30 @@ static int st_clip(const char *name,const u8 *d,int n) {
   StTable t[]={{0},{"Canvas","CanvasWidth CanvasHeight CanvasRootFolder CanvasCurrentLayer"},
     {"Layer","MainId LayerName LayerNextIndex LayerFirstChildIndex LayerType LayerFolder LayerOffsetX LayerOffsetY LayerMaskOffsetX LayerMaskOffsetY LayerRenderMipmap LayerLayerMaskMipmap LayerLock LayerClip LayerOpacity LayerVisibility LayerComposite LayerRenderOffscrOffsetX LayerRenderOffscrOffsetY DrawToRenderOffscreenType LayerMaskOffscrOffsetX LayerMaskOffscrOffsetY DrawColorEnable DrawColorMainRed DrawColorMainGreen DrawColorMainBlue GradationFillInfo LayerEffectAttached LayerEffectInfo VectorNormalStrokeIndex TextLayerString TextLayerAttributes TextLayerStringArray TextLayerAttributesArray"},
     {"Mipmap","MainId BaseMipmapInfo"},{"MipmapInfo","MainId Offscreen"},{"Offscreen","MainId Attribute BlockData"},{"CanvasPreview","ImageData"},{"VectorObjectList","MainId VectorData"},{0}};
-  int ok=db.n && st_db(db.p,db.n,t,&c,st_cb) && z_dim(c.w,c.h);
+  int ok=db.n && st_ready(&c.chunks) && st_db(db.p,db.n,t,&c,st_cb) && io_ok() && z_dim(c.w,c.h);
   if (ok) {
     if (c.chunks.n) qsort(c.chunks.p,c.chunks.n/sizeof(StChunk),sizeof(StChunk),st_chunkcmp);
     Buf b[]={c.layers,c.mips,c.info,c.planes,c.paths}; const int sz[]={sizeof(StLayer),sizeof(StLink),sizeof(StLink),sizeof(StPlane),sizeof(StPath)};
     FR(i,5) if (b[i].n) qsort(b[i].p,b[i].n/sz[i],sz[i],st_cmp);
     StLayer *root=st_index(c.layers,sizeof *root,c.root);
-    doc_begin(c.w,c.h);
+    if (!st_begin(c.w,c.h)) { ok=0; goto done; }
     ok=root && st_clayers(&c,root->child,0);
     int original=0;
     if (ok && (c.missing || c.objects) && c.preview.n>24 && st_roomref()) {
       Rd f={c.preview.p,c.preview.n,16}; Img m={0};
       if (rd32b(&f)==(u32)c.w && rd32b(&f)==(u32)c.h && png_read(c.preview.p,c.preview.n,&m)) {
-        st_reference(m),free(m.p),original=1;
+        ok=original=st_reference(m),free(m.p);
       }
     }
     ok=j_finish(ok,0,c.chosen);
     if (ok && (c.missing || c.objects)) {
       toast(c.missing?(original?"Unavailable layers. See Original preview":"Some layers were unavailable in this file"):original?"Fonts and brushes may differ. See Original preview":"Editable text and strokes may look different"),j_lost=1;
     }
-    if (!ok && c.preview.n) {
+    if (!ok && io_ok() && c.preview.n) {
       Img m={0}; if (png_read(c.preview.p,c.preview.n,&m)) { if (m.w==c.w && m.h==c.h) ok=j_flat(&m); else free(m.p); }
     }
   }
+done:
   free(c.layers.p),free(c.mips.p),free(c.info.p),free(c.planes.p),free(c.chunks.p),free(c.preview.p),free(c.text.p),free(c.paths.p);
   return ok;
 }
@@ -646,7 +682,7 @@ static int st_raster(Rd r,Layer *l,int mask,int binary) {
         if (binary) p[k]=t?0xff000000:0;
       }
       r_stamp(l->k->c,&(Surf){p,32,32},x,y,255,0,0);
-      if (j_full()) return 0;
+      if (j_full() || !io_ok()) return 0;
     }
   }
   return 1;
@@ -659,9 +695,8 @@ static int st_linework(Rd r,Cel *c) {
     if (!p || type!=16 || n<1 || n>1000000 || (count+=n)>2000000 || r.n-r.i<16*n || c->ns>=65535) return 0;
     float w=st_word(p+4)/65536.f;
     u32 col=RGBA(p[23],p[21],p[19],p[25]);
-    if (!(c->ns&31)) c->s=realloc(c->s,(c->ns+32)*sizeof(Shape));
-    Shape *s=c->s+c->ns++;
-    *s=(Shape){.n=calloc(n,sizeof(Node)),.nn=n,.line=f_solid(col),.width=CL(w,.125f,4096),.m=ID,.alpha=1};
+    Shape *s=st_shape(c,(Shape){.nn=n,.line=f_solid(col),.width=CL(w,.125f,4096),.m=ID,.alpha=1});
+    if (!s || !(s->n=malloc(n*sizeof(Node)))) return 0;
     FR(j,n) {
       int x=rd32(&r),y=rd32(&r),pressure=rd16(&r),flags=rd16(&r);
       rd32(&r);
@@ -708,8 +743,9 @@ static int st_open1(StFs *f,Buf dir,Buf tbl,Buf *file,int *ids,int source,int su
     if (sub) {
       if (type!=6 || !parent) continue;
       FR(j,CS.nl) if (ids[j]==parent && !CS.l[j].mask) {
-        if ((masks+=(size_t)D.w*D.h)>MEM_MAX/2) return 0;
-        Layer *l=CS.l+j; l->mask=r_mask(0),memset(l->mask,255,D.w*D.h),l->mhide=!(flags&1);
+        if ((masks+=(size_t)D.w*D.h)>MEM_MAX/2) return io_limit();
+        Layer *l=CS.l+j; if (!st_mask(l,255)) return 0;
+        l->mhide=!(flags&1);
         if (!st_raster(r,l,1,0)) return 0;
         break;
       }
@@ -728,12 +764,14 @@ static int st_open1(StFs *f,Buf dir,Buf tbl,Buf *file,int *ids,int source,int su
     if (!memcmp(&tag,"adsb",4)) mode=B_LUMISHADE;
     ids[CS.nl]=id;
     Layer *l=j_lay(type==8?L_FOLDER:type==5?L_VECTOR:L_RASTER,*name?name:type==8?"Group":"Layer",depth,mode,(r.p[28]*255+50)/100,r.p[29]);
+    if (!l) return 0;
     l->alock=!!r.p[30],l->clip=!!r.p[31],l->open=open,l->src=source==id,l->lock=id==1 && !strcmp(name,"Paper");
     if (type==8) {
       if (depth>=64) return 0;
       stack[depth++]=CS.nl-1;
     } else if (type==5) { if (!st_linework(r,l->k->c)) return 0; vec_cache(l->k->c); }
     else if (!st_raster(r,l,0,!memcmp(&tag,"cbin",4))) return 0;
+    if (!io_ok()) return 0;
   }
   return 1;
 }
@@ -751,8 +789,8 @@ static int st_sai(const char *name,const u8 *d,int n) {
       if (!memcmp(tag,"ryal",4)) chosen=st_word(p);
       if (!memcmp(tag,"crsw",4)) src=st_word(p);
     }
-    if (z_dim(w,h) && st_file(&f,st_find(root,"layers"),&dir) && st_file(&f,st_find(root,"laytbl"),&tbl)) {
-      ids=calloc(10000,sizeof *ids),doc_begin(w,h);
+    if (z_dim(w,h) && st_file(&f,st_find(root,"layers"),&dir) && st_file(&f,st_find(root,"laytbl"),&tbl) &&
+        (ids=calloc(10000,sizeof *ids)) && st_begin(w,h)) {
       ok=st_open1(&f,dir,tbl,&file,ids,src,0);
       if (ok && st_find(root,"subtbl")) ok=st_file(&f,st_find(root,"sublayers"),&dir) && st_file(&f,st_find(root,"subtbl"),&tbl) && st_open1(&f,dir,tbl,&file,ids,src,1);
       int active=0;
@@ -765,14 +803,18 @@ static int st_sai(const char *name,const u8 *d,int n) {
   return ok;
 }
 typedef struct { Buf *out,root,dir[2],table[2],file; int source,loss; } StWriter;
-static void st_set(Buf *b,int pos,u32 v) { if (b->cap>=0 && pos>=0 && pos<=b->n-4) memcpy(b->p+pos,&v,4); }
-static void st_len(Buf *b,int pos) { if (b->cap>=0) { int v=b->n-pos-2; b->p[pos]=v,b->p[pos+1]=v>>8; } }
+static void st_set(Buf *b,int pos,u32 v) { i2_put32(b,pos,v); }
+static void st_len(Buf *b,int pos) {
+  if (!st_ready(b) || pos<0 || pos>b->n-2 || b->n-pos-2>65535) { b->cap=-1; return; }
+  int v=b->n-pos-2; b->p[pos]=v,b->p[pos+1]=v>>8;
+}
 static int st_next(int j) { return j+1+((j&511)==511); }
 static int st_write(Buf *out,Buf *dir,const char *name,int folder,Buf *b) {
-  if (b->cap<0 || dir->cap<0 || out->cap<0) return 0;
+  if (!st_ready(b) || dir->cap<0 || out->cap<0) return 0;
   int first=st_next(out->n/4096-1);
   put32(dir,0x80000000),put(dir,name,strlen(name)),put(dir,0,34-strlen(name)),put16(dir,folder?16:128);
   put32(dir,first),put32(dir,b->n),put(dir,0,16);
+  if (!st_ready(dir)) return 0;
   for (int i=0;i<b->n;i+=4096) {
     if (out->cap<0) return 0;
     if (!(out->n&(512*4096-1))) put(out,0,4096);
@@ -789,7 +831,7 @@ static u32 st_sum(const u32 *p,int from) {
   return c|1;
 }
 static int st_finish(Buf *b,Buf root) {
-  if (b->cap<0 || b->n<12288 || root.cap<0 || root.n>4096) return 0;
+  if (!st_ready(b) || b->n<12288 || (b->n&4095) || root.cap<0 || root.n<=0 || root.n>4096) return 0;
   int n=b->n/4096,t=(n+511)/512;
   u32 *a=(u32 *)b->p,*h=a+1024;
   h[0]=crc(root.p,root.n),h[1]=crc(b->p+12288,b->n-12288),memcpy(h+2,"VFS-0001",8);
@@ -823,8 +865,9 @@ static int st_pixels(int id,int x,int y,Img m,int ox,int oy,int mask,u32 *p) {
 }
 static int st_plane1(Buf *b,int id,int cols,int rows,int mask) {
   int ox=0,oy=0,start=b->n; Img m=mask?(Img){0}:j_paint(id,D.f,&ox,&oy,1);
-  if (!mask && !m.p) return 0;
+  if ((!mask && !m.p) || !io_ok()) return free(m.p),0;
   put(b,0,cols*rows);
+  if (!st_ready(b)) return free(m.p),0;
   int first=mask?0:(oy+8)/32,last=mask?rows:(oy+8+m.h+31)/32;
   for (int y=first;y<last && b->cap>=0;y++) for (int x=mask?0:(ox+8)/32;x<(mask?cols:(ox+8+m.w+31)/32) && b->cap>=0;x++) {
     u32 p[1024];
@@ -839,12 +882,13 @@ static int st_plane1(Buf *b,int id,int cols,int rows,int mask) {
       put16(b,0),p_pack(b,d,1024),st_len(b,at);
     }
   }
-  return free(m.p),b->cap>=0;
+  return free(m.p),st_ready(b);
 }
 static void st_attr(Buf *b,const char *tag,int len) { put(b,tag,4),put32(b,len); }
 static void st_vattr(Buf *b,const char *tag,u32 value) { st_attr(b,tag,4),put32(b,value); }
 static int st_ascii(Buf *b,const char *s) {
   Buf u={0}; c_u16(&u,s);
+  if (!st_ready(&u) || (u.n&1) || u.n>512) return free(u.p),b->cap=-1,0;
   int lost=0;
   for (int i=0;i<u.n;i+=2) {
     int v=u.p[i]*256+u.p[i+1];
@@ -872,6 +916,7 @@ static const Cel *st_ink(const Layer *l) {
 }
 static void st_lines(Buf *b,const Cel *c) {
   FR(i,c->ns) {
+    if (!st_ready(b)) return;
     const Shape *s=c->s+i; u32 v=s->line.c[0];
     put32(b,i+1),put32(b,16),put32(b,s->nn),put32(b,3),put32(b,CL(s->width,.125f,4096)*65536);
     put32(b,256),put32(b,0),put16(b,256);
@@ -902,6 +947,7 @@ static int st_one_layer(StWriter *s,int i,int parent,int mask) {
   if (kind==8) st_attr(b,"npof",1),put8(b,l->open);
   st_attr(b,"pxet",3),put16(b,100),put8(b,20),st_attr(b,"ffep",3),put16(b,25600),put8(b,1);
   st_attr(b,"krmv",1),put8(b,0),put32(b,0);
+  if (!st_ready(b) || t->cap<0) return 0;
   if (line) st_lines(b,line);
   else if (kind!=8 && !st_plane1(b,i,cols,rows,mask)) return 0;
   char key[9]; snprintf(key,sizeof key,"%08x",id);
@@ -942,7 +988,7 @@ static int st_write1(Buf *out) {
   StWriter s={out}; Buf *b=&s.file;
   if (CS.nl-J_LO>9999) return 0;
   put(out,0,12288); FR(i,2) put32(s.table+i,0);
-  int ok=st_group1(&s,J_LO,CS.nl,0,0);
+  int ok=st_ready(out) && s.table[0].cap>=0 && s.table[1].cap>=0 && st_group1(&s,J_LO,CS.nl,0,0);
   if (ok) {
     put32(b,16),put32(b,D.w),put32(b,D.h),st_attr(b,"oser",8),put32(b,72<<16),put32(b,0);
     st_vattr(b,"diyl",2*CS.nl+3),st_vattr(b,"ryal",D.lay+2);
@@ -960,50 +1006,6 @@ static int st_write1(Buf *out) {
   ok=ok && st_thumb1(&s) && st_finish(out,s.root);
   if (ok && (s.loss || CS.nf>1)) toast("SAI saved the current frame. Some features were rasterised or approximated");
   return free(s.root.p),free(s.file.p),ok;
-}
-typedef struct { int id; char name[40]; } StTool;
-typedef struct { Buf names,brushes; int sorted,approx; } StSut;
-static void st_dynamics(const u8 *p,int n,u8 *press,float *min,float *tilt,float *jitter) {
-  if (n<28) return;
-  Rd r={p,n,8}; int flags=rd32b(&r);
-  float a=rd32b(&r)*.01f,t=rd32b(&r)*.01f;
-  rd32b(&r);
-  *press=!!(flags&16),*min=*press?a:1,*tilt=flags&32?1-t:0,*jitter=flags&128?1-rd32b(&r)*.01f:0;
-}
-static int st_cbtool(void *ctx,int t,StFields *r) {
-  StSut *s=ctx; int *v=r->v; float *x=r->value;
-  if (!v[0]) return 1;
-  if (t==1) {
-    if (r->n[1]>0 && s->names.n<65535*(int)sizeof(StTool)) {
-      StTool a={v[0]}; c_copy(a.name,sizeof a.name,(const char *)r->p[1],r->n[1]),put(&s->names,&a,sizeof a);
-    }
-    return 1;
-  }
-  if (!s->sorted && s->names.n) qsort(s->names.p,s->names.n/sizeof(StTool),sizeof(StTool),st_cmp),s->sorted=1;
-  StTool *name=st_index(s->names,sizeof *name,v[0]); if (!name || !(x[1]>0)) return 1;
-  Brush b=b_new(name->name,x[1],0);
-  b.dens=r->p[3]?x[3]*.01f:1,b.hard=r->p[4]?x[4]*.01f:1,b.space=r->p[5]?x[5]*.01f:.1f;
-  b.round=r->p[6]?x[6]*.01f:1,b.angle=-x[7]/360;
-  b.follow=v[8]&64?1:v[8]&16?2:v[8]&32?3:0,b.jangle=v[8]&128?x[9]*.01f:0;
-  st_dynamics(r->p[2],r->n[2],&b.psize,&b.minsize,&b.tsize,&b.jsize);
-  st_dynamics(r->p[27],r->n[27],&b.pdens,&b.mindens,&b.tdens,&b.jdens);
-  if (v[10]) b.scatter=.5f*x[11]/MAX(1,b.size),b.count=CL(v[12],1,16);
-  if (v[13]) b.jhue=fabsf(x[14])/180,b.jsat=fabsf(x[15])*.01f,b.jval=fabsf(x[16])*.01f;
-  if (v[17]) b.tool=T_BRUSH,b.blend=x[18]*.01f,b.dilute=x[19]*.01f,b.persist=x[20]*.01f;
-  if (v[24]>0) b.dens*=x[24]*.01f;
-  if (v[21] && r->n[26]>16) b.tex=x[21]*.01f,b.gscale=x[22]*.01f,b.grain=2,s->approx=1;
-  if (v[25] && r->n[23]>16) b.tip=b_guess(name->name),s->approx=1;
-  return b_push(&s->brushes,b),s->brushes.cap>=0;
-}
-static int st_sut(const char *name,const u8 *d,int n) {
-  if (!i_ext("sut sutg",name)) return 0;
-  StTable t[]={{0},{"Node","NodeVariantID NodeName"},
-    {"Variant","VariantID BrushSize BrushSizeEffector BrushFlow BrushHardness BrushInterval BrushThickness BrushRotation BrushRotationEffector BrushRotationRandomScale BrushUseSpray BrushSpraySize BrushSprayDensity BrushChangePatternColor BrushHueChange BrushSaturationChange BrushValueChange BrushUseWaterColor BrushMixColor BrushMixAlpha BrushMixColorExtension TextureDensity TextureScale2 BrushPatternImageArray BrushOpacity BrushUsePatternImage TextureImage BrushFlowEffector"},{0}};
-  StSut s={0}; int ok=st_db(d,n,t,&s,st_cbtool); free(s.names.p);
-  if (!ok || !s.brushes.n) return free(s.brushes.p),0;
-  ok=l_register(LB_BRUSH,name,&s.brushes);
-  if (ok && s.approx) toast("Brush settings imported. Material tips and textures are approximated"),j_lost=1;
-  return ok;
 }
 static float st_real(const u8 *p) { double v; memcpy(&v,p,8); return c_num(v); }
 static float st_width2(const u8 *p) {
@@ -1046,11 +1048,8 @@ static int st_vector2(Cel *c,Rd data,int fill,size_t *total) {
     }
     int count=rd32(&r),paths=fill?count:1;
     if (r.err || paths<1 || paths>65535 || c->ns>=65535) return 0;
-    if (!(c->ns&31)) {
-      Shape *a=realloc(c->s,sizeof *a*(c->ns+32)); if (!a) return 0; c->s=a;
-    }
-    Shape *s=c->s+c->ns++;
-    *s=(Shape){.alpha=density,.width=width,.m=ID,.closed=fill};
+    Shape *s=st_shape(c,(Shape){.alpha=density,.width=width,.m=ID,.closed=fill});
+    if (!s) return 0;
     if (fill) s->fill=f_solid(color); else s->line=f_solid(color);
     FR(j,paths) {
       const u8 *h=rdn(&r,32); if (!h || (!fill && st_word(h)!=(u32)count)) return 0;
@@ -1059,14 +1058,12 @@ static int st_vector2(Cel *c,Rd data,int fill,size_t *total) {
       int first=s->nn;
       while (rd32(&r)) {
         const u8 *p=rdn(&r,60);
-        if (!p || s->nn>=262144 || (*total+=sizeof(Node))>MEM_MAX/2) return 0;
-        if (!(s->nn&63)) {
-          Node *a=realloc(s->n,sizeof *a*(s->nn+64)); if (!a) return 0; s->n=a;
-        }
+        if (!p || s->nn>=262144) return 0;
+        if ((*total+=sizeof(Node))>MEM_MAX/2) return io_limit();
         float x=st_real(p),y=st_real(p+8);
         Node v={ox+x,oy+y,st_real(p+16)-x,st_real(p+24)-y,st_real(p+32)-x,st_real(p+40)-y,fill?1:st_width2(p+48),j && first==s->nn};
         if (fabsf(v.x)>1e6f || fabsf(v.y)>1e6f || fabsf(v.ix)+fabsf(v.iy)+fabsf(v.ox)+fabsf(v.oy)>2e6f) return 0;
-        s->n[s->nn++]=v;
+        if (!R_PUSH(s->n,s->nn,v)) return 0;
       }
       if (r.err || first==s->nn) return 0;
       if (!fill) st_pressure2(s,r,points);
@@ -1160,6 +1157,7 @@ static int st_blocks(Buf entries,int id,Layer *l,Rd meta,int mask) {
         }
       }
       if (!mask) r_stamp(l->k->c,&(Surf){px,32,32},u,y,255,B_NORMAL,0);
+      if (!io_ok()) return 0;
     }
     if (x!=X+cols || rd16(&t)!=0xf0ff+((x&15)<<8) || t.i!=t.n || j_full()) return 0;
   }
@@ -1190,17 +1188,18 @@ static int st_sailayers(Buf layers,Buf px,Buf masks,int *lost) {
       } else if (!memcmp(key,"lmsk",4)) mask=value;
     }
     Layer *l=j_lay(group?L_FOLDER:vector?L_VECTOR:L_RASTER,*name?name:group?"Folder":"Layer",flags&255,mode,(MIN(alpha,100u)*255+50)/100,flags&65536);
+    if (!l) return 0;
     l->open=!(flags&0x40000000),l->alock=!!(flags&256),l->clip=!!(flags&0x1000000);
     l->lock=e.id==1 && !strcmp(name,"Paper");
     b.i=28;
     if (vector) {
       StSai *q=st_index(px,sizeof *q,e.id);
       if (!q || !st_vector2(l->k->c,q->r,shape,&total)) return 0;
-      vec_cache(l->k->c);
+      vec_cache(l->k->c); if (!io_ok()) return 0;
     } else if (!group && !st_blocks(px,e.id,l,b,0)) return 0;
     if (mask.n>=20) {
-      if ((total+=(size_t)D.w*D.h)>MEM_MAX/2) return 0;
-      l->mask=r_mask(0),memset(l->mask,255,D.w*D.h);
+      if ((total+=(size_t)D.w*D.h)>MEM_MAX/2) return io_limit();
+      if (!st_mask(l,255)) return 0;
       l->mhide=mask.n>=24 && st_word(mask.p+20)==0x10100;
       int id=rd32(&mask); if (!st_blocks(masks,id,l,mask,1)) return 0;
     }
@@ -1222,14 +1221,14 @@ static int st_sai2(const char *name,const u8 *d,int n) {
     else if (!memcmp(tag,"layr",4)) put(&layers,&e,sizeof e);
     else if (!memcmp(tag,"lpix",4) || !memcmp(tag,"liwk",4) || !memcmp(tag,"shap",4)) put(&px,&e,sizeof e);
     else if (!memcmp(tag,"mpix",4)) put(&masks,&e,sizeof e);
+    if (!io_ok() || layers.cap<0 || px.cap<0 || masks.cap<0) { ok=0; break; }
   }
-  if (ok && layers.n && (!as_image() || !cache.n)) {
+  if (ok && layers.n && (!as_image() || !cache.n) && st_begin(w,height)) {
     int lost=0,original=0;
-    doc_begin(w,height);
     ok=st_sailayers(layers,px,masks,&lost);
     if (ok && (lost&2) && cache.n) {
       Img m={st_roomref()?malloc((size_t)w*height*4):0,w,height};
-      if (m.p && st_cache(cache,m,planes)) st_reference(m),original=1;
+      if (m.p && st_cache(cache,m,planes)) ok=original=st_reference(m);
       else ok=0;
       free(m.p);
     }
@@ -1237,7 +1236,7 @@ static int st_sai2(const char *name,const u8 *d,int n) {
     if (ok && lost && !as_image()) toast(original?"Unsupported layers. See Original preview":lost&2?"Some SAI 2 layers were unavailable":"SAI 2 symmetry rulers were skipped"),j_lost=1;
   } else ok=0;
   free(layers.p),free(px.p),free(masks.p);
-  if (!ok && cache.n) {
+  if (!ok && io_ok() && cache.n) {
     Img m={malloc((size_t)w*height*4),w,height};
     if (m.p && st_cache(cache,m,planes)) ok=j_flat(&m); else free(m.p);
   }
@@ -1281,7 +1280,7 @@ static int st_merged2(Buf *b,int planes) {
     for (int x=0;x<cols && b->cap>=0;x++) {
       int w=MIN(256,m.w-x*256),h=MIN(256,m.h-y*256),start=b->n;
       int16_t row[1024],prev[1024],copy[1024]; put16(b,255+x*256);
-      FR(j,h) {
+      for (int j=0;j<h && b->cap>=0;j++) {
         u32 *p=m.p+(y*256+j)*m.w+x*256;
         FR(k,w) FR(c,planes) row[k*planes+c]=CH(p[k],c&1?c:2-c);
         int size=w*planes*2;
@@ -1291,15 +1290,15 @@ static int st_merged2(Buf *b,int planes) {
     }
     put16(b,255+cols*256);
   }
-  return free(m.p),b->cap>=0;
+  return free(m.p),st_ready(b);
 }
 static int st_pixels2(Buf *b,int id,int mask,int cols,int rows) {
   int ox=0,oy=0,planes=mask?1:4,pos=b->n+4; Img m=mask?(Img){0}:j_paint(id,D.f,&ox,&oy,1);
-  if (!mask && !m.p) return 0;
+  if ((!mask && !m.p) || !io_ok()) return free(m.p),0;
   put(b,"dpcm",4),put(b,0,rows*4);
   for (int y=0;y<rows && b->cap>=0;y++) {
     int start=b->n,gap=0;
-    FR(x,cols+1) {
+    for (int x=0;x<=cols && b->cap>=0;x++) {
       u32 p[1024]; int16_t v[4096]; int any=0,same=1;
       if (x<cols && (mask || (x*32<ox+m.w && x*32+32>ox && y*32<oy+m.h && y*32+32>oy))) {
         any=st_pixels(id,x*32,y*32,m,ox,oy,mask,p);
@@ -1323,7 +1322,7 @@ static int st_pixels2(Buf *b,int id,int mask,int cols,int rows) {
     }
     st_set(b,pos,b->n-start),pos+=4;
   }
-  return free(m.p),b->cap>=0;
+  return free(m.p),st_ready(b);
 }
 static int st_kind2(const Layer *l) {
   if (l->kind!=L_VECTOR || l->nk!=1 || l->k->f || l->k->alpha!=1) return 0;
@@ -1345,6 +1344,7 @@ static int st_kind2(const Layer *l) {
 static void st_paths2(Buf *b,const Layer *l,int fill) {
   const Cel *c=l->k->c;
   FR(i,c->ns) {
+    if (!st_ready(b)) return;
     const Shape *s=c->s+i; M m=mul(l->k->m,s->m); int pos=b->n,id=i+1;
     u32 v=(fill?s->fill:s->line).c[0];
     st_attr(b,fill?"shap":"strk",0),put32(b,id),put32(b,id+1),st_attr(b,fill?"fcol":"scol",8);
@@ -1378,7 +1378,7 @@ static int st_write2(Buf *b) {
     int len=c_u16(0,l->name)-1;
     st_attr(b,"name",(2*len+5)&~3),put16(b,len);
     int start=b->n; c_u16(b,l->name);
-    if (b->cap<0) return 0;
+    if (!st_ready(b) || b->n-start<2*(len+1)) return 0;
     FR(k,len) { u8 *p=b->p+start+2*k,t=*p; *p=p[1],p[1]=t; }
     if (len&1) b->n-=2;
     if (l->mask) {
@@ -1390,13 +1390,14 @@ static int st_write2(Buf *b) {
   for (int i=CS.nl-1;i>=lo;i--) {
     const Layer *l=J_LAY(i);
     int v=st_kind2(l);
-    if (v) st_chunk(b,&at,v==1?"liwk":"shap",i+2),st_paths2(b,l,v==2);
+    if (v) { st_chunk(b,&at,v==1?"liwk":"shap",i+2),st_paths2(b,l,v==2); if (!st_ready(b)) return 0; }
     else if (l->kind!=L_FOLDER) { st_chunk(b,&at,"lpix",i+2); if (!st_pixels2(b,i,0,cols,rows)) return 0; }
     if (l->mask) { st_chunk(b,&at,"mpix",CS.nl+3+i); if (!st_pixels2(b,i,1,cols,rows)) return 0; }
   }
   put(b,0,(-b->n)&3);
+  if (!st_ready(b) || at!=64+16*n) return 0;
   if (loss) toast("SAI 2 saved the current frame. Some features were rasterised or approximated");
-  return at==64+16*n && b->cap>=0;
+  return 1;
 }
 static void st_extra(Buf *b,int n) { for (n-=15;n>=0;n-=255) put8(b,MIN(n,255)); }
 static void st_frame4(Buf *b,const u8 *p,int size) {
@@ -1412,7 +1413,7 @@ static void st_frame4(Buf *b,const u8 *p,int size) {
       i+=k,l=i;
     }
     put8(b,MIN(n-l,15)<<4),st_extra(b,n-l),put(b,p+l,n-l);
-    if (b->cap<0) return;
+    if (!st_ready(b) || b->n-at<12) return;
     if (b->n-at-12<n) st_set(b,at+8,b->n-at-12);
     else b->p[at+3]='-',b->n=at+8,put(b,p,n);
   }
@@ -1422,7 +1423,11 @@ typedef struct {
   KOut k; Zip zip; int layer,group,array,mutable,w,h,transform,bounds,selected,loss,failed;
   Buf tile; u32 *raw;
 } StPack;
+static int st_pready(StPack *s) {
+  return !s->failed && st_ready(&s->k.b) && s->k.off.cap>=0 && s->k.objs.cap>=0 && s->zip.b.cap>=0 && s->zip.dir.cap>=0;
+}
 static int st_list(StPack *s,Buf *a,int fixed) {
+  if (!st_pready(s) || a->cap<0) return free(a->p),*a=(Buf){0},s->failed=1,0;
   KOut *k=&s->k;
   FR(i,a->n/8) { u32 *v=(u32 *)a->p,t=v[i]; v[i]=v[a->n/4-1-i],v[a->n/4-1-i]=t; }
   int list=ko_add(k,ko_dict(k,"$class",fixed?s->array:s->mutable,"NS.objects",ko_array(k,a),(char *)0));
@@ -1431,7 +1436,7 @@ static int st_list(StPack *s,Buf *a,int fixed) {
 static int st_pdraw(StPack *s,int id,int kind,const char *uuid) {
   int ox=0,oy=0,mask=kind==3;
   Img m=mask?(Img){0,D.w,D.h}:kind==1?i2_flat():j_paint(id,D.f,&ox,&oy,1);
-  if (!mask && !m.p) return 0;
+  if ((!mask && !m.p) || !io_ok()) return free(m.p),0;
   int count=0;
   for (int y=(D.h-oy-m.h)/256;y*256<D.h-oy;y++) {
     for (int x=ox/256;x*256<ox+m.w;x++) {
@@ -1448,9 +1453,9 @@ static int st_pdraw(StPack *s,int id,int kind,const char *uuid) {
       if (!any && !mask && !(kind==1 && !count && x*256+w==D.w && y*256+h==D.h)) continue;
       char path[80]; snprintf(path,sizeof path,"%s/%d~%d.lz4",uuid,x,y);
       s->tile.n=0,st_frame4(&s->tile,raw,w*h*(mask?1:4)),count++;
-      if (s->tile.cap<0) return free(m.p),0;
+      if (!st_ready(&s->tile)) return free(m.p),0;
       zip_add(&s->zip,path,s->tile.p,s->tile.n,1);
-      if (s->zip.b.cap<0) return free(m.p),0;
+      if (!st_pready(s)) return free(m.p),0;
     }
   }
   if (kind==1) {
@@ -1470,6 +1475,7 @@ static int st_pdraw(StPack *s,int id,int kind,const char *uuid) {
   return free(m.p),1;
 }
 static int st_packlayer(StPack *s,int id,int kind,int mask,int children) {
+  if (!st_pready(s)) return s->failed=1,0;
   const Layer *l=kind?&j_paper:CS.l+id; KOut *k=&s->k;
   int label=kind==3?ko_text(k,"Layer Mask"):kind?k->none:ko_text(k,l->name);
   int op=ko_float(k,l->op/255.f),lock=!kind&&l->lock?k->yes:k->no,clip=l->clip?k->yes:k->no;
@@ -1484,7 +1490,7 @@ static int st_packlayer(StPack *s,int id,int kind,int mask,int children) {
   }
   char uuid[48]; u32 x=(id+1)*2654435761u+kind+1,y=D.w*65536u+D.h,z=crc((const u8 *)l->name,strlen(l->name));
   snprintf(uuid,sizeof uuid,"%08X-%04X-4%03X-8%03X-%04X%08X",x,z>>16,z&4095,D.rev&4095,(kind*16384+id+1)&65535,y);
-  if (kind!=2 && !st_pdraw(s,id,kind,uuid)) s->failed=1;
+  if (kind!=2 && (!st_pready(s) || !st_pdraw(s,id,kind,uuid))) return s->failed=1,0;
   return ko_add(k,ko_dict(k,"$class",s->layer,"name",label,"type",ko_int(k,kind),"UUID",ko_text(k,uuid),
     "document",k->root,"sizeWidth",s->w,"sizeHeight",s->h,"version",ko_int(k,4),"mask",mask,
     "hidden",hide,"locked",lock,"preserve",l->alock?k->yes:k->no,"clipped",clip,"opacity",op,
@@ -1501,7 +1507,7 @@ static int st_writepro(Buf *b) {
   double matrix[16]={0}; s.bounds=ko_add(k,ko_data(k,matrix,32));
   FR(i,4) matrix[i*5]=1;
   s.transform=ko_add(k,ko_data(k,matrix,128));
-  for (int i=0;i<CS.nl && !s.failed;i++) {
+  for (int i=0;i<CS.nl && st_pready(&s);i++) {
     Layer *l=CS.l+i; int depth=l->depth,fold=l->kind==L_FOLDER;
     if (depth>60) { s.failed=1; break; }
     int mask=l->mask?st_packlayer(&s,i,3,k->none,0):k->none;
@@ -1524,14 +1530,18 @@ static int st_writepro(Buf *b) {
     "featureSet",ko_int(k,1),"backgroundHidden",D.bg>>24?k->no:k->yes,"backgroundColor",ko_add(k,ko_data(k,rgb,16)),
     "backgroundColorHSBA",ko_add(k,ko_data(k,hsb,16)),"videoEnabled",k->no,"userSavedSelectionMasks",empty,
     "SilicaDocumentArchiveDPIKey",ko_float(k,72),"SilicaDocumentArchiveUnitKey",ko_int(k,0),(char *)0);
-  int ok=ko_end(k,&s.zip,"Document.archive",root) && !s.failed && s.selected;
+  if (!st_pready(&s) || !s.selected) k->b.cap=-1;
+  int ok=ko_end(k,&s.zip,"Document.archive",root);
+  if (!ok) s.zip.b.cap=-1;
   free(s.raw),free(s.tile.p),zip_end(&s.zip),*b=s.zip.b;
-  if (ok && (s.loss || CS.nf>1)) toast("Procreate saved the current frame. Some features were rasterised or approximated");
-  return ok && b->cap>=0;
+  if (!ok || !st_ready(b)) return 0;
+  if (s.loss || CS.nf>1) toast("Procreate saved the current frame. Some features were rasterised or approximated");
+  return 1;
 }
 #include "clip.h"
 static const Fmt studio_fmts[]={
-  {"sut","Clip Studio brush settings",FM_OPEN|FM_BRUSH,st_sut,0},
+  {"sut","Clip Studio brush",FM_OPEN|FM_SAVE|FM_BRUSH,st_sut,su_brush},
+  {"sutg","Clip Studio brush group",FM_OPEN|FM_SAVE|FM_BRUSH,st_sut,su_group},
   {"procreate","Procreate document",FM_OPEN|FM_SAVE|FM_PROJECT,st_procreate,st_writepro},
   {"clip","Clip Studio Paint",FM_OPEN|FM_SAVE|FM_PROJECT,st_clip,cl_save},
   {"sai","PaintTool SAI",FM_OPEN|FM_SAVE|FM_PROJECT,st_sai,st_write1},
