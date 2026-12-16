@@ -616,7 +616,24 @@ static Box f_laybox(Layer *l, float f, int tight) {
   M m = f_keym(k, n, t); if (f_pair(k, n)) { Shape s = f_lerps(k->c->s, n->c->s, t, k->spin); return f_box(&s, m, f - k->f, tight); }
   Box b = f_celbox(k->c, m, f - k->f, tight); return n && k->tween == TW_SHAPE ? f_jbox(b, f_celbox(n->c, m, 0, tight)) : b;
 }
-static R ls_bounds(Layer *l,float f) { return f_rect(f_laybox(l,f,1)); }
+static R ls_bounds(Layer *L,int j,float f) {
+  Layer *l=L+j;
+  int n,lo=j;
+  const Adjust *q=fx_view(l,&n);
+  if(fx_any(q,n,l->kind==L_RASTER)) {
+    M m=ID;float a;Cel *src=0;
+    if(l->kind==L_FOLDER) { while(lo && L[lo-1].depth>l->depth)lo--; }
+    else if(!key_eval(l,f,&src,&m,&a))return (R){0};
+    Cel *out=fx_resolve(L,lo,j,f,src,q,n);
+    if(out) {
+      R r=fx_bounds(out);
+      if(empty(r))return (R){0};
+      r=r_bbox(m,r);
+      return RR(r,1);
+    }
+  }
+  return f_rect(f_laybox(l,f,1));
+}
 static Box f_symbox(int sym, int f, int tight) { Box b = f_nil; FR(i, D.s[sym].nl) if (D.s[sym].l[i].vis && D.s[sym].l[i].kind != L_FOLDER) b = f_jbox(b, f_laybox(D.s[sym].l + i, (float)f, tight)); return b; }
 
 static R f_tiles(R a) { return isect((R){a.x0 & -TS, a.y0 & -TS, (a.x1 + TS - 1) & -TS, (a.y1 + TS - 1) & -TS}, (R){0, 0, TW * TS, TH * TS}); }
@@ -809,7 +826,8 @@ static int f_onedge(const Shape *s,V p,float tol,int *seg,float *at) {
     float k=f_scale(s->m),r=s->width*.5f*k;
     if(d>tol+r*f_reach(s))return 0;
     f_flat(s,(M){1,0,0,1,.5f-p.x,.5f-p.y},r);
-    cov_begin((R){0,0,1,1}),f_stroke(r,s->closed,&s->stroke,k);
+    if(!cov_begin((R){0,0,1,1}))return 0;
+    f_stroke(r,s->closed,&s->stroke,k);
     return fabsf(cov.a[0])>.05f;
   }
   if(!s->line.kind || d>tol+s->width*.5f)return 0;

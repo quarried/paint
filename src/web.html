@@ -280,14 +280,17 @@ try {
 const size = () => {
   dpr=devicePixelRatio||1
   const w=Math.max(c.clientWidth,1), h=Math.max(c.clientHeight,1)
-  scale=Math.min(dpr,Math.sqrt(16777216/(w*h)),16384/w,16384/h)
-  const W=Math.max(1,Math.round(w*scale)), H=Math.max(1,Math.round(h*scale))
-  if (W==c.width && H==c.height && c.ratio==scale) return
-  c.width=W; c.height=H; c.ratio=scale
-  if(ready) E.app_resize(W,H,scale)
+  let k=Math.min(dpr,Math.sqrt(16777216/(w*h)),16384/w,16384/h)
+  while(k>0){
+    const W=Math.max(1,Math.round(w*k)),H=Math.max(1,Math.round(h*k))
+    if(W==c.width&&H==c.height&&c.ratio==k)return
+    if(!ready||E.app_resize(W,H,k)){c.width=W;c.height=H;c.ratio=scale=k;return}
+    if(k<=.5)return
+    k/=2
+  }
 }
 size()
-E.app_boot(c.width,c.height,scale,matchMedia('(pointer:coarse)').matches)
+if(!E.app_boot(c.width,c.height,scale,matchMedia('(pointer:coarse)').matches))throw document.body.textContent="Not enough memory to start Paint"
 E.app_apple(+/Mac|iPhone|iPad|iPod/.test(navigator.platform))
 const recover=async(k,name=k)=>{
   const b=await read(k)

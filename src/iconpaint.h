@@ -72,7 +72,7 @@ static void u_iconpaint(u32 *d,int i,int n,u32 line,u32 fill,u32 accent) {
     FR(j,m){ float f=p[j].y+(diag?p[j].x:0);lo=MIN(lo,f),hi=MAX(hi,f); }
     float range=255/MAX(1.f,hi-lo);
     for(int stroke=!body;stroke<=(!raw&&!hold);stroke++){
-      cov_begin((R){0,0,n,n});
+      if(!cov_begin((R){0,0,n,n}))return;
       if(stroke)u_icstroke(p,m,w*.5f);else f_poly(p,m);
       int mode=stroke&&frame?0:k;
       FR(y,n) {

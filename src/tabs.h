@@ -202,7 +202,10 @@ static int tab_close(int i,int discard) {
   memmove(tabs+i,tabs+i+1,sizeof(Tab)*(tb_n-i-1));tabs[--tb_n]=(Tab){0};
   if(!tb_n) {
     tb_n=1,tb_i=0;
-    doc_new(ui.big?900:1280,ui.big?1200:960);
+    if(!doc_new(ui.big?900:1280,ui.big?1200:960)) {
+      tabs[0]=tb_closed,tb_closed=(Tab){0},tb_wake(0);
+      return 0;
+    }
     *A.file=0,r_saved=j_saved=A.sym=A.play=r_has=0,F.co=0,F.node=-1,f_gen++;
     u_view(0,1);
   } else if(i==tb_i)tb_wake(MIN(i,tb_n-1));

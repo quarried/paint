@@ -5,7 +5,7 @@ static void ls_set(Layer *l,const LayerStyle *s) {
   else if(l->style || (l->style=malloc(sizeof *s))) *l->style=*s;
 }
 static int r_any(const void *,int);
-static R ls_bounds(Layer *l,float f);
+static R ls_bounds(Layer *L,int j,float f);
 static float ls_unit(float a) { return CL(a,0.f,1.f); }
 static int ls_byte(float a) { return (int)(255*ls_unit(a)+.5f); }
 static int ls_gradient(const LayerStyle *s) {
@@ -277,9 +277,9 @@ static void ls_draw(Layer *L,int lo,int j,int end,float f,M m,int op,int mode,in
   float z=sqrtf(fabsf(m.a*m.d-m.b*m.c));
   if(!isfinite(z) || !z)return;
   int b=ls_pad(s,z),open=r_open;
-  R clip=r_clip(o),box=ls_gradient(s)?ls_bounds(L+j,f):CANVAS;
+  R clip=r_clip(o),box=ls_gradient(s)?ls_bounds(L,j,f):CANVAS;
   if(!r_onion && L[j].kind==L_RASTER && r_int(m) && (clip.x1-clip.x0)*(clip.y1-clip.y0)>65536) {
-    R r=ls_gradient(s)?box:ls_bounds(L+j,f);
+    R r=ls_gradient(s)?box:ls_bounds(L,j,f);
     if(empty(r))return;
     r=r_bbox(m,r),clip=isect(clip,RR(r,b));
   }

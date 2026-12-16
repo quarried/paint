@@ -152,7 +152,7 @@ static void dirty_all(void);
 static Cel *cel_new(void); static Cel *cel_ref(Cel *); static void cel_free(Cel *);
 static Cel *cel_own(Key *);
 static u32 *tile_own(Cel *, int tx, int ty);
-static void doc_new(int w, int h); static void doc_free(Doc *); static Doc doc_copy(Doc *);
+static int doc_new(int w, int h); static void doc_free(Doc *); static Doc doc_copy(Doc *);
 static int hist_cmd;
 static void hist_capture(void),hist_name(int icon,const char *title),tab_branch(Doc *src);
 static void undo_push(void); static void undo(void); static void redo(void);
@@ -327,7 +327,7 @@ HOST(host_save) void host_save(const char *name, const void *, int n);
 HOST(host_open) void host_open(void);
 HOST(host_store) void host_store(const char *key, const void *, int n);
 API(app_init) void app_init(int w, int h, float scale);
-API(app_resize) void app_resize(int w, int h, float scale);
+API(app_resize) int app_resize(int w, int h, float scale);
 API(app_ptr) void app_ptr(int ev, float x, float y, float p, int btn, int mods);
 API(app_pen) void app_pen(float tx, float ty, float twist) {
   float x = tanf(CL(tx, -89.f, 89.f) * .0174533f), y = tanf(CL(ty, -89.f, 89.f) * .0174533f);
@@ -355,15 +355,22 @@ static inline u32 unpremul(u32 c) { u32 a = c >> 24; return a ? RGBA(MIN(255, (C
 static inline u32 mix(u32 a, u32 b, int t) { return scale8(a, 255 - t) + scale8(b, t); }
 
 static struct { float *a; int cap, w, h; R b; } cov;
-static void cov_begin(R box) {
-  cov.b = box; cov.w = MAX(0, box.x1 - box.x0); cov.h = MAX(0, box.y1 - box.y0);
-  int n = (cov.w + 2) * cov.h + 1;
-  if (n > cov.cap) free(cov.a), cov.a = malloc(sizeof(float) * (cov.cap = n));
-  memset(cov.a, 0, sizeof(float) * n);
+static int cov_begin(R box) {
+  int64_t w=(int64_t)box.x1-box.x0,h=(int64_t)box.y1-box.y0;
+  cov.b=(R){0},cov.w=cov.h=0;
+  if(w<=0 || h<=0)return 0;
+  if(w>MEM_MAX/4 || h>(MEM_MAX/4-1)/(w+2))return io_limit();
+  int n=(w+2)*h+1;
+  if(n>cov.cap) {
+    if(!resize_array(&cov.a,n,sizeof *cov.a))return 0;
+    cov.cap=n;
+  }
+  cov.b=box,cov.w=w,cov.h=h;
+  return memset(cov.a,0,(size_t)n*sizeof *cov.a),1;
 }
 static void cov_line(V p, V q) {
   float s = 1; p.x -= cov.b.x0, q.x -= cov.b.x0, p.y -= cov.b.y0, q.y -= cov.b.y0;
-  if (p.y == q.y) return;
+  if(!cov.h || p.y==q.y)return;
   if (p.y > q.y) { V t = p; p = q, q = t, s = -1; }
   float k = (q.x - p.x) / (q.y - p.y), x = p.y < 0 ? p.x - p.y * k : p.x;
   for (int y = MAX(0, (int)p.y), e = MIN(cov.h, (int)ceilf(q.y)); y < e; y++) {
@@ -389,6 +396,7 @@ static inline u32 paint_at(const Paint *p, M gi, float x, float y) {
   return c;
 }
 static void cov_end(Surf *s, const Paint *p, M m, float alpha, int evenodd) {
+  if(!s->p || !cov.h)return;
   R r = isect(isect(cov.b, s->clip), (R){0, 0, s->w, s->h}); M gi = inv(mul(m, p->g)); u32 c = premul(p->c[0]);
   if (p->kind) for (int y = r.y0; y < r.y1; y++) {
     float *a = cov.a + (y - cov.b.y0) * (cov.w + 2), t = 0; u32 *d = s->p + (size_t)y * s->w;

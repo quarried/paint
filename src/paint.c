@@ -154,12 +154,15 @@ API(app_icon) u32 *app_icon(int n) {
   return a.p;
 }
 #endif
-API(app_boot) void app_boot(int w, int h, float k, int touch) {
+API(app_boot) int app_boot(int w, int h, float k, int touch) {
 #ifdef __wasm__
   offline_copy=host_offline,font_host=web_fonts;
 #endif
   bundled_faces();
-  copy_text = host_set_text, paste_text = host_get_text, r_request = host_paste, r_clipboard = send_clip, ui.touch = touch, app_init(w, h, k); if (touch) A.devices|=DEV_TOUCH; }
+  copy_text = host_set_text, paste_text = host_get_text, r_request = host_paste, r_clipboard = send_clip, ui.touch=touch,app_init(w,h,k);
+  if(touch)A.devices|=DEV_TOUCH;
+  return ui.s.p && D.s;
+}
 API(app_mode) int app_mode(int m) { int v = i_mode; return i_mode = m, v; }
 API(app_unsaved) int app_unsaved(void) { FR(i,tb_n)if(tab_dirty(i))return 1;return 0; }
 API(app_pending) int app_pending(void) {
@@ -760,7 +763,8 @@ int main(int argc, char **argv) {
   static const SDL_SystemCursor sc[] = {SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_CROSSHAIR, SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_EW_RESIZE, SDL_SYSTEM_CURSOR_NS_RESIZE};
   FR(i, LEN(cur)) cur[i] = SDL_CreateSystemCursor(sc[i]);
   io.limit=(size_t)CL(SDL_GetSystemRAM()/3,512,3072)*MIB,font_host=h_fonts;
-  SDL_SetRenderVSync(ren, 1), SDL_GetWindowSizeInPixels(win, &w, &ht), app_boot(w, ht, SDL_GetWindowDisplayScale(win), 0);
+  SDL_SetRenderVSync(ren,1),SDL_GetWindowSizeInPixels(win,&w,&ht);
+  if(!app_boot(w,ht,SDL_GetWindowDisplayScale(win),0))return SDL_Log("Not enough memory to start Paint"),SDL_Quit(),1;
 #if defined(PTM_APPLE) && defined(__OBJC__) || defined(PTM_FT) || defined(PTM_DWRITE)
   shaper=(__typeof__(shaper)){h_faceopen,h_faceclose,h_faceline};
 #endif

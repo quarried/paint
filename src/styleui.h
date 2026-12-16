@@ -195,7 +195,7 @@ static void su_gradient(R *r,LayerEffect *e) {
 static void su_capture(void) {
   R box=D.sel?r_maskbox(D.sel):CANVAS;
   if(empty(box))return;
-  const u32 *p=composite();
+  const u32 *p=composite();if(!p)return;
   FR(y,16)FR(x,16) {
     int a=box.x0+(box.x1-box.x0)*(2*x+1)/32,b=box.y0+(box.y1-box.y0)*(2*y+1)/32;
     u32 c=p[b*D.w+a];

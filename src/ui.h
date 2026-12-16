@@ -247,7 +247,14 @@ static void ui_dirty(void) { ui.wake = ui.expose = 1; }
 static int u_show(R r, u32 h) {
   r = isect(r, ui.clip); if (ui.mode < M_HASH || empty(r)) return 0;
   if (ui.mode == M_DRAW) return (!u_win.paint || u_win.paint < 0 || ui.sec == u_win.paint) && !empty(isect(r, ui.s.clip));
-  if (u_z[ui.sec].n == ui.np) { if (ui.np == u_z[ui.sec].cap) u_z[ui.sec].p = realloc(u_z[ui.sec].p, sizeof(Prim) * (u_z[ui.sec].cap = ui.np * 2 + 64)); u_z[ui.sec].p[u_z[ui.sec].n++] = (Prim){0}; }
+  if(u_z[ui.sec].n==ui.np) {
+    if(ui.np==u_z[ui.sec].cap) {
+      int cap=ui.np*2+64;
+      if(!resize_array(&u_z[ui.sec].p,cap,sizeof(Prim)))return u_add(r),0;
+      u_z[ui.sec].cap=cap;
+    }
+    u_z[ui.sec].p[u_z[ui.sec].n++]=(Prim){0};
+  }
   Prim *p = u_z[ui.sec].p + ui.np++;
   if (p->h != h || memcmp(&p->r, &r, sizeof r)) u_add(p->r), u_add(r), *p = (Prim){r, h};
   return 0;
@@ -810,7 +817,10 @@ static int u_level(float z) {
   u_mip[0].p = r_cv, u_mip[0].w = D.w, u_mip[0].h = D.h;
   for (int i = 1; i <= l; i++) {
     int w = (u_mip[i - 1].w + 1) / 2, h = (u_mip[i - 1].h + 1) / 2, pw = u_mip[i - 1].w, ph = u_mip[i - 1].h; R d = u_mip[i].d;
-    if (u_mip[i].w != w || u_mip[i].h != h) u_mip[i].p = realloc(u_mip[i].p, (size_t)w * h * 4), u_mip[i].w = w, u_mip[i].h = h, d = (R){0, 0, D.w, D.h};
+    if(u_mip[i].w!=w || u_mip[i].h!=h) {
+      if(!resize_array(&u_mip[i].p,(size_t)w*h,4))return i-1;
+      u_mip[i].w=w,u_mip[i].h=h,d=CANVAS;
+    }
     if (empty(d)) continue;
     for (int y = d.y0 >> i; y < MIN(h, ((d.y1 - 1) >> i) + 1); y++) {
       const u32 *a = u_mip[i - 1].p + (size_t)2 * y * pw, *b = 2 * y + 1 < ph ? a + pw : a; u32 *o = u_mip[i].p + (size_t)y * w;
@@ -931,6 +941,7 @@ static void u_skew(u32 *o,int n,const u32 *s,int w,int h,int64_t u,int64_t v,int
 }
 static inline u32 u_gridpixel(u32 c) {return u_lerp(c,CH(c,0)+2*CH(c,1)+CH(c,2)>508?HX(0x11263a):~0u,56);}
 static void u_blit(R r, M m, int nav) {
+  if(!r_cv || r_cw!=D.w || r_ch!=D.h)return;
   int top=r.y0,height=r.y1-r.y0,shade=DP(5);
   float z = hypotf(m.a, m.b), sh = 10 * ui.k; int l = u_level(z), w = u_mip[l].w, h = u_mip[l].h; const u32 *s = u_mip[l].p;
   enum { ONE = 1 << 24 }; int k = ONE >> l, sharp = (int)(MAX(1, z * (1 << l)) * 256), q = DP(8), grid = ui.o.grid && !nav && z >= 6 ? (int)(ONE * MIN(ui.lw / z, .16f)) : 0;
@@ -3004,7 +3015,8 @@ static void u_props(R *r) {
 static void u_symbols(R r) {
   static Surf pv; static int key; static u32 ph; R b = u_cut(&r, 't', ui.big ? 130 : 110), q, v, old = ui.clip; int w, h, f; A.sym = CL(A.sym, 0, D.ns - 1); u_sunk(b, 1), b = u_in(b, ui.lw), w = b.x1 - b.x0, h = b.y1 - b.y0;
   int now = UH(ui.rev, A.sym); if (ui.mode == M_HASH && A.sym && w > 0 && h > 0 && (key != now || pv.w != w || pv.h != h)) {
-    key = now, pv.p = realloc(pv.p, 4 * w * h), pv.w = w, pv.h = h, pv.clip = (R){0, 0, w, h}, memset(pv.p, 0, 4 * w * h); float s = MIN(w / (float)D.w, h / (float)D.h); render_sym(A.sym, 0, (M){s, 0, 0, s, (w - D.w * s) / 2, (h - D.h * s) / 2}, 1, &pv), ph = u_hash(pv.p, 4 * w * h); }
+    if(!resize_array(&pv.p,(size_t)w*h,4))return;
+    key=now,pv.w=w,pv.h=h, pv.clip = (R){0, 0, w, h}, memset(pv.p, 0, 4 * w * h); float s = MIN(w / (float)D.w, h / (float)D.h); render_sym(A.sym, 0, (M){s, 0, 0, s, (w - D.w * s) / 2, (h - D.h * s) / 2}, 1, &pv), ph = u_hash(pv.p, 4 * w * h); }
   if (A.sym && pv.p) u_image(b, &pv, ph); else u_text(b, "No symbol selected", 1, DIM);
   u_cut(&r, 't', 4), q = u_cut(&r, 't', ui.big ? 40 : 24); if (u_tip(u_btn(u_col(q, 0, 4, 2), I_PLUS, 0, 0), "Convert the selection to a symbol") & W_CLICK) ui.cmd = UC_SYM + 1;
   if (u_tip(u_btn(u_col(q, 1, 4, 2), I_TRANSFER, 0, A.sym ? 0 : OFF), "Place on the canvas") & W_CLICK) sym_place(A.sym, ui.c.x, ui.c.y);
@@ -5973,26 +5985,41 @@ static void u_layout(void) {
   float w = ui.w / ui.k, h = ui.h / ui.k; ui.big = ui.o.touch == 1 || (!ui.o.touch && ui.touch) || MIN(w, h) < 480 || w < 600, ui.pad = ui.big && MIN(w, h) >= 600, ui.wide = w >= 850;
   ui.em = roundf((ui.big ? 14 : 13) * ui.k), ui.lw = MAX(1, (int)(ui.k + .25f)), ui.row=ui.big ? ui.o.density==1 ? 36:ui.o.density==2 ? 44:40 : ui.o.density==1 ? 17:ui.o.density==2 ? 22:19, ui.sheet = ui.big ? ui.sheet : 0, ui.fly = ui.big ? 0 : ui.fly, ui.nd = 0, u_add((R){0, 0, ui.w, ui.h}), ui.wake = 1;
 }
-API(app_resize) void app_resize(int w, int h, float scale) { u_focus=ui.edit,u_dropwindow(); ui.pop = 0, ui.w = w = MAX(w, 1), ui.h = h = MAX(h, 1), ui.ds = CL(scale, 1, 4), ui.s = (Surf){realloc(ui.s.p, (size_t)w * h * 4), w, h, {0, 0, w, h}}, u_layout(); }
+API(app_resize) int app_resize(int w,int h,float scale) {
+  w=MAX(1,w),h=MAX(1,h);
+  if(w>PIX_MAX/h || !resize_array(&ui.s.p,(size_t)w*h,4))return toast("Not enough memory for this window size"),0;
+  u_focus=ui.edit,u_dropwindow(),ui.pop=0,ui.w=w,ui.h=h,ui.ds=CL(scale,1,4);
+  return ui.s=(Surf){ui.s.p,w,h,{0,0,w,h}},u_layout(),1;
+}
 API(app_init) void app_init(int w, int h, float scale) {
   ui.z = ui.fit = 1, ui.saved = ui.drag = ui.gi = -1, ui.ratio = ui.dopt = ui.aspect = 1, ui.o.ver = U_PREF;
   A = (App){.bucket=r_plain,.corner=16,.edge=2,.force=u_force,.phi=1, .style_alpha = 1, .style_fxcol = 0xff000000, .tool = T_PENCIL, .col = {0xff000000, ~0u}, .fill = {P_SOLID, {~0u, 0xffe8b04a}, ID}, .line = {P_SOLID, {0xff000000, 0xffe8b04a}, ID}, .width = 4, .sides = 5, .inner = .45f, .tsize = 48, .font=ui_face?UI_FONT:0, .tol = 32, .contig = 1, .loop = 1, .quality = 90, .press = 1};
-  u_hue.c = 1, u_hue.h = .586f, u_hue.s = .8f, u_hue.mix[0] = HX(0x2a7fc9), u_hue.mix[1] = HX(0xffd34d), app_resize(w, h, scale), u_reset(), u_layout(), u_defaults(), doc_new(ui.big ? 900 : 1280, ui.big && h > w ? 1200 : 960), lib_init(); FR(i, 2) ui.seen[i] = ui.seen[i + 2] = A.col[i];
+  u_hue.c = 1, u_hue.h = .586f, u_hue.s = .8f, u_hue.mix[0] = HX(0x2a7fc9), u_hue.mix[1] = HX(0xffd34d);
+  if(!app_resize(w,h,scale))return;
+  u_reset(),u_layout(),u_defaults();
+  if(!doc_new(ui.big?900:1280,ui.big&&h>w?1200:960))return;
+  lib_init();FR(i,2) ui.seen[i] = ui.seen[i + 2] = A.col[i];
+}
+static void u_region(R c) {
+  M m=u_vm();
+  V a={1e9f,1e9f},b={-1e9f,-1e9f};
+  u_changed(c),ui.fresh=1;
+  FR(i,4) {
+    V p=app(m,(V){i&1?c.x1:c.x0,i&2?c.y1:c.y0});
+    a=(V){MIN(a.x,p.x),MIN(a.y,p.y)},b=(V){MAX(b.x,p.x),MAX(b.y,p.y)};
+  }
+  int wx=A.wrap&1,wy=A.wrap>>1;
+  for(int i=-wy;i<=wy;i++)for(int j=-wx;j<=wx;j++) {
+    float dx=m.a*D.w*j+m.c*D.h*i,dy=m.b*D.w*j+m.d*D.h*i;
+    u_add(isect(ui.cv,(R){(int)MAX(a.x+dx,-9)-2,(int)MAX(a.y+dy,-9)-2,(int)MIN(b.x+dx,1e6f)+3,(int)MIN(b.y+dy,1e6f)+3}));
+  }
 }
 static void u_damage(void) {
-  static int was[7], revision; int now[7] = {D.w, D.h, D.cur, D.f, (int)D.bg, A.play ? 0 : A.onion, r_tint()}, all = revision != r_rev || memcmp(was, now, sizeof was) != 0 || r_cw != D.w || r_ch != D.h, w = TW, h = TH; memcpy(was, now, sizeof was); M m = u_vm(); if (!all) r_flush();
-  static int edits; if (!all && edits == r_edits) return; edits = r_edits;
-  FR(y, all ? 1 : h) for (int x = 0, n; x < (all ? 1 : w); x += n) {
-    n = 1; if (!all) { int on = r_dt[y * w + x]; while (x + n < w && r_dt[y * w + x + n] == on) n++; if (!on) continue; }
-    R c = all ? (R){0, 0, D.w, D.h} : (R){x * TS, y * TS, (x + n) * TS, (y + 1) * TS}; V a = {1e9f, 1e9f}, b = {-1e9f, -1e9f}; u_changed(c), ui.fresh = 1;
-    FR(i, 4) { V p = app(m, (V){i & 1 ? c.x1 : c.x0, i & 2 ? c.y1 : c.y0}); a = (V){MIN(a.x, p.x), MIN(a.y, p.y)}, b = (V){MAX(b.x, p.x), MAX(b.y, p.y)}; }
-    int wx = A.wrap & 1, wy = A.wrap >> 1;
-    for (int i = -wy; i <= wy; i++) for (int j = -wx; j <= wx; j++) {
-      float dx = m.a * D.w * j + m.c * D.h * i, dy = m.b * D.w * j + m.d * D.h * i;
-      u_add(isect(ui.cv, (R){(int)MAX(a.x + dx, -9) - 2, (int)MAX(a.y + dy, -9) - 2, (int)MIN(b.x + dx, 1e6f) + 3, (int)MIN(b.y + dy, 1e6f) + 3}));
-    }
-  }
-  composite(), revision = r_rev;
+  static int rev;
+  int all=rev!=r_rev;
+  if(!r_composite(all?0:u_region))return;
+  if(all)u_region(CANVAS);
+  rev=r_rev;
 }
 API(app_frame) Frame *app_frame(double ms) {
   double dt = CL((ms - ui.ms) / 1e3, 0, .1); R all = {0}; ui.ms = ms;

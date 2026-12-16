@@ -184,10 +184,17 @@ static void undo(void) { if (r_op.k) ras_cancel(); else r_travel(r_pos-1); }
 static void redo(void) { if (r_op.k) ras_commit(); r_travel(r_pos+1); }
 static void r_rollback(void) { doc_free(&D), D = r_h[--r_pos], r_top = r_pos, f_gen++, dirty_all(); }
 
-static void doc_new(int w, int h) {
-  ras_commit(), doc_free(&D), A.source_set = 0;
-  D = (Doc){.w = MAX(1, w), .h = MAX(1, h), .fps = 24, .bg = 0xffffffff, .s = calloc(1, sizeof(Sym)), .ns = 1};
-  A.sym_c = (V){D.w * .5f, D.h * .5f}, strcpy(CS.name, "Scene 1"), CS.nf = 1, r_insert(0, r_layer(L_RASTER, 0)), dirty_all();
+static int doc_new(int w,int h) {
+  if(!z_dim(w,h))return toast("Canvas too large"),0;
+  ras_commit();
+  Doc old=D;
+  D=(Doc){.w=w,.h=h,.fps=24,.bg=~0u,.s=calloc(1,sizeof(Sym)),.ns=1};
+  if(!D.s || !r_insert(0,r_layer(L_RASTER,0))) {
+    if(D.s)doc_free(&D);
+    return D=old,toast("Not enough memory for a new canvas"),0;
+  }
+  doc_free(&old),A.source_set=0,A.sym_c=(V){w*.5f,h*.5f};
+  return strcpy(CS.name,"Scene 1"),CS.nf=1,dirty_all(),1;
 }
 
 static Key *key_at(Layer *l, int f) { int a = 0, b = l->nk; while (a < b) { int m = (a + b) / 2; if (l->k[m].f <= f) a = m + 1; else b = m; } return a ? l->k + a - 1 : 0; }
@@ -532,24 +539,40 @@ static void dirty(R r) {
 static void dirty_all(void) { dirty(CANVAS); }
 static int r_refining;
 static int r_tint(void) { return !r_refining && (A.tool == T_SELPEN || A.tool == T_SELERASE); }
-static const u32 *composite(void) {
-  static int was[9]; int now[9] = {D.w, D.h, D.cur, D.f, (int)D.bg, A.play ? 0 : A.onion, r_tint(),A.onion_alpha,A.onion_side}, live = 0, any = 0;
+static const u32 *r_composite(void (*report)(R)) {
+  static int edits,was[9]; int now[9] = {D.w, D.h, D.cur, D.f, (int)D.bg, A.play ? 0 : A.onion, r_tint(),A.onion_alpha,A.onion_side}, live = 0, any = 0;
   if (r_op.k && (r_op.ctx[0] != D.cur || r_op.ctx[1] != D.lay || r_op.ctx[2] != D.f)) ras_commit();
   r_flush();
-  if (r_cw != D.w || r_ch != D.h) r_cv = realloc(r_cv, (size_t)D.w * D.h * 4), r_dt = realloc(r_dt, TW * TH), r_cw = D.w, r_ch = D.h, was[0] = 0;
-  if (memcmp(was, now, sizeof was)) memcpy(was, now, sizeof was), memset(r_dt, 1, TW * TH);
-  R box = {0}; FR(i, TW * TH) if (r_dt[i]) any = 1, box = join(box, (R){i % TW * TS, i / TW * TS, i % TW * TS + TS, i / TW * TS + TS});
-  if (!any) return r_cv;
-  FR(i, CS.nl) FR(j, CS.l[i].nk) { Key *k = CS.l[i].k + j; live |= k->tween || !r_int(k->m); if (k->c) FR(s, k->c->ns) live |= k->c->s[s].kind == S_SYM; }
+  if(r_cw!=D.w || r_ch!=D.h) {
+    if(!resize_array(&r_dt,TW*TH,1) || !resize_array(&r_cv,(size_t)D.w*D.h,4)) {
+      if(r_cw!=-1)toast("Not enough memory for the canvas view");
+      return r_cw=r_ch=-1,(const u32 *)0;
+    }
+    r_cw=D.w,r_ch=D.h,was[0]=0;
+  }
+  R box={0};
+  if(memcmp(was,now,sizeof was))memcpy(was,now,sizeof was),box=CANVAS,any=TW*TH;
+  else {
+    if(edits==r_edits)return r_cv;
+    FR(i,TW*TH)if(r_dt[i])any++,box=join(box,(R){i%TW*TS,i/TW*TS,i%TW*TS+TS,i/TW*TS+TS});
+  }
+  edits=r_edits;
+  if(!any)return r_cv;
+  live=any==TW*TH;
   static R bounds[16];
   int pad[33]={0},ng=0;
   FR(i,CS.nl) {
-    if(fx_active(CS.l+i))live=1;
-    const LayerStyle *s=ls_view(CS.l+i);
+    Layer *l=CS.l+i;
+    if(!live) {
+      Key *k=key_at(l,D.f);
+      live=fx_active(l) || (k && (k->tween || !r_int(k->m))) || now[5];
+      if(k && k->c && !live)FR(j,k->c->ns)if(k->c->s[j].kind==S_SYM){live=1;break;}
+    }
+    const LayerStyle *s=ls_view(l);
     if(!s || s->mute)continue;
     int d=MIN(CS.l[i].depth,32),n=ls_pad(s,1);
     if(ls_gradient(s)) {
-      R a=ls_bounds(CS.l+i,D.f);
+      R a=ls_bounds(CS.l,i,D.f);
       if(ng>=LEN(bounds))box=CANVAS;
       else {
         if(memcmp(bounds+ng,&a,sizeof a))box=join(box,join(a,bounds[ng]));
@@ -559,14 +582,23 @@ static const u32 *composite(void) {
     live=1,pad[d]=MAX(pad[d],n);
   }
   FR(i,33)if(pad[i])box=RR(box,pad[i]);
-  FR(i, live ? 1 : TW * TH) if (live || r_dt[i]) {
-    Surf o = {r_cv, D.w, D.h, isect(CANVAS, live ? box : (R){i % TW * TS, i / TW * TS, i % TW * TS + TS, i / TW * TS + TS})}; u32 bg = premul(D.bg);
+  FR(i,live?1:TW*TH)if(live || r_dt[i]) {
+    R r=box;
+    if(!live) {
+      int x=i%TW,y=i/TW;
+      while(i+1<(y+1)*TW && r_dt[i+1])i++;
+      r=(R){x*TS,y*TS,(i%TW+1)*TS,(y+1)*TS};
+    }
+    Surf o={r_cv,D.w,D.h,isect(CANVAS,r)};
+    if(report)report(o.clip);
+    u32 bg=premul(D.bg);
     for (int y = o.clip.y0; y < o.clip.y1; y++) for (int x = o.clip.x0; x < o.clip.x1; x++) r_cv[(size_t)y * D.w + x] = bg;
     r_onion = now[5], r_stack(CS.l, 0, CS.nl, D.f, ID, &o), r_onion = 0;
     if (now[6] && D.sel) for (int y = o.clip.y0; y < o.clip.y1; y++) for (int x = o.clip.x0; x < o.clip.x1; x++) { u32 *p = r_cv + (size_t)y * D.w + x; *p = over(*p, scale8(0x80802010, D.sel[(size_t)y * D.w + x])); }
   }
-  return r_rev++, memset(r_dt, 0, TW * TH), r_cv;
+  return r_rev++,memset(r_dt,0,TW*TH),r_cv;
 }
+static const u32 *composite(void) { return r_composite(0); }
 
 static const u32 r_none[TS * TS];
 static M r_keymatrix(void) {
@@ -833,7 +865,7 @@ static void sel_from_layer(void) {
 static void r_polyfill(u8 *m,int stride,R b,const V *v,int n,int step) {
   int band=MAX(64,(1<<19)/(b.x1-b.x0+2));
   for(int y0=b.y0;y0<b.y1;y0+=band) {
-    cov_begin((R){b.x0,y0,b.x1,MIN(b.y1,y0+band)});
+    if(!cov_begin((R){b.x0,y0,b.x1,MIN(b.y1,y0+band)}))return;
     V p={v[n-1].x/step,v[n-1].y/step};
     FR(i,n) {
       V q={v[i].x/step,v[i].y/step};
@@ -1891,7 +1923,7 @@ static void ras_cancel(void) {
   if(r_op.k)r_op.back.s=0,r_end();
   if(d.s)doc_free(&D),D=d,f_gen++,dirty_all();
 }
-static void r_pickup(float x, float y) { if (x >= 0 && y >= 0 && x < D.w && y < D.h) { u32 c = composite()[(size_t)y * D.w + (int)x]; if (c >> 24) A.col[0] = unpremul(c) | 0xff000000; ui_dirty(); } }
+static void r_pickup(float x,float y) { if(x>=0 && y>=0 && x<D.w && y<D.h) { const u32 *p=composite();if(!p)return;u32 c=p[(size_t)y * D.w + (int)x]; if (c >> 24) A.col[0] = unpremul(c) | 0xff000000; ui_dirty(); } }
 static void ras_down(float x, float y, float p) {
   int t=A.tool; V v={x,y};
   if(r_polygon() && t==T_LASSO && A.polygon) {

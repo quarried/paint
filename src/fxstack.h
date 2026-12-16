@@ -65,8 +65,17 @@ typedef struct {
   size_t count;
   u32 gen,age;
   Adjust *fx;
+  R bounds;
 } FilterCache;
 static FilterCache fx_cache[8];
+static R fx_bounds(const Cel *c) {
+  FR(i,LEN(fx_cache))if(fx_cache[i].result==c) {
+    R *r=&fx_cache[i].bounds;
+    if(r->x0<0)*r=r_bounds(c);
+    return *r;
+  }
+  return r_bounds(c);
+}
 static u32 fx_age;
 static size_t fx_bytes;
 static void fx_evict(FilterCache *p) {
@@ -131,6 +140,6 @@ static Cel *fx_resolve(Layer *L,int lo,int j,float f,const Cel *src,const Adjust
     fx_evict(o);
   }
   FilterCache *e=fx_oldest();fx_evict(e);
-  *e=(FilterCache){l,key,out,f,D.w,D.h,n,count,gen,++fx_age,copy};
+  *e=(FilterCache){l,key,out,f,D.w,D.h,n,count,gen,++fx_age,copy,{.x0=-1}};
   return fx_bytes+=count,out;
 }
