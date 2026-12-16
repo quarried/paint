@@ -1,0 +1,370 @@
+typedef struct { int w,h; u32 *p; } Fx;
+static inline float fx_sat(float a) { return CL(a,0.f,1.f); }
+static inline float fx_smooth(float a) { a=fx_sat(a);return a*a*(3-2*a); }
+static inline F4 fx_straight(F4 u) { return u*(255/MAX(u[3],1.f)); }
+static inline F4 fx_color(F4 v,float a) {
+  v=r_min(r_all(255),r_max(v,r_all(0)))*(a/255);v[3]=a;return v;
+}
+static inline F4 fx_get(Fx s,int x,int y) {
+  return r_in(s.p[CL(y,0,s.h-1)*s.w+CL(x,0,s.w-1)]);
+}
+static inline F4 fx_sample(Fx s,float x,float y) {
+  x=CL(x,0,s.w-1);y=CL(y,0,s.h-1);
+  int i=x,j=y,l=i<s.w-1,k=j<s.h-1?s.w:0;
+  const u32 *p=s.p+j*s.w+i;
+  x-=i;y-=j;
+  return (r_in(*p)*(1-x)+r_in(p[l])*x)*(1-y)+(r_in(p[k])*(1-x)+r_in(p[k+l])*x)*y;
+}
+static int fx_blur(Fx s,float r) {
+  if (r<=0) return 1;
+  int w=s.w,h=s.h,n=MAX(w,h);
+  F4 *a=malloc(2*n*sizeof(F4));
+  u32 *p=s.p,*t=malloc((size_t)w*h*4);
+  if (!a || !t) return free(a),free(t),0;
+  r=sqrtf(r*r+.25f)-.5f;
+  FR(pass,2) {
+    FR(y,h) {
+      FR(x,w) a[x]=r_in(p[y*w+x]);
+      r_box(a+n,a,w,1,r),r_box(a,a+n,w,1,r),r_box(a+n,a,w,1,r);
+      FR(x,w) t[x*h+y]=r_out(a[n+x]);
+    }
+    int j=w;w=h,h=j;
+    u32 *tmp=p;p=t,t=tmp;
+  }
+  return free(a),free(t),1;
+}
+static int fx_motion(Fx s,int radial,float a,float b,float c) {
+  if (a<=0) return 1;
+  int w=s.w,h=s.h,n=2;
+  float length=radial?a*MAX(w,h):a*160;
+  while (n<128 && n<length)n*=2;
+  float dx=cosf(b*3.14159265f)*length,dy=sinf(b*3.14159265f)*length;
+  float cx=(w-1)*(.5f+.5f*b),cy=(h-1)*(.5f+.5f*c);
+  u32 *p=s.p,*t=malloc((size_t)w*h*4);
+  if (!t)return 0;
+  for(;n>=2;n/=2) {
+    float k=radial?1-powf(.4f,a/n):.5f/n;
+    FR(y,h) FR(x,w) {
+      int j=y*w+x;
+      F4 v=radial ? r_in(s.p[j])+fx_sample(s,x+(cx-x)*k,y+(cy-y)*k) :
+        fx_sample(s,x-dx*k,y-dy*k)+fx_sample(s,x+dx*k,y+dy*k);
+      t[j]=r_out(v*.5f);
+    }
+    u32 *tmp=s.p;s.p=t,t=tmp;
+  }
+  if(s.p!=p)memcpy(p,s.p,(size_t)w*h*4),t=s.p;
+  return free(t),1;
+}
+static void fx_mosaic(Fx s,int left,int top,int dx,int dy) {
+  for(int y=-top%dy;y<s.h;y+=dy)for(int x=-left%dx;x<s.w;x+=dx){
+    int x0=MAX(x,0),x1=MIN(x+dx,s.w),y0=MAX(y,0),y1=MIN(y+dy,s.h);
+    F4 sum=r_all(0);
+    for (int j=y0;j<y1;j++)for(int i=x0;i<x1;i++)sum+=r_in(s.p[j*s.w+i]);
+    u32 p=r_out(sum*(1.f/((x1-x0)*(y1-y0))));
+    for (int j=y0;j<y1;j++)for(int i=x0;i<x1;i++)s.p[j*s.w+i]=p;
+  }
+}
+static int fx_median(Fx s,int r) {
+  int w=s.w,h=s.h;
+  u32 *out=malloc((size_t)w*h*4);
+  if(!out)return 0;
+  FR(y,h) {
+    u8 hist[4][272]={0};
+    for(int i=-r;i<w+r;i++) {
+      int x0=CL(i-2*r-1,0,w-1),x1=CL(i,0,w-1);
+      for(int j=MAX(y-r,0);j<=MIN(y+r,h-1);j++) {
+        u32 in=s.p[j*w+x1],old=s.p[j*w+x0];
+        FR(k,4){
+          int t=CH(in,k),u=CH(old,k);
+          if(i>r) hist[k][u]--,hist[k][256+(u>>4)]--;
+          hist[k][t]++,hist[k][256+(t>>4)]++;
+        }
+      }
+      if(i<r)continue;
+      int x=i-r,mid=(2*r+1)*(MIN(y+r,h-1)-MAX(y-r,0)+1)/2;
+      u32 col=0;
+      FR(k,4) {
+        int b=0,q=mid;
+        while(q>=hist[k][256+b])q-=hist[k][256+b++];
+        b*=16;
+        while(q>=hist[k][b])q-=hist[k][b++];
+        col|=(u32)b<<(8*k);
+      }
+      out[y*w+x]=col;
+    }
+  }
+  return memcpy(s.p,out,(size_t)w*h*4),free(out),1;
+}
+static void fx_d1(float *d,int n,int stride,int inside,float *x,float *z,int *v) {
+  int k=0;
+  FR(i,n)x[i]=d[i*stride];
+  v[0]=0;z[0]=-1e20f;
+  for(int i=1;i<n;i++) {
+    float at;
+    for(;;){
+      int j=v[k];
+      at=.5f*((x[i]-x[j])/(i-j)+(i+j));
+      if (!k || at>z[k])break;
+      k--;
+    }
+    v[++k]=i,z[k]=at;
+  }
+  z[k+1]=1e20f,k=0;
+  FR(i,n){
+    while(z[k+1]<i)k++;
+    int l=i-v[k],p=MIN(i+1,n-i);
+    float u=x[v[k]]+l*l;
+    d[i*stride]=inside?MIN(u,(float)(p*p)):u;
+  }
+}
+static int fx_outline(Fx s,float size,int inside) {
+  int w=s.w,h=s.h,n=MAX(w,h);
+  float *q=malloc((size_t)n*3*4+16);
+  if (!q)return 0;
+  float *d=(float *)s.p;
+  FR(i,w*h){u32 p;memcpy(&p,d+i,4);int a=(p>>24)^(inside?255:0);d[i]=a>=128?0:1e10f;}
+  FR(y,h)fx_d1(d+y*w,w,1,inside,q,q+n,(int *)(q+2*n+2));
+  FR(x,w)fx_d1(d+x,h,w,inside,q,q+n,(int *)(q+2*n+2));
+  FR(i,w*h) {
+    float a=fx_sat(size+.5f-sqrtf(d[i]));
+    u32 p=(u32)(a*255+.5f)<<24;
+    memcpy(d+i,&p,4);
+  }
+  return free(q),1;
+}
+static void fx_levels(F4 *lut,R r,float amount) {
+  uint64_t hist[4][256]={0},sum=0;
+  for(int y=r.y0;y<r.y1;y++)for(int x=r.x0,e;x<r.x1;x=e){
+    e=MIN(r.x1,(x/TS+1)*TS);
+    Tile *t=r_op.src->t[y/TS*TW+x/TS];if(!t)continue;
+    u8 buf[TS];const u8 *mask=r_cov(D.sel,x,y,e-x,buf);
+    FR(i,e-x){
+      u32 p=t->px[y%TS*TS+x%TS+i];
+      int alpha=(p>>24)*mask[i];
+      if (!alpha)continue;
+      p=unpremul(p);
+      sum+=alpha;
+      FR(k,3)hist[k][CH(p,k)]+=alpha;
+      hist[3][(int)(r_lum(r_in(p))+.5f)]+=alpha;
+    }
+  }
+  FR(k,4) {
+    uint64_t s=0,c=(uint64_t)(sum*amount*.025);
+    int l=0,h=255;
+    while(l<255 && s+hist[k][l]<=c)s+=hist[k][l++];
+    s=0;while(h>0 && s+hist[k][h]<=c)s+=hist[k][h--];
+    if (l>=h)l=0,h=255;
+    FR(i,256)lut[i][k]=255*fx_sat((float)(i-l)/(h-l));
+  }
+}
+static inline float fx_rand(u32 n) {
+  n=(n^(n>>16))*0x7feb352d,n=(n^(n>>15))*0x846ca68b;
+  return (int)(n^(n>>16))*(1.f/2147483648.f);
+}
+static inline float fx_dot(float x,float y,float dx,float dy,float size) {
+  float u=(x*dx+y*dy)/size,v=(y*dx-x*dy)/size;
+  return .25f*(cosf(u*6.2831853f)+cosf(v*6.2831853f))+.5f;
+}
+static const u8 fx_rank[64]={
+   0,48,12,60, 3,51,15,63,32,16,44,28,35,19,47,31,
+   8,56, 4,52,11,59, 7,55,40,24,36,20,43,27,39,23,
+   2,50,14,62, 1,49,13,61,34,18,46,30,33,17,45,29,
+  10,58, 6,54, 9,57, 5,53,42,26,38,22,41,25,37,21};
+static int fx_map(F4 *lut,int kind,float a,float b,float c) {
+  Paint fill=A.fill;
+  if(fill.kind<P_LINEAR)fill=(Paint){.c={A.col[0],A.col[1]}};
+  fill.kind=P_LINEAR;
+  float n=MAX(2.f,roundf(64*a))-1,g=exp2f(-2*c),light=exp2f(a*5);
+  FR(i,256) {
+    float x=i*(1.f/255),y=x;
+    switch(kind) {
+      case F_BRIGHT:y=powf(fx_sat((x-.5f)*(b>0 ? 1+3*b*b+b:1+b)+.5f+a*.6f),g);break;
+      case F_CURVE:y=r_curve(x,a,b,c);break;
+      case F_INVERT:y=1-x;break;
+      case F_POSTER:y=roundf(x*n)/n;break;
+      case F_LEVELS:y=powf(fx_sat((x-a)/MAX(1.f/255,c-a)),exp2f(-2*b));break;
+      case F_EXPOSE:{
+        float z=x<=.04045f?x/12.92f:powf((x+.055f)/1.055f,2.4f);
+        z=powf(fx_sat(z*light+b*.5f),g);
+        y=z<=.0031308f?z*12.92f:1.055f*powf(z,1/2.4f)-.055f;
+        break;
+      }
+      case F_GRADMAP:
+        lut[i]=r_in(paint_at(&fill,ID,fx_sat((x-.5f)*(1+b+(b>0?2*b*b:0))+.5f+c),0));continue;
+      default:return 0;
+    }
+    lut[i]=r_all(255*y);
+  }
+  return 1;
+}
+static F4 fx_sobel(Fx s,int x,int y,int kind,float a,float b,float c,float dx,float dy) {
+  F4 u=fx_get(s,x-1,y-1),v=fx_get(s,x+1,y-1),t=fx_get(s,x-1,y+1),q=fx_get(s,x+1,y+1);
+  F4 gx=(q+v-t-u)+2*(fx_get(s,x+1,y)-fx_get(s,x-1,y));
+  F4 gy=(q+t-v-u)+2*(fx_get(s,x,y+1)-fx_get(s,x,y-1));
+  F4 m=fx_get(s,x,y),z;
+  if (kind==F_EMBOSS) {
+    float l=127.5f+(r_lum(gx)*dx+r_lum(gy)*dy)*a;
+    z=r_all(l)+(fx_straight(m)-127.5f)*c;
+  } else {
+    F4 d=gx*gx+gy*gy;
+    FR(i,3)z[i]=MIN(255.f,sqrtf(d[i])*a);
+    z=r_all(r_lum(z))*(1-c)+z*c;
+    z+=b*(255-2*z);
+  }
+  return fx_color(z,m[3]);
+}
+static void r_filt(void) {
+  int kind=r_op.kind;
+  float a=r_op.a,b=r_op.b,c=r_op.c3;
+  R r=isect(r_bounds(r_op.src),CANVAS);
+  r_restore(CANVAS),dirty(CANVAS);
+  if (empty(r)) return;
+  int stroke=kind==F_STROKE,shadow=kind==F_SHADOW,bloom=kind==F_BLOOM,blur=kind==F_BLUR;
+  int sharp=kind==F_SHARP||kind==F_UNSHARP,motion=kind==F_MOTION||kind==F_RADIAL;
+  int mosaic=kind==F_MOSAIC,median=kind==F_MEDIAN;
+  int dx=MAX(1,(int)roundf(a*96)),dy=MAX(1,(int)roundf(b*96));
+  int sx=(int)roundf(a*120),sy=(int)roundf(b*120);
+  float rad=blur||bloom?a*60:kind==F_SHARP?b*9:kind==F_UNSHARP?b*20:shadow?c*60:0;
+  int pad=(int)ceilf(3*rad);
+  if(blur||bloom||sharp)pad+=3;
+  if(blur&&rad==0)return;
+  if(stroke)pad=2+(int)roundf(a*64);
+  if(shadow)pad+=3+MAX(abs(sx),abs(sy));
+  if(mosaic)pad=MAX(dx,dy);
+  if(median)pad=MAX(1,(int)roundf(a*6));
+  if(kind==F_MOTION||kind==F_CA||kind==F_RIPPLE)pad=(int)ceilf(a*80)+3;
+  if(kind==F_SWIRL||kind==F_RADIAL)r=CANVAS;
+  int use=blur||bloom||sharp||shadow||stroke||motion||mosaic||median||kind==F_SWIRL||kind==F_RIPPLE||kind==F_CA||kind==F_EDGES||kind==F_EMBOSS;
+  r=isect(RR(r,pad),CANVAS);
+  int w=r.x1-r.x0,h=r.y1-r.y0;
+  Fx s={w,h,0};
+  if (use) {
+    Surf t=r_surf(w,h);
+    if(!t.p)return toast("Not enough memory for this effect");
+    r_tiles(r_op.src,-r.x0,-r.y0,255,0,0,&t);s.p=t.p;
+    if (mosaic) fx_mosaic(s,r.x0,r.y0,dx,dy);
+    if (bloom) FR(i,w*h) {
+      F4 z=r_in(s.p[i]);
+      float q=fx_sat((r_lum(z)-c*z[3])/(MAX(1-c,.04f)*MAX(z[3],1.f)));
+      s.p[i]=r_out(z*q);
+    }
+    if ((rad>0&&!fx_blur(s,rad)) || (stroke&&!fx_outline(s,a*64,c>.5f)) ||
+        (motion&&!fx_motion(s,kind==F_RADIAL,a,b,c)) || (median&&!fx_median(s,pad))) {
+      free(s.p);return toast("Not enough memory for this effect");
+    }
+  }
+  F4 lut[256],hue=r_hue(a*.5f),ink=r_in(premul(A.col[0]));
+  if(kind==F_AUTO)fx_levels(lut,r,a);else fx_map(lut,kind,a,b,c);
+  float co=cosf(b*3.14159265f),si=sinf(b*3.14159265f),cx=D.w*.5f,cy=D.h*.5f;
+  float levels=MAX(2.f,roundf(a*16))-1,aberr=a*80,period=6.2831853f/MAX(1.f,b*300);
+  F4 tint=r_hsl((F4){255,0,0,0},hue,0,0)/255;
+  for(int y=0;y<h;y++) for(int x=0,e;x<w;x=e){
+    int X=x+r.x0,Y=y+r.y0;
+    e=MIN(w,x+TS-X%TS);
+    u8 buf[TS];
+    const u8 *cv=r_cov(D.sel,X,Y,e-x,buf);
+    int tile=Y/TS*TW+X/TS,off=Y%TS*TS+X%TS;
+    Tile *t=r_op.src->t[tile];
+    if ((!use&&!t)||!r_any(cv,e-x))continue;
+    const u32 *src=(t?t->px:r_none)+off;
+    u32 *dst=0;
+    FR(i,e-x) {
+      if(!cv[i])continue;
+      u32 p=src[i],z=use?s.p[y*w+x+i]:0;
+      int xx=X+i;
+      F4 u=r_in(p),v=r_in(z);
+      float al=u[3];
+      if (sharp) {
+        if(!al)continue;
+        F4 d=fx_straight(u)-fx_straight(v);
+        if(kind==F_UNSHARP&&MAX(r_hi(d),-r_lo(d))<c*255)continue;
+        v=fx_color(fx_straight(u)+d*(a*3),al);
+      } else if(bloom) {
+        v*=b*2;
+        v=r_min(v,r_all(255));v=u+v-u*v*(1.f/255);
+      } else if(shadow || stroke) {
+        float op=0;
+        if(shadow) {
+          if((unsigned)(x+i-sx)<(u32)w&&(unsigned)(y-sy)<(u32)h)
+            op=(s.p[(y-sy)*w+x+i-sx]>>24)/255.f;
+        } else op=v[3]*(b/255.f);
+        v=ink*op;
+        if(stroke&&c>.5f)v=u*(1-v[3]/255)+v*(al/255);
+        else v=u+v*(1-al/255);
+      } else if(kind==F_CA) {
+        F4 red=fx_sample(s,x+i-co*aberr,y-si*aberr),blue=fx_sample(s,x+i+co*aberr,y+si*aberr);
+        v=(F4){red[0],u[1],blue[2],MAX(al,MAX(red[3],blue[3]))};
+      } else if(kind==F_SWIRL || kind==F_RIPPLE) {
+        float px=xx+.5f-cx,py=Y+.5f-cy,d=hypotf(px,py);
+        if(kind==F_SWIRL) {
+          float rr=b*hypotf(cx,cy);if(d>=rr)continue;
+          float theta=a*12.5663706f*powf(1-d/rr,.5f+3*c),cs=cosf(theta),sn=sinf(theta);
+          v=fx_sample(s,cx-.5f+px*cs+py*sn,cy-.5f+py*cs-px*sn);
+        } else {
+          float k=aberr*sinf(d*period+c*3.14159265f)/MAX(1.f,d);
+          v=fx_sample(s,x+i+px*k,y+py*k);
+        }
+      } else if(median)v=u+(v-u)*b;
+      else if(kind==F_EDGES||kind==F_EMBOSS)v=fx_sobel(s,x+i,y,kind,a,b,c,co,si);
+      else if(!use){
+        if(!al)continue;
+        F4 t=fx_straight(u);
+        float l=r_lum(t);
+        int lum=CL((int)(l+.5f),0,255);
+        switch(kind){
+          case F_HUE:v=r_hsl(t,hue,b,c);break;
+          case F_GRAY:v=r_all(l);break;
+          case F_LINEART:al*=fx_sat((1-l/255+a*.5f)*(1+4*b)),v=r_all(0);break;
+          case F_BALANCE:v=t+(F4){a,b,c,0}*(l*(255-l)*(.007843137f));break;
+          case F_VIBRANCE:v=l+(t-l)*MAX(0,1+a*(1-(r_hi(t)-r_lo(t))/255)*1.6f+b);break;
+          case F_THRESHOLD:v=r_all((b>0?fx_smooth(.5f+(l/255-a)/b):l>=a*255)*255);break;
+          case F_GRADMAP:{
+            F4 g=lut[lum];v=t+(g-t)*a;al*=1-a+a*(g[3]/255);break;
+          }
+          case F_TINT:{
+            float gray=l*(1-fabsf(c))+255*MAX(c,0);
+            v=gray+(tint*2-1)*(b*MIN(gray,255-gray));break;
+          }
+          case F_SEPIA:{
+            F4 q={.393f*t[0]+.769f*t[1]+.189f*t[2],.349f*t[0]+.686f*t[1]+.168f*t[2],.272f*t[0]+.534f*t[1]+.131f*t[2],0};
+            v=t+(q-t)*a;break;
+          }
+          case F_GRAIN:{
+            u32 id=(u32)(Y*D.w+xx)+((u32)roundf(c*100))*0x9e3779b9u;
+            float g=fx_rand(id);
+            v=t;FR(j,3)v[j]+=a*127*(g*(1-b)+b*fx_rand(id+(j+1)*0x91e10da5u));break;
+          }
+          case F_HALFTONE:{
+            float size=MAX(a*64,1.f),q=fx_dot(xx+.5f,Y+.5f,co,si,size);
+            v=r_all(255*fx_sat(.5f+(l/255-q)*(1+c*size)));break;
+          }
+          case F_DITHER:{
+            float q=((fx_rank[(Y&7)*8+(xx&7)]+.5f)/64-.5f)*b;
+            v=l+(t-l)*c;
+            FR(k,3)v[k]=roundf(v[k]*(levels/255)+q)*(255/levels);
+            break;
+          }
+          case F_VIGNETTE:{
+            float d=hypotf((xx+.5f)/cx-1,(Y+.5f)/cy-1)*.70710678f;
+            float g=a*fx_smooth((d-b)/MAX(c,.001f)+.5f);
+            v=t*(1-fabsf(g))-255*MIN(g,0);break;
+          }
+          default: {
+            v=t;
+            FR(k,3) {
+              int ix=CL((int)(t[k]+.5f),0,255);
+              v[k]=kind==F_AUTO ? lut[ix][3]+b*(lut[ix][k]-lut[ix][3]):lut[ix][k];
+            }
+          }
+        }
+        v=fx_color(v,al);
+      }
+      if(LY.alock)v=fx_color(fx_straight(v),u[3]);
+      u32 out=r_out(u+(v-u)*(cv[i]/255.f));
+      if(out==p)continue;
+      if(!dst)dst=tile_own(r_op.c,X/TS,Y/TS)+off;
+      dst[i]=out;
+    }
+  }
+  free(s.p);
+}

@@ -1,0 +1,1276 @@
+typedef float F4 __attribute__((vector_size(16))); typedef int I4 __attribute__((vector_size(16))); typedef u8 B4 __attribute__((vector_size(4)));
+typedef float Pen __attribute__((vector_size(32)));
+enum { PEN_X, PEN_Y, PEN_P, PEN_DWELL, PEN_TILT, PEN_LEAN, PEN_TWIST };
+#define R_PUSH(p, n, ...) ((n) & ((n) - 1) ? (void)0 : (void)((p) = realloc(p, sizeof *(p) * (size_t)((n) ? 2 * (n) : 1))), (p)[(n)++] = (__VA_ARGS__))
+#define RR(r, g) ((R){(r).x0 - (g), (r).y0 - (g), (r).x1 + (g), (r).y1 + (g)})
+#define CANVAS ((R){0, 0, D.w, D.h})
+enum { O_NONE, O_STROKE, O_SEL, O_GRAD, O_PICK, O_XF, O_FILT };
+static struct {
+  int k, tool, mods, ctx[3], hist, stale;
+  Cel *src, *c; M m, mi;
+  V p0, p1, q[4], q0[4]; int h; R box, last; u32 *img, *sim;
+  int kind; float a, b, c3;
+} r_op;
+static void r_flush(void), r_insert(int at, Layer l); static Layer r_layer(int kind, int depth);
+
+static inline F4 r_all(float a) { return (F4){a, a, a, a}; }
+static inline F4 r_in(u32 c) { B4 b; memcpy(&b, &c, 4); return __builtin_convertvector(b, F4); }
+static inline F4 r_pick(I4 m, F4 a, F4 b) { return (F4)((m & (I4)a) | (~m & (I4)b)); }
+static inline F4 r_min(F4 a, F4 b) { return r_pick(a < b, a, b); }
+static inline F4 r_max(F4 a, F4 b) { return r_pick(a > b, a, b); }
+static inline u32 r_out(F4 v) { B4 b = __builtin_convertvector(__builtin_convertvector(r_min(r_max(v, r_all(0)), r_all(255)) + .5f, I4), B4); u32 c; memcpy(&c, &b, 4); return c; }
+static inline float r_hi(F4 v) { return MAX(v[0], MAX(v[1], v[2])); }
+static inline float r_lo(F4 v) { return MIN(v[0], MIN(v[1], v[2])); }
+static inline float r_lum(F4 v) { return v[0] * .299f + v[1] * .587f + v[2] * .114f; }
+static inline int r_div(int a, int b) { return (a >= 0 ? a : a - b + 1) / b; }
+static void *r_dup(const void *p, size_t n) { return p && n ? memcpy(malloc(n), p, n) : 0; }
+static int r_int(M m) { return fabsf(m.a - 1) + fabsf(m.b) + fabsf(m.c) + fabsf(m.d - 1) + fabsf(m.e - roundf(m.e)) + fabsf(m.f - roundf(m.f)) < 1e-4f; }
+static R r_vbox(const V *p, int n) {
+  V a = p[0], b = a; FR(i, n) a.x = MIN(a.x, p[i].x), a.y = MIN(a.y, p[i].y), b.x = MAX(b.x, p[i].x), b.y = MAX(b.y, p[i].y);
+  return (R){(int)floorf(CL(a.x, -1e6f, 1e6f)), (int)floorf(CL(a.y, -1e6f, 1e6f)), (int)ceilf(CL(b.x, -1e6f, 1e6f)), (int)ceilf(CL(b.y, -1e6f, 1e6f))};
+}
+static R r_bbox(M m, R r) { V p[4] = {app(m, (V){r.x0, r.y0}), app(m, (V){r.x1, r.y0}), app(m, (V){r.x1, r.y1}), app(m, (V){r.x0, r.y1})}; return r_vbox(p, 4); }
+
+static int r_ntile, r_has;
+#define GRID(c) ((u32)(uintptr_t)(c)->t[-1])
+static Tile **r_grid(void) { Tile **t = calloc(TW * TH + 1, sizeof *t); t[0] = (Tile *)(uintptr_t)(TW | TH << 16); return t + 1; }
+static void r_drop(Tile *t) { if (t && !--t->rc) free(t), r_ntile--; }
+static Tile *r_ref(Tile *t) { if (t) t->rc++; return t; }
+static Cel *cel_new(void) { Cel *c = calloc(1, sizeof *c); c->rc = 1, c->t = r_grid(); return c; }
+static void cel_free(Cel *c) {
+  if (!c || --c->rc) return;
+  u32 g = GRID(c); FR(i, (int)((g & 65535) * (g >> 16))) r_drop(c->t[i]);
+  FR(i, c->ns) free(c->s[i].n);
+  free(c->t - 1), free(c->s), free(c);
+}
+static Cel *r_clone(const Cel *o) {
+  Cel *c = cel_new(); int w = GRID(o) & 65535, h = GRID(o) >> 16;
+  FR(y, MIN(h, TH)) FR(x, MIN(w, TW)) c->t[y * TW + x] = r_ref(o->t[y * w + x]);
+  c->s = r_dup(o->s, sizeof(Shape) * o->ns), c->ns = o->ns;
+  FR(i, c->ns) c->s[i].n = r_dup(c->s[i].n, sizeof(Node) * c->s[i].nn);
+  return c;
+}
+static Cel *cel_ref(Cel *c) { if (c && GRID(c) != (u32)(TW | TH << 16)) return r_clone(c); if (c) c->rc++; return c; }
+static Cel *cel_own(Key *k) {
+  if (!k->c) k->c = cel_new();
+  else if (k->c->rc > 1 || GRID(k->c) != (u32)(TW | TH << 16)) { Cel *o = k->c; k->c = r_clone(o), cel_free(o); }
+  return k->c;
+}
+static u32 *tile_own(Cel *c, int tx, int ty) {
+  Tile **p = c->t + ty * (GRID(c) & 65535) + tx, *o = *p;
+  if (o && o->rc == 1) return o->px;
+  Tile *t = o ? malloc(sizeof *t) : calloc(1, sizeof *t);
+  if (o) memcpy(t->px, o->px, sizeof t->px), o->rc--;
+  return t->rc = 1, r_ntile++, *p = t, t->px;
+}
+
+#define SELH(s) ((int *)(s) - 4)
+static int r_serial;
+static u8 *r_mask(const u8 *from) { size_t n = (size_t)D.w * D.h; int *h = from ? malloc(16 + n) : calloc(16 + n, 1); h[0] = 1, h[1] = ++r_serial; if (from) memcpy(h + 4, from, n); return (u8 *)(h + 4); }
+static void r_unmask(u8 *s) { if (s && !--*SELH(s)) free(SELH(s)); }
+
+enum { R_UNDO = 100, R_TILES = 49152 };
+static u32 r_seq, r_saved;
+static int doc_modified(void) { return D.rev != r_saved; }
+static Doc r_h[R_UNDO]; static int r_pos, r_top;
+static Layer r_lcopy(const Layer *o) { Layer l = *o; if (l.mask) ++*SELH(l.mask); l.k = r_dup(o->k, sizeof(Key) * o->nk); FR(i, l.nk) if (l.k[i].c) l.k[i].c->rc++; return l; }
+static void r_lfree(Layer *l) { r_unmask(l->mask), l->mask = 0; FR(i, l->nk) cel_free(l->k[i].c); free(l->k), l->k = 0, l->nk = 0; }
+static void doc_free(Doc *d) {
+  if (d->timing && !--d->timing->rc) free(d->timing);
+  FR(i, d->ns) { FR(j, d->s[i].nl) r_lfree(d->s[i].l + j); free(d->s[i].l); }
+  free(d->s), r_unmask(d->sel), *d = (Doc){0};
+}
+static Doc doc_copy(Doc *o) {
+  Doc d = *o; d.s = r_dup(o->s, sizeof(Sym) * o->ns);
+  FR(i, d.ns) { Sym *s = d.s + i; s->l = r_dup(s->l, sizeof(Layer) * s->nl); FR(j, s->nl) s->l[j] = r_lcopy(s->l + j); }
+  if (d.timing) d.timing->rc++;
+  if (d.sel) ++*SELH(d.sel);
+  return d;
+}
+static void undo_push(void) {
+  ras_commit();
+  while (r_top > r_pos) doc_free(r_h + --r_top);
+  while (r_pos && (r_pos == R_UNDO || (r_ntile > R_TILES && r_pos > 2))) doc_free(r_h), memmove(r_h, r_h + 1, sizeof *r_h * --r_pos);
+  memcpy(D.name, A.file, sizeof D.name), r_h[r_pos++] = doc_copy(&D), r_top = r_pos, D.rev = ++r_seq;
+}
+static void r_swap(int i) { f_finish(); Doc t = r_h[i]; memcpy(D.name, A.file, sizeof D.name), r_h[i] = D, D = t, memcpy(A.file, D.name, sizeof D.name), f_gen++, r_has = 0, A.play = 0, A.sym = MIN(A.sym, D.ns - 1), dirty_all(); }
+static void undo(void) { if (r_op.k) ras_cancel(); else if (r_pos) r_swap(--r_pos); }
+static void redo(void) { if (r_op.k) ras_commit(); if (r_pos < r_top) r_swap(r_pos++); }
+static void r_rollback(void) { doc_free(&D), D = r_h[--r_pos], r_top = r_pos, f_gen++, dirty_all(); }
+
+static void doc_new(int w, int h) {
+  ras_commit(), doc_free(&D), A.source_set = 0;
+  D = (Doc){.w = MAX(1, w), .h = MAX(1, h), .fps = 24, .bg = 0xffffffff, .s = calloc(1, sizeof(Sym)), .ns = 1};
+  A.sym_c = (V){D.w * .5f, D.h * .5f}, strcpy(CS.name, "Scene 1"), CS.nf = 1, r_insert(0, r_layer(L_RASTER, 0)), dirty_all();
+}
+
+static Key *key_at(Layer *l, int f) { int a = 0, b = l->nk; while (a < b) { int m = (a + b) / 2; if (l->k[m].f <= f) a = m + 1; else b = m; } return a ? l->k + a - 1 : 0; }
+static int r_editable(void) {
+  if (D.lay < 0 || D.lay >= CS.nl || LY.kind == L_FOLDER) return 0;
+  for (int i = D.lay, d = 999; i < CS.nl; i++) if (CS.l[i].depth < d) { d = CS.l[i].depth; if (!CS.l[i].vis || CS.l[i].lock) return 0; }
+  return 1;
+}
+static Key *key_cur(void) {
+  if (!r_editable()) return 0;
+  Key *k = key_at(&LY, D.f);
+  if (!k) GROW(LY.k, LY.nk), memmove(LY.k + 1, LY.k, sizeof(Key) * LY.nk++), k = LY.k, *k = (Key){.m = ID, .alpha = 1};
+  if (!k->c) k->c = cel_new();
+  return k;
+}
+
+static F4 r_setlum(F4 c, float l) {
+  c += l - r_lum(c); float n = r_lo(c), x = r_hi(c);
+  if (n < 0) c = l + (c - l) * (l / (l - n));
+  return x > 1 ? l + (c - l) * ((1 - l) / (x - l)) : c;
+}
+static F4 r_setsat(F4 c, float s) { float n = r_lo(c), x = r_hi(c); return x > n ? (c - n) * (s / (x - n)) : r_all(0); }
+static void r_blend(u32 *restrict d, const u32 *restrict s, int n, int op, int mode, int lock) {
+  if (op <= 0) return;
+  if (mode == B_PASS) mode = 0;
+  if (!mode && !lock) { if (op > 254) FR(i, n) d[i] = over(d[i], s[i]); else FR(i, n) d[i] = over(d[i], scale8(s[i], op)); return; }
+  FR(i, n) if (s[i] >> 24) {
+    F4 S = r_in(s[i]) * (op / 65025.f), B = r_in(d[i]) * (1 / 255.f), X; float a = S[3], b = B[3], ab = a * b; F4 k = B * (1 - a);
+    switch (mode) {
+    case B_NORMAL: X = k + S * b; break;
+    case B_MULTIPLY: X = k + S * B; break;
+    case B_SCREEN: X = B + S * b - S * B; break;
+    case B_OVERLAY: X = k + r_pick(2 * B < b, 2 * S * B, ab - 2 * (b - B) * (a - S)); break;
+    case B_HARD: X = k + r_pick(2 * S < a, 2 * S * B, ab - 2 * (b - B) * (a - S)); break;
+    case B_LUMI: X = k + r_min(r_all(ab), B*a + S*b); break;
+    case B_SHADE: X = k + r_max(r_all(0), B*a + S*b - ab); break;
+    case B_LUMISHADE: X = k + r_max(r_all(0), r_min(r_all(ab), B*a + b*(2*S - a))); break;
+    case B_EXCLUDE: X = B + S*b - 2*S*B; break;
+    case B_SUB: X = k + r_max(r_all(0), B*a - S*b); break;
+    case B_PIN: X = k + r_pick(2*S < a, r_min(B*a, 2*S*b), r_max(B*a, b*(2*S - a))); break;
+    case B_HMIX: X = k + r_pick((B*a + S*b > ab + 1e-7f) | (B >= b), r_all(ab), r_all(0)); break;
+    case B_DARKER: case B_LIGHTER: {
+      int lighter = r_lum(B) * a < r_lum(S) * b;
+      X = k + (lighter == (mode == B_LIGHTER) ? S*b : B*a);
+    } break;
+    case B_DARKEN: X = k + r_min(S * b, B * a); break;
+    case B_LIGHTEN: X = k + r_max(S * b, B * a); break;
+    case B_DIFF: X = k + r_max(S * b, B * a) - r_min(S * b, B * a); break;
+    default: {
+      F4 s1 = S / a, b1 = B / MAX(b, 1e-6f);
+      F4 v;
+      if (mode == B_DODGE || mode == B_DIVIDE) v = r_min(r_all(1), b1 / r_max(mode == B_DIVIDE ? s1 : 1 - s1, r_all(1e-7f)));
+      else if (mode == B_BURN) v = 1 - r_min(r_all(1), (1 - b1) / r_max(s1, r_all(1e-7f)));
+      else if (mode == B_VIVID) {
+        v = r_pick(2*s1 < 1, 1 - r_min(r_all(1), (1-b1) / r_max(2*s1, r_all(1e-7f))), r_min(r_all(1), b1 / r_max(2*(1-s1), r_all(1e-7f))));
+        v = r_pick((S <= 0) | (S >= a), s1, v);
+      }
+      else if (mode == B_SOFT) {
+        F4 g = {sqrtf(b1[0]), sqrtf(b1[1]), sqrtf(b1[2]), 1};
+        g = r_pick(b1 < .25f, ((16*b1-12)*b1+4)*b1, g);
+        v = b1 + (2*s1-1) * r_pick(s1 < .5f, b1*(1-b1), g-b1);
+      } else if (mode == B_LIGHT) v = r_setlum(b1, r_lum(s1));
+      else v = r_setlum(mode == B_HUE ? r_setsat(s1, r_hi(b1) - r_lo(b1)) : mode == B_SAT ? r_setsat(b1, r_hi(s1) - r_lo(s1)) : s1, r_lum(b1));
+      X = k + ab * v;
+    } }
+    if (!lock) X += S * (1 - b);
+    X[3] = lock ? b : a + b - ab, d[i] = r_out(X * 255);
+  }
+}
+
+static Surf r_surf(int w, int h) { w = MAX(w, 1), h = MAX(h, 1); return (Surf){calloc((size_t)w * h, 4), w, h, {0, 0, w, h}}; }
+static R r_clip(const Surf *s) { return isect(s->clip, (R){0, 0, s->w, s->h}); }
+static struct { u32 *p; size_t cap; } *r_pool; static int r_npool, r_open;
+static Surf r_push(int w, int h) {
+  size_t n = (size_t)w * h; if (r_open == r_npool) { GROW(r_pool, r_npool); memset(r_pool + r_npool++, 0, sizeof *r_pool); }
+  if (n > r_pool[r_open].cap) free(r_pool[r_open].p), r_pool[r_open].p = malloc(4 * (r_pool[r_open].cap = n));
+  return (Surf){memset(r_pool[r_open++].p, 0, 4 * n), w, h, {0, 0, w, h}};
+}
+static Surf r_tmp(const Surf *o, M *m) { R c = r_clip(o); *m = mul((M){1, 0, 0, 1, -c.x0, -c.y0}, *m); return r_push(c.x1 - c.x0, c.y1 - c.y0); }
+static void r_put(Surf *t, Surf *o, int op, int mode, int lock) { R c = r_clip(o); for (int y = c.y0; y < c.y1; y++) r_blend(o->p + (size_t)y * o->w + c.x0, t->p + (size_t)(y - c.y0) * t->w, c.x1 - c.x0, op, mode, lock); r_open--; }
+static void r_tiles(const Cel *c, int dx, int dy, int op, int mode, int lock, Surf *o) {
+  int gw = GRID(c) & 65535; R b = isect(r_clip(o), (R){dx, dy, dx + gw * TS, dy + (int)(GRID(c) >> 16) * TS});
+  for (int y = b.y0; y < b.y1; y++) for (int x = b.x0, e; x < b.x1; x = e) {
+    int tx = (x - dx) / TS; const Tile *t = c->t[(y - dy) / TS * gw + tx]; e = MIN(b.x1, dx + (tx + 1) * TS);
+    if (t) r_blend(o->p + (size_t)y * o->w + x, t->px + (y - dy) % TS * TS + (x - dx) % TS, e - x, op, mode, lock);
+  }
+}
+static u32 *r_flat(const Cel *c, R b) { Surf s = r_surf(b.x1 - b.x0, b.y1 - b.y0); return r_tiles(c, -b.x0, -b.y0, 255, 0, 0, &s), s.p; }
+static void r_stamp(Cel *c, const Surf *s, int X, int Y, int op, int mode, int lock) {
+  R b = isect(CANVAS, (R){X, Y, X + s->w, Y + s->h});
+  for (int y = b.y0; y < b.y1; y++) for (int x = b.x0, e; x < b.x1; x = e) {
+    const u32 *p = s->p + (size_t)(y - Y) * s->w + x - X; u32 any = 0; e = MIN(b.x1, (x / TS + 1) * TS);
+    FR(i, e - x) any |= p[i];
+    if (any) r_blend(tile_own(c, x / TS, y / TS) + y % TS * TS + x % TS, p, e - x, op, mode, lock);
+  }
+}
+static void cel_blit(Cel *c, const Img *m, int x, int y) {
+  Surf s = r_surf(m->w, 1); FR(j, m->h) if (y + j >= 0 && y + j < D.h) { FR(i, m->w) s.p[i] = premul(m->p[(size_t)j * m->w + i]); r_stamp(c, &s, x, y + j, 255, 0, 0); }
+  free(s.p);
+}
+static R r_bounds(const Cel *c) {
+  R b = {0}; int gw = GRID(c) & 65535;
+  FR(i, gw * (int)(GRID(c) >> 16)) if (c->t[i]) {
+    int X = i % gw * TS, Y = i / gw * TS;
+    if (!empty(b) && X >= b.x0 && Y >= b.y0 && X + TS <= b.x1 && Y + TS <= b.y1) continue;
+    FR(y, TS) { const u32 *p = c->t[i]->px + y * TS; int l = 0, r = TS; while (l < r && !p[l]) l++; while (r > l && !p[r - 1]) r--; if (l < r) b = join(b, (R){X + l, Y + y, X + r, Y + y + 1}); }
+  }
+  return b;
+}
+static inline F4 r_texel(const u32 *s, int w, float u, float v) {
+  int i = (int)u, j = (int)v; const u32 *p = s + (size_t)j * w + i; if (!(p[0] | p[1] | p[w] | p[w + 1])) return r_all(0);
+  u -= i, v -= j; return (r_in(p[0]) * (1 - u) + r_in(p[1]) * u) * (1 - v) + (r_in(p[w]) * (1 - u) + r_in(p[w + 1]) * u) * v;
+}
+static u32 *r_halve(const u32 *s, int *pw, int *ph, int a, int c) {
+  int w = *pw, h = *ph, W = *pw = ((w + a) >> a) + 2, H = *ph = ((h + c) >> c) + 2; u32 *t = calloc((size_t)W * H, 4); float k = 1.f / ((1 + a) * (1 + c));
+  FR(y, H - 2) FR(x, W - 2) { F4 v = r_all(0); for (int j = y << c; j < MIN(h, (y + 1) << c); j++) for (int i = x << a; i < MIN(w, (x + 1) << a); i++) v += r_in(s[(size_t)j * w + i]); t[(size_t)(y + 1) * W + x + 1] = r_out(v * k); }
+  return t;
+}
+static void r_warp(const u32 *s, int w, int h, const float *hm, float sx, float sy, float alpha, Surf *o, R b) {
+  float q[9]; u32 *own = 0, *t; memcpy(q, hm, sizeof q), b = isect(b, r_clip(o));
+  for (int a, c; a = sx > 1.5f && w > 8, c = sy > 1.5f && h > 8, a || c; sx /= 1 + a, sy /= 1 + c) {
+    FR(i, 3) q[i] = q[i] / (1 + a) + q[6 + i], q[3 + i] = q[3 + i] / (1 + c) + q[6 + i];
+    t = r_halve(s, &w, &h, a, c), free(own), s = own = t;
+  }
+  for (int y = b.y0; y < b.y1; y++) for (int x = b.x0; x < b.x1; x++) {
+    float X = x + .5f, Y = y + .5f, z = q[6] * X + q[7] * Y + q[8], u, v; u32 *d = o->p + (size_t)y * o->w + x;
+    if (z > 1e-6f && (u = (q[0] * X + q[1] * Y + q[2]) / z - .5f) >= 0 && (v = (q[3] * X + q[4] * Y + q[5]) / z - .5f) >= 0 && u < w - 1 && v < h - 1) *d = over(*d, r_out(r_texel(s, w, u, v) * alpha));
+  }
+  free(own);
+}
+static void cel_draw(Cel *c, M m, float alpha, Surf *o) {
+  if (r_int(m)) { r_tiles(c, (int)roundf(m.e), (int)roundf(m.f), (int)(alpha * 255 + .5f), 0, 0, o); return; }
+  M i = inv(m); float sx = hypotf(i.a, i.c), sy = hypotf(i.b, i.d); R u = {0}, clip = r_clip(o); int gw = GRID(c) & 65535;
+  if (i.a * i.d == i.b * i.c || empty(clip)) return;
+  FR(j, gw * (int)(GRID(c) >> 16)) if (c->t[j]) u = join(u, (R){j % gw * TS, j / gw * TS, j % gw * TS + TS, j / gw * TS + TS});
+  u = isect(u, RR(r_bbox(i, clip), 4 + 4 * (int)MAX(sx, sy))); if (empty(u)) return;
+  R b = RR(u, 1); Surf s = r_push(b.x1 - b.x0, b.y1 - b.y0); r_tiles(c, -b.x0, -b.y0, 255, 0, 0, &s);
+  r_warp(s.p, s.w, s.h, (float[]){i.a, i.c, i.e - b.x0, i.b, i.d, i.f - b.y0, 0, 0, 1}, sx, sy, alpha, o, r_bbox(m, b)), r_open--;
+}
+
+static int r_onion;
+static void r_stack(Layer *L, int lo, int hi, float f, M m, Surf *o);
+static void r_base(Layer *L, int lo, int j, float f, M m, int op, int mode, int lock, Surf *o) {
+  Layer *l = L + j; Cel *c; M k, m0 = m; float a;
+  if (l->kind == L_FOLDER) { Surf t = r_tmp(o, &m); r_stack(L, lo, j, f, m, &t), r_put(&t, o, op, mode, lock); return; }
+  if (r_onion && l->nk > 1) for (int n = r_onion, g = n; n; n--) FR(side, 2) {
+    if(A.onion_side && A.onion_side!=1+side)continue;
+    int f2 = D.f + (side ? n : -n); Key *q = key_at(l, f2); if (f2 < 0 || f2 >= CS.nf || !q || (q == key_at(l, D.f) && !q->tween)) continue;
+    M tm = m0; Surf t = r_tmp(o, &tm); u32 tint = side ? 0xff40b020 : 0xff3030f0;
+    r_onion = 0, r_base(L, lo, j, f2, tm, 255, 0, 0, &t), r_onion = g;
+    FR(i, t.w * t.h) if (t.p[i]) t.p[i] = mix(t.p[i], scale8(tint, t.p[i] >> 24), 170);
+    r_put(&t, o, (A.onion_alpha?A.onion_alpha:140) * (g - n + 1) / g, 0, 0);
+  }
+  if (!key_eval(l, f, &c, &k, &a)) return;
+  int live = !c->t; FR(i, c->ns) live |= c->s[i].kind == S_SYM;
+  m = mul(m, k), a *= op / 255.f;
+  if (!live && r_int(m)) { r_tiles(c, (int)roundf(m.e), (int)roundf(m.f), (int)(a * 255 + .5f), mode, lock, o); return; }
+  int iso = mode || lock || (c->ns && a<1); Surf t = iso ? r_tmp(o, &m) : *o;
+  if (c->ns) shapes_draw(c->s, c->ns, m, 1, f - key_at(l, (int)f)->f, &t); else cel_draw(c, m, a, &t);
+  if (iso) r_put(&t, o, c->ns?(int)(a*255+.5f):255, mode, lock);
+}
+static int r_maskval(const u8 *a, V v, int w, int h) {
+  if (!(v.x >= 0 && v.y >= 0 && v.x < w && v.y < h)) return 0;
+  float x = MAX(0, v.x - .5f), y = MAX(0, v.y - .5f); int i = (int)x, j = (int)y, n = i + 1 < w, m = j + 1 < h ? w : 0;
+  a += (size_t)j * w + i, x -= i, y -= j;
+  return (int)((*a + (a[n] - *a) * x) * (1 - y) + (a[m] + (a[m + n] - a[m]) * x) * y + .5f);
+}
+static void r_item(Layer *L, int lo, int j, float f, M m, int op, int mode, int lock, Surf *o) {
+  const u8 *mask = L[j].mhide ? 0 : L[j].mask;
+  if (L[j].kind == L_FOLDER && mode == B_PASS && !lock) {
+    if (!mask && op == 255) return r_stack(L, lo, j, f, m, o);
+    R c = r_clip(o); Surf t = r_tmp(o, &m); M k = inv(m);
+    FR(y, t.h) memcpy(t.p + y*t.w, o->p + (c.y0+y)*o->w + c.x0, 4*t.w);
+    r_stack(L, lo, j, f, m, &t);
+    FR(y, t.h) FR(x, t.w) {
+      int a = mask ? (op * r_maskval(mask, app(k, (V){x+.5f,y+.5f}), D.w,D.h) + 127)/255 : op;
+      u32 *p = o->p + (c.y0+y)*o->w + c.x0 + x; *p = mix(*p, t.p[y*t.w+x], a);
+    }
+    r_open--; return;
+  }
+  if (!mask) return r_base(L, lo, j, f, m, op, mode, lock, o);
+  Surf t = r_tmp(o, &m); M k = inv(m); r_base(L, lo, j, f, m, 255, 0, 0, &t);
+  int dx = (int)roundf(CL(k.e, -1e7f, 1e7f)), dy = (int)roundf(CL(k.f, -1e7f, 1e7f));
+  if (r_int(k) && dx >= 0 && dy >= 0 && dx <= D.w - t.w && dy <= D.h - t.h) {
+    FR(y, t.h) { u32 *p = t.p + y * t.w; const u8 *a = mask + (dy + y) * D.w + dx; FR(x, t.w) p[x] = scale8(p[x], a[x]); }
+  } else FR(y, t.h) FR(x, t.w) { u32 *p = t.p + y * t.w + x; if (*p) *p = scale8(*p, r_maskval(mask, app(k, (V){x + .5f, y + .5f}), D.w, D.h)); }
+  r_put(&t, o, op, mode, lock);
+}
+static int r_next(Layer *L, int i, int hi, int depth) { while (i < hi - 1 && L[i].depth > depth) i++; return i; }
+static void r_stack(Layer *L, int lo, int hi, float f, M m, Surf *o) {
+  int dep = hi > lo ? L[hi - 1].depth : 0;
+  for (int i = lo, j, e, q; i < hi; i = e) {
+    j = r_next(L, i, hi, dep), e = j + 1;
+    while (e < hi && L[q = r_next(L, e, hi, dep)].clip) e = q + 1;
+    Layer *l = L + j; if (!l->vis || !l->op) continue;
+    if (e == j + 1) { r_item(L, i, j, f, m, l->op, l->blend, 0, o); continue; }
+    M k = m; Surf t = r_tmp(o, &k); r_item(L, i, j, f, k, 255, 0, 0, &t);
+    for (int s = j + 1; s < e; s = q + 1) { q = r_next(L, s, e, dep); if (L[q].vis) r_item(L, s, q, f, k, L[q].op, L[q].blend, 1, &t); }
+    r_put(&t, o, l->op, l->blend, 0);
+  }
+}
+static void render_sym(int s, float f, M m, float alpha, Surf *o) {
+  static int depth; int on = r_onion;
+  if (s < 0 || s >= D.ns || depth > 7 || alpha <= 0 || empty(r_clip(o))) return;
+  int iso = s || alpha < 1;
+  Surf t = iso ? r_tmp(o, &m) : *o;
+  depth++, r_onion = 0, r_stack(D.s[s].l, 0, D.s[s].nl, f, m, &t), r_onion = on, depth--;
+  if (iso) r_put(&t, o, (int)(alpha * 255 + .5f), 0, 0);
+}
+
+static u32 *r_cv; static u8 *r_dt; static int r_cw, r_ch, r_edits, r_rev;
+static void dirty(R r) {
+  r_edits++, ui_dirty(); if (r_cw != D.w || r_ch != D.h || empty(r = isect(r, CANVAS))) return;
+  for (int y = r.y0 / TS; y <= (r.y1 - 1) / TS; y++) memset(r_dt + y * TW + r.x0 / TS, 1, (r.x1 - 1) / TS - r.x0 / TS + 1);
+}
+static void dirty_all(void) { dirty(CANVAS); }
+static int r_tint(void) { return A.tool == T_SELPEN || A.tool == T_SELERASE; }
+static const u32 *composite(void) {
+  static int was[9]; int now[9] = {D.w, D.h, D.cur, D.f, (int)D.bg, A.play ? 0 : A.onion, r_tint(),A.onion_alpha,A.onion_side}, live = 0, any = 0;
+  if (r_op.k && (r_op.ctx[0] != D.cur || r_op.ctx[1] != D.lay || r_op.ctx[2] != D.f)) ras_commit();
+  r_flush();
+  if (r_cw != D.w || r_ch != D.h) r_cv = realloc(r_cv, (size_t)D.w * D.h * 4), r_dt = realloc(r_dt, TW * TH), r_cw = D.w, r_ch = D.h, was[0] = 0;
+  if (memcmp(was, now, sizeof was)) memcpy(was, now, sizeof was), memset(r_dt, 1, TW * TH);
+  R box = {0}; FR(i, TW * TH) if (r_dt[i]) any = 1, box = join(box, (R){i % TW * TS, i / TW * TS, i % TW * TS + TS, i / TW * TS + TS});
+  if (!any) return r_cv;
+  FR(i, CS.nl) FR(j, CS.l[i].nk) { Key *k = CS.l[i].k + j; live |= k->tween || !r_int(k->m); if (k->c) FR(s, k->c->ns) live |= k->c->s[s].kind == S_SYM; }
+  FR(i, live ? 1 : TW * TH) if (live || r_dt[i]) {
+    Surf o = {r_cv, D.w, D.h, isect(CANVAS, live ? box : (R){i % TW * TS, i / TW * TS, i % TW * TS + TS, i / TW * TS + TS})}; u32 bg = premul(D.bg);
+    for (int y = o.clip.y0; y < o.clip.y1; y++) for (int x = o.clip.x0; x < o.clip.x1; x++) r_cv[(size_t)y * D.w + x] = bg;
+    r_onion = now[5], r_stack(CS.l, 0, CS.nl, D.f, ID, &o), r_onion = 0;
+    if (now[6] && D.sel) for (int y = o.clip.y0; y < o.clip.y1; y++) for (int x = o.clip.x0; x < o.clip.x1; x++) { u32 *p = r_cv + (size_t)y * D.w + x; *p = over(*p, scale8(0x80802010, D.sel[(size_t)y * D.w + x])); }
+  }
+  return r_rev++, memset(r_dt, 0, TW * TH), r_cv;
+}
+
+static const u32 r_none[TS * TS];
+static M r_keymatrix(void) {
+  Cel *c; float a; M m;
+  if (key_eval(&LY,D.f,&c,&m,&a)) return m;
+  Key *k=key_at(&LY,D.f); return k?k->m:ID;
+}
+static void r_matrix(void) { r_op.m = r_keymatrix(), r_op.mi = inv(r_op.m); }
+static int r_begin(int kind, int vec) {
+  ras_commit();
+  if (!r_editable()) return toast("This layer is locked, hidden or a folder"), 0;
+  if (LY.kind == L_VECTOR && !vec) return toast("This is a vector layer: rasterise it or pick a raster layer"), 0;
+  undo_push(); Key *k = key_cur();
+  r_op.k = kind, r_op.hist = 1, r_op.tool = A.tool, r_op.mods = A.mods, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f;
+  return r_matrix(), r_op.src = cel_ref(k->c), r_op.c = cel_own(k), 1;
+}
+static void r_restore(R b) {
+  b = isect(b, CANVAS); if (empty(b)) return;
+  for (int y = b.y0 / TS; y <= (b.y1 - 1) / TS; y++) for (int x = b.x0 / TS; x <= (b.x1 - 1) / TS; x++) { Tile **t = r_op.c->t + y * TW + x, *s = r_op.src->t[y * TW + x]; if (*t != s) r_drop(*t), *t = r_ref(s); }
+}
+static const u8 *r_cov(const u8 *mask, int x, int y, int n, u8 *buf) {
+  if (r_int(r_op.m)) {
+    x += (int)roundf(r_op.m.e), y += (int)roundf(r_op.m.f);
+    if (mask && x >= 0 && y >= 0 && y < D.h && x + n <= D.w) return mask + (size_t)y * D.w + x;
+    FR(i, n) buf[i] = y < 0 || y >= D.h || x + i < 0 || x + i >= D.w ? 0 : mask ? mask[(size_t)y * D.w + x + i] : 255;
+  } else FR(i, n) { V v = app(r_op.m, (V){x + i + .5f, y + .5f}); buf[i] = v.x < 0 || v.y < 0 || v.x >= D.w || v.y >= D.h ? 0 : mask ? mask[(size_t)v.y * D.w + (int)v.x] : 255; }
+  return buf;
+}
+static int r_any(const void *p, int n) { const u8 *b = p; u8 a = 0; FR(i, n) a |= b[i]; return a; }
+static Cel *r_lift(Cel *src, Cel *cut) {
+  Cel *c = cel_new(); u8 buf[TS];
+  FR(i, TW * TH) if (src->t[i]) {
+    u32 *d = tile_own(c, i % TW, i / TW), *e = cut ? tile_own(cut, i % TW, i / TW) : 0;
+    FR(y, TS) { const u8 *s = r_cov(D.sel, i % TW * TS, i / TW * TS + y, TS, buf); FR(x, TS) { int j = y * TS + x; d[j] = scale8(src->t[i]->px[j], s[x]); if (e) e[j] = scale8(e[j], 255 - s[x]); } }
+  }
+  return c;
+}
+
+static u8 *r_seltake(u8 *m) { if (!r_any(m, D.w * D.h)) r_unmask(m), m = 0; r_unmask(D.sel), D.sel = m; if (r_tint()) dirty_all(); return ui_dirty(), m; }
+static void r_box(F4 *d, const F4 *s, int w, int h, float r) {
+  int n = (int)r; float f = r - n, k = 1 / (2 * r + 1);
+  FR(y, h) {
+    const F4 *p = s + (size_t)y * w; F4 t = r_all(0); for (int i = -n; i <= n; i++) t += p[CL(i, 0, w - 1)];
+    FR(x, w) { const F4 *a = p + MAX(x - n - 1, 0), *b = p + MIN(x + n + 1, w - 1); d[(size_t)x * h + y] = (t + (*a + *b) * f) * k, t += *b - p[MAX(x - n, 0)]; }
+  }
+}
+static void r_gauss(F4 *p, F4 *t, int w, int h, float r, int passes) { FR(i, passes) r_box(t, p, w, h, r), r_box(p, t, h, w, r); }
+static void r_select(u8 *m, int mods) {
+  size_t n = (size_t)D.w * D.h; if (!m) return;
+  if (A.feather > 0) { F4 *p = malloc(sizeof(F4) * n * 2); FR(i, (int)n) p[i] = r_all(m[i]); r_gauss(p, p + n, D.w, D.h, A.feather * .6f, 3); FR(i, (int)n) m[i] = (u8)(p[i][0] + .5f); free(p); }
+  undo_push(); const u8 *o = D.sel; int add = mods & MOD_SHIFT, sub = mods & MOD_ALT;
+  if (o && add && sub) FR(i, (int)n) m[i] = MIN(m[i], o[i]); else if (o && add) FR(i, (int)n) m[i] = MAX(m[i], o[i]); else if (sub) FR(i, (int)n) m[i] = o ? MIN(o[i], 255 - m[i]) : 0;
+  r_seltake(m);
+}
+static void r_morph(u8 *m, int px, const u8 *lim) {
+  int w = D.w, h = D.h, x = px < 0 ? 255 : 0; u8 *t = malloc((size_t)w * h);
+  FR(i, abs(px)) {
+    memcpy(t, m, (size_t)w * h);
+    FR(y, h) {
+      u8 *d = m + (size_t)y * w; const u8 *a = t + (size_t)y * w, *u = a - (y ? w : 0), *l = a + (y < h - 1 ? w : 0);
+      FR(j, w) { int L = MAX(j - 1, 0), R_ = MIN(j + 1, w - 1), v = MAX(a[j] ^ x, MAX(MAX(u[j] ^ x, l[j] ^ x), MAX(a[L] ^ x, a[R_] ^ x))); if (i & 1) v = MAX(v, MAX(MAX(u[L] ^ x, u[R_] ^ x), MAX(l[L] ^ x, l[R_] ^ x))); d[j] = (u8)(v ^ x); }
+      if (lim) FR(j, w) d[j] = MIN(d[j], lim[(size_t)y * w + j]);
+    }
+  }
+  free(t);
+}
+static void r_selop(int op) { undo_push(); u8 *m = r_mask(op ? D.sel : 0); if (op != 2 || !D.sel) memset(m, 255, (size_t)D.w * D.h); if (op == 1 && D.sel) FR(i, D.w * D.h) m[i] = 255 - D.sel[i]; r_seltake(m); }
+static void sel_all(void) { r_selop(0); }
+static void sel_invert(void) { r_selop(1); }
+static void sel_none(void) { if (D.sel) undo_push(), r_unmask(D.sel), D.sel = 0, dirty_all(); }
+static void sel_grow(int px) { if (D.sel) { undo_push(); u8 *m = r_mask(D.sel); r_morph(m, px, 0), r_seltake(m); } }
+static u32 *r_sample(int lay) { Surf s = r_surf(D.w, D.h); if (lay < 0) render_sym(D.cur, D.f, ID, 1, &s); else r_item(CS.l, lay, lay, D.f, ID, 255, 0, 0, &s); return s.p; }
+static void sel_from_layer(void) { u32 *s = r_sample(D.lay); u8 *m = r_mask(0); FR(i, D.w * D.h) m[i] = s[i] >> 24; free(s), undo_push(), r_seltake(m); }
+static u8 *r_poly(const V *v, int n) {
+  u8 *m = r_mask(0); R b = n < 3 ? (R){0} : isect(RR(r_vbox(v, n), 1), CANVAS); if (empty(b)) return m;
+  cov_begin(b); FR(i, n) cov_line(v[i], v[(i + 1) % n]);
+  FR(y, cov.h) { const float *a = cov.a + y * (cov.w + 2); float t = 0; FR(x, cov.w) { t += a[x]; float f = fmodf(fabsf(t), 2); m[(size_t)(y + b.y0) * D.w + b.x0 + x] = (u8)((f > 1 ? 2 - f : f) * 255 + .5f); } }
+  return m;
+}
+
+static u8 *r_flood(float fx, float fy, u32 *key) {
+  int w = D.w, h = D.h, n = w * h, x = (int)fx, y = (int)fy, seed = y * w + x, src = D.lay, sp = 0;
+  if (fx < 0 || fy < 0 || x >= w || y >= h) return 0;
+  FR(i, CS.nl) if (CS.l[i].src && CS.l[i].kind != L_FOLDER) src = i;
+  if (A.alllay) src = -1;
+  u32 *s = r_sample(src), k = *key = s[seed]; u8 *dif = malloc(n), *ok = malloc(n), *m = r_mask(0), *lim = ok;
+  FR(i, n) { int d = 0; FR(c, 4) d = MAX(d, abs((int)CH(s[i], c) - (int)CH(k, c))); dif[i] = d, ok[i] = d <= A.tol ? 255 : 0; }
+  if (!A.contig) memcpy(m, ok, n);
+  else {
+    if (A.gap > 0) { lim = malloc(n), memcpy(lim, ok, n), r_morph(lim, -(A.gap + 1) / 2, 0); if (!lim[seed]) free(lim), lim = ok; }
+    int *st = malloc(sizeof(int) * n); st[sp++] = seed;
+    while (sp) {
+      int i = st[--sp], a = i, b = i, l = i - i % w; if (m[i]) continue;
+      while (a > l && lim[a - 1]) a--;
+      while (b < l + w - 1 && lim[b + 1]) b++;
+      memset(m + a, 255, b - a + 1);
+      for (int d = -w; d <= w; d += 2 * w) if (l + d >= 0 && l + d < n) for (int j = a + d, open = 0; j <= b + d; j++) { int o = lim[j] && !m[j]; if (o && !open) st[sp++] = j; open = o; }
+    }
+    free(st); if (lim != ok) r_morph(m, (A.gap + 1) / 2 + 1, ok), free(lim);
+  }
+  memcpy(ok, m, n), r_morph(ok, 1, 0);
+  FR(i, n) if (ok[i] && !m[i]) m[i] = src == D.lay ? 255 - dif[i] : 255;
+  return free(s), free(dif), free(ok), m;
+}
+static void r_fill(const u8 *mask, const Paint *p, u32 key) {
+  M g = mul(inv(p->g), r_op.m); F4 ramp[257], kc = r_in(key); u8 b0[TS], b1[TS]; Paint flat = *p; flat.kind = MIN(p->kind, P_LINEAR);
+  FR(i, 257) ramp[i] = r_in(paint_at(&flat, ID, i / 255.f, 0));
+  FR(i, TW * TH) {
+    const u32 *in = r_op.src->t[i] ? r_op.src->t[i]->px : r_none; u32 *out = 0; int X = i % TW * TS, Y = i / TW * TS;
+    FR(y, TS) {
+      const u8 *m = r_cov(mask, X, Y + y, TS, b0), *s = r_cov(D.sel, X, Y + y, TS, b1); if (!r_any(m, TS) || !r_any(s, TS)) continue;
+      if (!out) out = tile_own(r_op.c, i % TW, i / TW);
+      FR(x, TS) if (m[x] && s[x]) {
+        F4 o = r_in(in[y * TS + x]), c = ramp[0];
+        if (p->kind >= P_LINEAR) { V v = app(g, (V){X + x + .5f, Y + y + .5f}); float t = p->kind == P_LINEAR ? v.x : sqrtf(v.x * v.x + v.y * v.y); t = CL(t, 0.f, 1.f) * 255; int j = (int)t; c = ramp[j] + (ramp[j + 1] - ramp[j]) * (t - j); }
+        float a = s[x] * c[3] / 65025; c[3] = 255; if (m[x] < 255) c = o + (c - kc) * (m[x] / 255.f);
+        if (LY.alock) c = c * (o[3] / 255), c[3] = o[3];
+        out[y * TS + x] = r_out(o + (c - o) * a);
+      }
+    }
+  }
+  dirty(CANVAS);
+}
+
+typedef struct { _Alignas(16) float m[TS * TS]; float *g; F4 *c; R d; int pool; } Sk;
+enum { SYM_MAX = 64 };
+typedef struct {
+  const Brush *b; const Tip *grain; Surf *out; R box; int tool, gw, gh, mix, buf, lock, n, nlog, nhand, nsnap, ncopy, redo, dx, dy; u32 seed, rng;
+  Sk **t; Pen raw, sm, last, mid, pos, start, wait, *log, *hand, *snap; F4 ink, load[SYM_MAX]; M copy[SYM_MAX]; float k, ia, dist, len, ang, rest; V still, anchor, grab, cell, held, origin; u8 *sel, *mask;
+} Stroke;
+static Stroke sk; static Pen r_end0;
+static Sk *r_spare[4][16]; static int r_nspare[4];
+
+static float r_rnd(void) { sk.rng ^= sk.rng << 13, sk.rng ^= sk.rng >> 17, sk.rng ^= sk.rng << 5; return (sk.rng >> 8) / 16777216.f; }
+static float r_jit(float amount) { return amount > 0 ? amount * r_rnd() : 0; }
+static F4 r_hue(float turns) { float c = cosf(turns * 6.2831853f), s = sinf(turns * 6.2831853f) * .57735027f, t = (1 - c) / 3; return (F4){c + t, t - s, t + s, 0}; }
+static F4 r_hsl(F4 v, F4 k, float sat, float light) {
+  float hi = r_hi(v), lo = r_lo(v), g = (hi + lo) / 2; v = (F4){v[0] * k[0] + v[1] * k[1] + v[2] * k[2], v[0] * k[2] + v[1] * k[0] + v[2] * k[1], v[0] * k[1] + v[1] * k[2] + v[2] * k[0], 0};
+  float h = r_hi(v), l = r_lo(v); if (h > l) v = (v - l) * ((hi - lo) / (h - l)) + lo;
+  return r_max(r_all(0), r_min(r_all(255), (g + (v - g) * (1 + sat + MAX(sat, 0) * 2)) * (1 - fabsf(light)) + MAX(light, 0) * 255));
+}
+
+typedef struct { int id, sh, n, w[12], h[12], tw, th; float cx[12], cy[12]; u32 *p[12]; } Pyr;
+static const Pyr *r_tip(int id, float size) {
+  static Pyr cache[16]; static int next; const Tip *t = tip_get(id); int sh = 0; if (!t) return 0;
+  while (MAX(t->w, t->h) >> (sh + 1) >= size) sh++;
+  FR(i, LEN(cache)) if (cache[i].n && cache[i].id == id && cache[i].sh == sh) return cache + i;
+  Pyr *y = cache + next++ % LEN(cache); FR(i, y->n) free(y->p[i]);
+  int w = ((t->w - 1) >> sh) + 3, h = ((t->h - 1) >> sh) + 3; F4 *a = calloc((size_t)w * h, sizeof *a); float k = 1.f / (1 << sh);
+  *y = (Pyr){id, sh, 1, {w}, {h}, t->w, t->h, {t->w * k / 2 + 1}, {t->h * k / 2 + 1}, {malloc((size_t)w * h * 4)}};
+  FR(j, t->h) FR(i, t->w) a[(size_t)((j >> sh) + 1) * w + (i >> sh) + 1] += t->c ? r_in(t->c[(size_t)j * t->w + i]) : r_all(t->a[(size_t)j * t->w + i]);
+  FR(i, w * h) y->p[0][i] = r_out(a[i] * (k * k));
+  for (free(a); y->n < 12 && MAX(w, h) > 6; y->n++) y->p[y->n] = r_halve(y->p[y->n - 1], &w, &h, 1, 1), y->w[y->n] = w, y->h[y->n] = h, y->cx[y->n] = y->cx[y->n - 1] / 2 + 1, y->cy[y->n] = y->cy[y->n - 1] / 2 + 1;
+  return y;
+}
+
+static Sk *r_sk(int tx, int ty) {
+  Sk **p = sk.t + ty * sk.gw + tx, *s = *p; const Brush *b = sk.b; if (s) return s;
+  int id = !!sk.buf + !!sk.grain*2;
+  if (r_nspare[id]) s = r_spare[id][--r_nspare[id]];
+  else {
+    s = malloc(sizeof *s + TS*TS*((sk.buf ? sizeof(F4) : 0) + (sk.grain ? sizeof(float) : 0)));
+    s->pool = id, s->c = sk.buf ? (F4 *)(s+1) : 0, s->g = sk.grain ? (float *)(s+1) + (sk.buf ? TS*TS*4 : 0) : 0;
+  }
+  *p = s, memset(s->m,0,sizeof s->m), s->d = (R){0}; if (s->c) memset(s->c,0,TS*TS*sizeof *s->c);
+  if (sk.mix) {
+    const Tile *t = sk.out ? 0 : r_op.src->t[ty * sk.gw + tx]; if (t) FR(i, TS * TS) s->c[i] = r_in(t->px[i]);
+    if (sk.out) FR(y, MIN(TS, sk.out->h - ty * TS)) FR(x, MIN(TS, sk.out->w - tx * TS)) s->c[y * TS + x] = r_in(sk.out->p[(ty * TS + y) * sk.out->w + tx * TS + x]);
+  }
+  if (sk.grain) {
+    const Tip *g = sk.grain;
+    float z = 1 / (b->gscale > 0 ? b->gscale : 1);
+    FR(y, TS) FR(x, TS) {
+      float u = (tx * TS + x + sk.origin.x)*z, v = (ty * TS + y + sk.origin.y)*z;
+      if (u<0) u-=floorf(u/g->w)*g->w;
+      if (v<0) v-=floorf(v/g->h)*g->h;
+      int i = (int)u, j = (int)v, i1 = (i + 1) % g->w, j1 = (j + 1) % g->h; u -= i, v -= j, i %= g->w, j %= g->h;
+      if (b->pixel) u=v=0;
+      s->g[y * TS + x] = 1 - b->tex / 255 * ((g->a[j * g->w + i] * (1 - u) + g->a[j * g->w + i1] * u) * (1 - v) + (g->a[j1 * g->w + i] * (1 - u) + g->a[j1 * g->w + i1] * u) * v);
+    }
+  }
+  return s;
+}
+static float r_rad(Pen p) {
+  const Brush *b = sk.b; float len = 10*b->size*sk.k, cap = sk.len > 0 ? .5f*sk.len : len, t = b->taperi > 0 && sk.dist > 0 ? MIN(1, sk.dist / MIN(cap,b->taperi*len)) : 1;
+  if (b->tapero > 0 && sk.len > 0) t *= CL((sk.len - sk.dist) / MIN(cap,b->tapero*len), 0.f, 1.f);
+  t *= b->size * .5f * sk.k * (1 + 4 * b->tsize * p[PEN_TILT]) * (b->psize ? b->minsize + (1 - b->minsize) * p[PEN_P] : 1);
+  return b->pixel ? MAX(1, roundf(2 * t)) / 2 : t;
+}
+static V r_cell(V c, float r) { float h = (int)(2 * r) & 1 ? .5f : 0; return (V){floorf(c.x + .5f - h) + h, floorf(c.y + .5f - h) + h}; }
+static F4 r_under(float cx, float cy, float r) {
+  F4 s = r_all(0); float n = 1e-6f, st = MAX(1, r / 8);
+  for (float y = -r; y <= r; y += st) for (float x = -r; x <= r; x += st) {
+    int X = (int)floorf(cx + x), Y = (int)floorf(cy + y); float w = 1 - (x * x + y * y) / (r * r + .01f);
+    if (w > 0 && X >= sk.box.x0 && Y >= sk.box.y0 && X < sk.box.x1 && Y < sk.box.y1) s += r_sk(X / TS, Y / TS)->c[Y % TS * TS + X % TS] * w, n += w;
+  }
+  return s * (1 / n);
+}
+static void r_dab1(Pen p, float e, int copy) {
+  const Brush *b = sk.b; int tool = sk.tool; M sym = sk.copy[copy]; float dia = 2 * r_rad(p), rr = dia / 2 * (1 - r_jit(b->jsize)), r = MAX(b->pixel ? roundf(2 * rr) / 2 : rr, .5f), R0 = r + .5f;
+  V at = {p[PEN_X] + dia * b->scatter * (r_jit(b->scatter > 0) * 2 - 1), p[PEN_Y] + dia * b->scatter * (r_jit(b->scatter > 0) * 2 - 1)}; at = app(sym, at); if (b->pixel) at = r_cell(at, r); float cx = at.x, cy = at.y;
+  if (b->pixel) rr = r;
+  float dens = b->dens * (b->pdens ? b->mindens + (1 - b->mindens) * p[PEN_P] : 1) * (1 - .85f * b->tdens * p[PEN_TILT]) * (1 - r_jit(b->jdens)), cap = rr / r * (tool == T_MARKER ? dens : 1);
+  int bristle = (tool == T_BRUSH || tool == T_WATER) && !b->scatter && ((b->tip >= 11 && b->tip <= 18) || b->tip == 26);
+  float f = bristle ? (1 - powf(1 - .97f * dens, MIN(1.f, 10 * e))) * sk.ia :
+    tool == T_MARKER ? 1 : (1 - powf(1 - MIN(dens, tool == T_AIR ? .97f : 1), (e + (1 - e) * MIN(1, b->scatter * 2)) * (tool == T_AIR ? 2.5f : 1))) * (sk.mix ? sk.ia : 1);
+  float asp = MAX(.02f, (b->round > 0 ? b->round : 1) * (1 - r_jit(b->jround))), th = 6.2831853f * (b->angle + r_jit(b->jangle) - b->jangle / 2 + (b->follow == 1 ? sk.ang : b->follow == 2 ? p[PEN_LEAN] : b->follow == 3 ? p[PEN_TWIST] : 0)), c0 = cosf(th), s0 = sinf(th);
+  float co = sym.a * c0 + sym.c * s0, si = sym.b * c0 + sym.d * s0, ox = sym.c * c0 - sym.a * s0, oy = sym.d * c0 - sym.b * s0;
+  int tip = b->tip ? tip_pick(b->tip,sk.n-1,p[PEN_P],sk.ang,p[PEN_TILT],p[PEN_LEAN],sk.seed) : 0;
+  const Pyr *T = tip ? r_tip(tip, b->size * sk.k) : 0; const u32 *tp = 0; float g = 1 / asp, ux = 0, uy = 0, vx = 0, vy = 0, tx0 = 0, ty0 = 0; int tw = 0, thh = 0;
+  if (!b->pixel && !T && asp*r < .5f) cap *= 2*asp*r,g=2*r;
+  if (T) {
+    int l = 0, d = MAX(T->tw, T->th); while (l < T->n - 1 && d / (2 * r) / (1 << (T->sh + l)) > 1.5f) l++;
+    float z = d / (2 * r) / (1 << (T->sh + l)), zx = b->flip && r_rnd() < .5f ? -z : z, zy = (b->flip && r_rnd() < .5f ? -z : z) * g; R0 = hypotf(T->tw, T->th) / d * r + 1;
+    ux = co * zx, uy = si * zx, vx = ox * zy, vy = oy * zy, tp = T->p[l], tw = T->w[l], thh = T->h[l], tx0 = T->cx[l] - .5f, ty0 = T->cy[l] - .5f;
+  }
+  float qa = co * co + si * si * g * g, qb = co * si * (1 - g * g), qc = si * si + co * co * g * g, iw = 1 / (b->pixel ? 1 : MAX(sk.mix ? MIN(2, R0) : 1, r * (1 - b->hard)));
+  F4 ink = sk.ink, hue = r_hue(0), mixc = r_all(0), *bl = 0; float sat = 0, lit = 0, bd = 0; int jc = b->jhue > 0 || b->jsat > 0 || b->jval > 0, stamp = sk.buf && T && tip_get(tip)->c;
+  if (jc) {
+    float range=b->jhue;
+    if (range>1) {
+      if (r_hi(ink)-r_lo(ink)<32) ink=(F4){255,59,112,sk.ink[3]};
+      range-=1;
+    }
+    hue = r_hue(r_jit(range) - range/2), sat = r_jit(b->jsat) * 2 - b->jsat, lit = r_jit(b->jval) - b->jval / 2, ink = r_hsl(ink, hue, MIN(sat, sat / 3), lit), ink[3] = sk.ink[3];
+  }
+  float centerx = cx, centery = cy;
+  int wrap = sk.out ? 0 : A.wrap;
+  if (wrap&1) centerx -= floorf(cx/D.w)*D.w;
+  if (wrap&2) centery -= floorf(cy/D.h)*D.h;
+  int x0 = wrap&1 && centerx+R0 > D.w ? -1 : 0, x1 = wrap&1 && centerx-R0 < 0;
+  int y0 = wrap&2 && centery+R0 > D.h ? -1 : 0, y1 = wrap&2 && centery-R0 < 0;
+  for (int j = y0; j <= y1; j++) for (int i = x0; i <= x1; i++) {
+  cx = centerx+i*D.w, cy = centery+j*D.h;
+  R q = isect((R){(int)floorf(cx - R0), (int)floorf(cy - R0), (int)ceilf(cx + R0) + 1, (int)ceilf(cy + R0) + 1}, sk.box), B = {0};
+  if (empty(q)) continue;
+  if (tool == T_BLUR) {
+    float k = MAX(1, r * .12f); B = isect(RR(q, (int)k + 2), sk.box); int w = B.x1 - B.x0, h = B.y1 - B.y0; static F4 *wet; static int cap; if (w * h > cap) free(wet), wet = malloc(sizeof(F4) * 2 * (cap = w * h)); bl = wet;
+    FR(y, h) for (int x = B.x0, n; x < B.x1; x += n) n = MIN(B.x1 - x, TS - x % TS), memcpy(bl + (size_t)y * w + x - B.x0, r_sk(x / TS, (y + B.y0) / TS)->c + (y + B.y0) % TS * TS + x % TS, sizeof(F4) * n);
+    r_gauss(bl, bl + w * h, w, h, k, 1);
+  } else if (sk.mix) {
+    F4 s = r_under(cx, cy, r); int wat = tool == T_WATER; float dil = wat ? 1 : b->dilute;
+    F4 *load = sk.load + copy;
+    *load = sk.n > 1 ? s + (*load - s) * powf(b->persist * .98f, e * 4) : s;
+    float a = (*load)[3] / 255; F4 full = a > .004f ? *load / a : ink;
+    bd = wat ? 1 : b->blend * (a + (1 - a) * dil), mixc = (full + (*load - full) * dil) * bd;
+  }
+  F4 col = ink * (1 - bd) + mixc;
+  for (int ty = q.y0 / TS; ty <= (q.y1 - 1) / TS; ty++) for (int tx = q.x0 / TS; tx <= (q.x1 - 1) / TS; tx++) {
+    R c = isect(q, (R){tx * TS, ty * TS, tx * TS + TS, ty * TS + TS}); Sk *s = r_sk(tx, ty); s->d = join(s->d, c);
+    for (int y = c.y0; y < c.y1; y++) {
+      float dy = y + .5f - cy, v[TS], inc[TS], kb = qb * dy, hh = T ? R0 * R0 - dy * dy : kb * kb - qa * (qc * dy * dy - R0 * R0); F4 line[TS], *l = bl ? bl + (size_t)(y - B.y0) * (B.x1 - B.x0) - B.x0 : 0; if (hh <= 0) continue;
+      hh = sqrtf(hh); int x0 = MAX(c.x0, (int)floorf(cx + (T ? -hh : (-kb - hh) / qa))), n = MIN(c.x1, (int)ceilf(cx + (T ? hh : (hh - kb) / qa))) - x0, o = y % TS * TS + x0 - tx * TS; if (n <= 0) continue;
+      float *m = s->m + o, dx0 = x0 + .5f - cx; F4 *w = sk.buf ? s->c + o : 0; if (l) l += x0;
+      if (T) {
+        if (stamp) l = line;
+        FR(i, n) {
+          float dx = dx0 + i, u = tx0 + ux * dx + uy * dy, t = ty0 + vx * dx + vy * dy; v[i] = 0; if (stamp) line[i] = r_all(0);
+          if (!(u >= 0 && t >= 0 && u < tw - 1 && t < thh - 1)) continue;
+          F4 a = r_texel(tp, tw, u, t); v[i] = a[3] / 255 * cap;
+          if (stamp) a = a * (255 / MAX(a[3], 1)), a = jc ? r_hsl(a, hue, MIN(sat, sat / 3), lit) : a, a[3] = 255, line[i] = a * (1 - bd) + mixc;
+        }
+      } else { float k1 = 2 * kb, k2 = qc * dy * dy; FR(i, n) { float dx = dx0 + i, u = (R0 - sqrtf((qa * dx + k1) * dx + k2)) * iw; u = CL(u, 0.f, 1.f), v[i] = u * u * (3 - 2 * u) * cap; } }
+      if (sk.grain) { const float *G = s->g + o; FR(i, n) v[i] *= G[i]; }
+      if (b->pixel) FR(i, n) v[i] = v[i] >= .4999f * cap ? cap : 0;
+      if (!sk.mix || b->wet || b->mode) {
+        if (tool == T_AIR) FR(i, n) inc[i] = (1 - m[i]) * v[i] * f; else FR(i, n) { float d = v[i] - m[i]; inc[i] = MAX(d, 0) * f; }
+        FR(i, n) m[i] += inc[i];
+      }
+      if (sk.mix) FR(i, n) w[i] += ((l ? l[i] : col) - w[i]) * (v[i] * f);
+      else if (sk.buf) FR(i, n) w[i] += ((l ? l[i] : col) - w[i]) * MAX(v[i] * f, inc[i] / (m[i] + 1e-6f));
+    }
+  }
+  }
+}
+static void r_dab(Pen p, float e) {
+  u32 r = sk.rng; sk.n++; FR(i, sk.ncopy) sk.rng = r, r_dab1(p, e, i);
+}
+static void r_place(Pen p, float e) {
+  if (!sk.b->pixel || sk.b->scatter > 0) { r_dab(p,e); return; }
+  V c = r_cell((V){p[0], p[1]}, r_rad(p)), a = sk.cell, h = sk.held;
+  if (sk.out || !A.pixelperfect || r_rad(p) > .5f) {
+    if (!sk.n || c.x != h.x || c.y != h.y) r_dab(p,e);
+    sk.cell = sk.held = c; return;
+  }
+  if (!sk.n) { sk.cell = sk.held = c, r_dab(p, e); return; }
+  if (c.x == h.x && c.y == h.y) return;
+  if ((h.x != a.x || h.y != a.y) && !(fabsf(c.x - a.x) == 1 && fabsf(c.y - a.y) == 1 && (h.x == a.x || h.y == a.y))) r_dab(sk.wait, e), sk.cell = h;
+  sk.held = c, sk.wait = p;
+}
+static void r_settle(void) { if (sk.held.x != sk.cell.x || sk.held.y != sk.cell.y) r_dab(sk.wait, 1), sk.cell = sk.held; }
+static void r_walk(Pen p) {
+  const Brush *b = sk.b; if (p[PEN_DWELL] > 0) { Pen q = sk.pos; q[PEN_P] = p[PEN_P], r_place(q, p[PEN_DWELL]); return; }
+  if (b->pixel && !b->scatter && b->space <= 1 && r_rad(p) <= .5f) {
+    Pen a = sk.pos; float x = floorf(a[0]), y = floorf(a[1]), dx = floorf(p[0])-x, dy = floorf(p[1])-y;
+    int n = (int)MAX(fabsf(dx),fabsf(dy));
+    if (n) {
+      sk.ang = atan2f(dy,dx)/6.2831853f;
+      float st = hypotf(dx,dy)/n;
+      for (int i = 1; i <= n; i++) {
+        float u = i/(float)n; Pen q = a+(p-a)*u;
+        q[0] = x+floorf(dx*u+.5f)+.5f, q[1] = y+floorf(dy*u+.5f)+.5f, sk.dist += st, r_place(q,1);
+      }
+    }
+    sk.pos = p; return;
+  }
+  for (;;) {
+    float r = r_rad(b->pixel?p:sk.pos), st = MAX(b->pixel ? 1 : .5f, 2 * r * MAX(b->space, sk.tool == T_BLUR ? .15f : .02f)), e = MIN(1, st / MAX(1, 2 * r)), x = p[0] - sk.pos[0], y = p[1] - sk.pos[1], d = hypotf(x, y);
+    if (d < st) return;
+    sk.ang = atan2f(y, x) / 6.2831853f; if (!sk.n && b->taperi <= 0) r_place(sk.pos, e);
+    Pen prev = sk.pos; sk.pos += (p - sk.pos) * (st / d), sk.dist += st;
+    if (prev[0] == sk.pos[0] && prev[1] == sk.pos[1]) { sk.pos = p; return; }
+    FR(i, MAX(1, b->count)) r_place(sk.pos, e);
+  }
+}
+static void r_step(Pen p) { if (sk.b->tapero > 0) R_PUSH(sk.log, sk.nlog, p); r_walk(p); }
+static void r_feed(Pen p) {
+  Pen a = sk.mid, b = sk.last, c = (b + p) * .5f; int n = 1 + (int)((hypotf(b[0] - a[0], b[1] - a[1]) + hypotf(c[0] - b[0], c[1] - b[1])) / 2);
+  FR(i, n) { float t = (i + 1.f) / n, s = 1 - t; r_step(a * (s * s) + b * (2 * s * t) + c * (t * t)); }
+  sk.mid = c, sk.last = p;
+}
+static void r_follow(Pen raw, float n) {
+  float k = 1 / (1 + A.stab * A.stab * .25f); Pen o = sk.raw; int c = 1 + (int)n; sk.raw = raw;
+  FR(i, c) sk.sm += (o + (raw - o) * ((i + 1.f) / c) - sk.sm) * k, r_feed(sk.sm);
+}
+static void r_skdrop(Sk **p) {
+  Sk *s = *p; if (!s) return;
+  int i = s->pool; if (r_nspare[i] < LEN(r_spare[0])) r_spare[i][r_nspare[i]++] = s; else free(s);
+  *p = 0;
+}
+static void r_replay(const Pen *path, int n, float len) {
+  FR(i, sk.gw * sk.gh) if (sk.t[i]) r_skdrop(sk.t + i), r_sk(i % sk.gw, i / sk.gw)->d = isect(sk.box, (R){i % sk.gw * TS, i / sk.gw * TS, i % sk.gw * TS + TS, i / sk.gw * TS + TS});
+  sk.len = len, sk.dist = sk.n = 0, sk.pos = path[0], sk.rng = sk.seed; sk.cell = sk.held = (V){0, 0}; FR(i, n) r_walk(path[i]);
+  if (!sk.n) r_place(sk.pos, 1);
+  r_settle();
+}
+static void r_symmetry(void) {
+  int n = CL(A.sym_n, 1, SYM_MAX / 2); sk.ncopy = 0; V o = A.sym_c;
+  FR(i, n) FR(m, A.mirror ? 2 : 1) {
+    float c = cosf(i * 6.2831853f / n), s = sinf(i * 6.2831853f / n), f = m ? -1 : 1;
+    sk.copy[sk.ncopy++] = mul(r_op.mi, mul((M){c * f, s * f, -s, c, o.x - (c * f * o.x - s * o.y), o.y - (s * f * o.x + c * o.y)}, r_op.m));
+  }
+}
+static u32 r_seed(float x,float y) {
+  return (u32)(int)CL(x*64,-1e9f,1e9f)*2654435761u ^ ((u32)(int)CL(y*64,-1e9f,1e9f)*40503u+1);
+}
+static void r_skstart(const Brush *b, int tool, Surf *out, Pen s, float k, u32 col, V origin, u32 seed) {
+  int sel = tool >= T_SELPEN, er = tool == T_ERASER; u8 *keep = sk.sel;
+  sk = (Stroke){.b = b, .tool = tool, .out = out, .box = out ? r_clip(out) : CANVAS, .k = k, .sel = keep, .ncopy = 1, .copy[0] = ID, .still = {s[0], s[1]}, .seed=seed,.origin=origin};
+  sk.gw = out ? (out->w + TS - 1) / TS : TW, sk.gh = out ? (out->h + TS - 1) / TS : TH, sk.t = calloc(sk.gw * sk.gh, sizeof *sk.t), sk.rng = sk.seed |= 1, sk.lock = !out && !sel && LY.alock, sk.grain = b->grain && b->tex > 0 ? grain_get(b->grain) : 0;
+  sk.mix = tool == T_BRUSH || tool == T_WATER || tool == T_BLUR, sk.buf = sk.mix || (!sel && !er && (b->jhue > 0 || b->jsat > 0 || b->jval > 0 || (b->tip && tip_get(b->tip) && tip_get(b->tip)->c)));
+  sk.ink = er ? r_all(0) : r_in(col | 0xff000000), sk.ia = er || tool == T_WATER || tool == T_BLUR ? 1 : (col >> 24) / 255.f, sk.raw = sk.sm = sk.last = sk.mid = sk.pos = sk.start = s;
+  if (b->tapero > 0) R_PUSH(sk.log, sk.nlog, s);
+  if (!out) r_symmetry();
+  if (!b->follow && b->taperi <= 0) r_place(s, CL(b->space, .1f, 1.f));
+}
+static void r_skinit(const Brush *b, int tool, Surf *out, Pen s, float k, u32 col) { r_skstart(b,tool,out,s,k,col,(V){0},r_seed(s[0],s[1])); }
+static void r_skdone(void) {
+  if (sk.nsnap) return;
+  if (sk.out || (A.stab && !sk.b->pixel)) r_feed(sk.raw), r_feed(sk.raw);
+  if (sk.b->tapero > 0 && sk.dist > 0) {
+    if (sk.n < 2 || sk.dist<=1) r_replay(&sk.start,1,0); else r_replay(sk.log,sk.nlog,sk.dist);
+  }
+  if (sk.n == 1 && !sk.dist && (sk.tool==T_PENCIL || (sk.tool==T_BRUSH && !sk.b->tip)) && !sk.b->scatter && !sk.b->pixel) r_replay(&sk.start,1,0);
+  if (!sk.n) r_place(!sk.dist && sk.start[PEN_P]>sk.raw[PEN_P] ? sk.start:sk.raw,1);
+  else if (!sk.out && sk.b->tapero <= 0 && sk.b->space <= .4f && !sk.b->scatter) {
+    float d = hypotf(sk.pos[0]-sk.raw[0],sk.pos[1]-sk.raw[1]);
+    float dia=MAX(1,2*r_rad(sk.raw)), e=MIN(1,d/dia);
+    if (sk.dist>0 && (sk.tool==T_PENCIL || sk.tool==T_BRUSH) && !sk.b->pixel && !sk.b->follow && !sk.b->taperi && !sk.b->tip) e=MAX(e,1-MAX(sk.b->space,.1f)-sk.dist/dia);
+    if(e>0) r_place(sk.raw,e);
+  }
+  r_settle();
+}
+static void r_skfree(void) { FR(i, sk.gw * sk.gh) r_skdrop(sk.t + i); free(sk.t), free(sk.log), free(sk.hand), free(sk.snap), r_unmask(sk.sel), sk = (Stroke){0}; }
+static F4 r_source(int x,int y) {
+  if ((unsigned)x >= (u32)D.w || (unsigned)y >= (u32)D.h) return r_all(0);
+  Tile *t = r_op.src->t[y/TS*TW+x/TS];
+  return t ? r_in(t->px[y%TS*TS+x%TS]) : r_all(0);
+}
+static F4 r_retouch(int op,int x,int y,F4 a) {
+  if (op >= T_DODGE) {
+    float al = a[3]; F4 w = a*(1-a/MAX(1,al));
+    return op == T_DODGE ? a+w : a-w;
+  }
+  int u = x+sk.dx, v = y+sk.dy;
+  F4 b = r_source(u,v); if (b[3] == 0) return a;
+  if (op == T_HEAL && a[3]) {
+    F4 t = r_all(0), s = t;
+    static const int8_t ring[][2] = {{9,0},{-9,0},{0,9},{0,-9},{6,6},{-6,-6},{-6,6},{6,-6},{3,1},{-3,-1},{1,-3},{-1,3}};
+    float k = MAX(.25f,sk.b->size*.034f);
+    FR(i,LEN(ring)) {
+      int j = roundf(ring[i][0]*k), l = roundf(ring[i][1]*k);
+      t += r_source(x+j,y+l), s += r_source(u+j,v+l);
+    }
+    if (s[3] && t[3]) {
+      F4 c = (b/b[3]+t/t[3]-s/s[3])*a[3];
+      return r_max(r_all(0),r_min(c,r_all(a[3])));
+    }
+  }
+  return b+a*(1-b[3]/255.f);
+}
+static void r_skflush(void) {
+  if (sk.redo) {
+    V a = sk.anchor, g = {sk.grab.x - a.x, sk.grab.y - a.y}, h = {sk.raw[0] - a.x, sk.raw[1] - a.y}; float q = MAX(g.x * g.x + g.y * g.y, 1e-3f), c = (g.x * h.x + g.y * h.y) / q, s = (g.x * h.y - g.y * h.x) / q, len = 0;
+    Pen *path = malloc(sizeof(Pen) * sk.nsnap);
+    FR(i, sk.nsnap) { Pen v = sk.snap[i]; float x = v[0] - a.x, y = v[1] - a.y; v[0] = a.x + c * x - s * y, v[1] = a.y + s * x + c * y, path[i] = v; if (i) len += hypotf(v[0] - path[i - 1][0], v[1] - path[i - 1][1]); }
+    r_replay(path, sk.nsnap, len), free(path), sk.redo = 0;
+  }
+  FR(i, sk.gw * sk.gh) {
+    Sk *s = sk.t[i]; if (!s || empty(s->d)) continue;
+    R d = s->d; int tx = i % sk.gw, ty = i / sk.gw, er = sk.tool == T_ERASER, mode = er ? 0 : sk.b->mode, pitch = sk.out ? sk.out->w : TS; s->d = (R){0}; float W = sk.b->wet / 255.f; u8 buf[TS]; u32 row[TS];
+    if (!sk.out) dirty(r_bbox(r_op.m, d));
+    if (sk.sel) {
+      u8 *dst = sk.mask ? sk.mask : D.sel;
+      for (int y = d.y0; y < d.y1; y++) for (int x = d.x0; x < d.x1; x++) {
+        size_t j = (size_t)y * D.w + x; float o = sk.sel[j], k = s->m[y % TS * TS + x % TS];
+        if (sk.mask && D.sel) k *= D.sel[j] / 255.f;
+        dst[j] = (u8)(o + ((sk.tool == T_SELPEN ? 255 : 0) - o) * k + .5f);
+      }
+      continue;
+    }
+    u32 *out = sk.out ? sk.out->p + (size_t)ty * TS * pitch + tx * TS : tile_own(r_op.c, tx, ty); const u32 *in = sk.out ? out : r_op.src->t[i] ? r_op.src->t[i]->px : r_none;
+    for (int y = d.y0; y < d.y1; y++) {
+      const u8 *cv = sk.out ? memset(buf, 255, TS) : r_cov(D.sel, d.x0, y, d.x1 - d.x0, buf); int a0 = d.x0 - tx * TS, n = d.x1 - d.x0; const float *m = s->m + y % TS * TS + a0; const F4 *w = sk.buf ? s->c + y % TS * TS + a0 : 0;
+      const u32 *src = in + y % TS * pitch + a0; u32 *dst = out + y % TS * pitch + a0;
+      FR(x, n) {
+        float k = cv[x] / 255.f, q = m[x]; F4 a = r_in(src[x]), t = sk.buf ? w[x] : sk.ink;
+        if (!sk.out && r_op.tool >= T_CLONE && q > 0) t = r_retouch(r_op.tool,d.x0+x,y,a);
+        else if (!sk.out && A.shade && sk.tool == T_PENCIL && sk.b->pixel) {
+          u32 v = lib_shade(unpremul(src[x]),A.shade); t = r_in(premul((v&0xffffff)|(src[x]&0xff000000)));
+        }
+        if (!sk.mix) k *= sk.ia * (q + W * q * (1 - 1.6f * q));
+        else if (W > 0) { float z = t[3]; t = t * (1 - 1.8f * W * q * (1 - q)), t[3] = z; }
+        if (mode) { row[x] = r_out(t * (sk.mix ? q * k : k)); continue; }
+        if (sk.lock) t = er ? a : t * (a[3] / MAX(t[3], .01f));
+        dst[x] = r_out(a + (t - a) * k);
+      }
+      if (mode) { if (dst != src) memcpy(dst, src, 4 * n); r_blend(dst, row, n, 255, mode, sk.lock); }
+    }
+  }
+}
+static float pen_curve(Pressure q,float p) {
+  float k=q.phi>q.plo?(p-q.plo)/(q.phi-q.plo):p;
+  k=CL(k,0.f,1.f);
+  return q.press==1||q.press<=0?k:powf(k,q.press);
+}
+static float pen_press(float p) {
+  return pen_curve(A.sensor==DEV_FORCE?A.force:(Pressure){A.press,A.plo,A.phi},p);
+}
+static float pen_axis(float a,M i) {
+  a=pen_angle(a);
+  if (A.sensor!=DEV_PEN || (i.b==0&&i.c==0&&i.a==i.d&&i.a>0)) return a;
+  float x=cosf(a*6.2831853f),y=sinf(a*6.2831853f);
+  return atan2f(i.b*x+i.d*y,i.a*x+i.c*y)*.15915494f;
+}
+static Pen r_pen(float x, float y, float p) {
+  V v = app(r_op.mi, (V){x, y}); v.x = CL(v.x,-1e6f,1e6f), v.y = CL(v.y,-1e6f,1e6f); float l = pen_axis(A.lean,r_op.mi), w = pen_axis(A.twist,r_op.mi); if (sk.t) l += roundf(sk.raw[PEN_LEAN] - l), w += roundf(sk.raw[PEN_TWIST] - w);
+  return (Pen){v.x, v.y, pen_press(p), 0, A.tilt, l, w};
+}
+static V r_sub(V a, V b) { return (V){a.x - b.x, a.y - b.y}; }
+static float r_dist(V a, V b) { return hypotf(a.x - b.x, a.y - b.y); }
+static float r_turn(V a, V b) { return atan2f(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y); }
+static float r_off(V p, V a, V b) { V d = r_sub(b, a), q = r_sub(p, a); float l = d.x * d.x + d.y * d.y, t = l > 0 ? CL((q.x * d.x + q.y * d.y) / l, 0.f, 1.f) : 0; return hypotf(q.x - d.x * t, q.y - d.y * t); }
+static float r_square(float a) { float q = roundf(a / 1.5707963f) * 1.5707963f; return fabsf(a - q) < .14f ? q : a; }
+static int snap_fit(const V *in, int n, V **out, int *closed) {
+  enum { N = 64 }; V p[N], *o, c = {0, 0}; float len = 0, at = 0, size = 0, sharp = 0, I[3] = {0}, area = 0, err = 0; int v[N], m = 0; u8 corner[N] = {0};
+  for (int i = 1; i < n; i++) len += r_dist(in[i], in[i - 1]);
+  if (len < 1e-3f) return 0;
+  for (int i = 0, j = 1; i < N; i++) {
+    float want = len * i / (N - 1), d; while (j < n - 1 && at + r_dist(in[j], in[j - 1]) < want) at += r_dist(in[j], in[j - 1]), j++;
+    d = r_dist(in[j], in[j - 1]), d = d > 0 ? CL((want - at) / d, 0.f, 1.f) : 0, p[i] = (V){in[j - 1].x + (in[j].x - in[j - 1].x) * d, in[j - 1].y + (in[j].y - in[j - 1].y) * d};
+  }
+  int far = 0; FR(i, N) if (r_dist(p[i], p[0]) > size) size = r_dist(p[far = i], p[0]);
+  *closed = r_dist(p[0], p[N - 1]) < .12f * len, *out = o = malloc(sizeof(V) * N);
+  if (!*closed) {
+    FR(i, N) err = MAX(err, r_off(p[i], p[0], p[N - 1]));
+    if (err < .06f * size && r_dist(p[0], p[N - 1]) > .85f * len) return o[0] = p[0], o[1] = p[N - 1], 2;
+  }
+  corner[0] = corner[N - 1] = corner[far] = 1;
+  for (int more = 1; more;) {
+    more = 0; for (int a = 0, b = 1; b < N; b++) if (corner[b]) {
+      int k = 0; float d = .07f * size; for (int i = a + 1; i < b; i++) if (r_off(p[i], p[a], p[b]) > d) d = r_off(p[k = i], p[a], p[b]);
+      if (k) corner[k] = more = 1;
+      a = b;
+    }
+  }
+  FR(i, N - *closed) if (corner[i]) v[m++] = i;
+  for (int i = !*closed; m > 2 && i < m - !*closed;) if (r_off(p[v[i]], p[v[(i + m - 1) % m]], p[v[(i + 1) % m]]) < .07f * size) memmove(v + i, v + i + 1, sizeof *v * (--m - i)), i = !*closed; else i++;
+  int inner = *closed ? m : m - 2, wrap = N - 1; for (int i = !*closed; i < m - !*closed; i++) {
+    V a = p[v[(i + m - 1) % m]], b = p[v[i]], d = p[v[(i + 1) % m]], l = p[*closed ? (v[i] + wrap - 4) % wrap : MAX(v[i] - 4, 0)], r = p[*closed ? (v[i] + 4) % wrap : MIN(v[i] + 4, N - 1)];
+    sharp += r_turn(r_sub(b, l), r_sub(r, b)) / r_turn(r_sub(b, a), r_sub(d, b)) / inner;
+  }
+  int poly = m > 2 && m < 9 && sharp > .8f;
+  if (poly && *closed && m == 4) {
+    float th = r_square(atan2f(p[v[1]].y - p[v[0]].y, p[v[1]].x - p[v[0]].x)), co = cosf(th), si = sinf(th), w = 0, h = 0, skew = 0;
+    FR(i, 4) c.x += p[v[i]].x / 4, c.y += p[v[i]].y / 4, skew = MAX(skew, fabsf(fabsf(r_turn(r_sub(p[v[(i + 1) % 4]], p[v[i]]), r_sub(p[v[(i + 2) % 4]], p[v[(i + 1) % 4]]))) - 1.5707963f));
+    FR(i, 4) { V d = r_sub(p[v[i]], c); w += fabsf(d.x * co + d.y * si) / 4, h += fabsf(d.y * co - d.x * si) / 4; }
+    if (fabsf(w - h) < .08f * (w + h)) w = h = (w + h) / 2;
+    if (skew < .4f) { FR(i, 4) { V d = r_sub(p[v[i]], c); float x = d.x * co + d.y * si < 0 ? -w : w, y = d.y * co - d.x * si < 0 ? -h : h; o[i] = (V){c.x + x * co - y * si, c.y + x * si + y * co}; } return 4; }
+  }
+  if (poly) { FR(i, m) o[i] = p[v[i]]; return m; }
+  c = (V){0, 0}, err = 0;
+  if (*closed) {
+    FR(pass, 2) { V k = c; FR(i, N) {
+      V a = r_sub(p[i], k), b = r_sub(p[(i + 1) % N], k); float x = a.x * b.y - a.y * b.x;
+      if (!pass) area += x / 2, c.x += (a.x + b.x) * x / 6, c.y += (a.y + b.y) * x / 6;
+      else I[0] += x * (a.x * a.x + a.x * b.x + b.x * b.x) / 12, I[1] += x * (a.y * a.y + a.y * b.y + b.y * b.y) / 12, I[2] += x * (a.x * b.y + 2 * a.x * a.y + 2 * b.x * b.y + b.x * a.y) / 24;
+    } if (!pass) { if (fabsf(area) < 1e-3f) return free(o), 0; c.x /= area, c.y /= area; } }
+    float xx = I[0] / area, yy = I[1] / area, xy = I[2] / area, th = .5f * atan2f(2 * xy, xx - yy), s = hypotf((xx - yy) / 2, xy), w = 2 * sqrtf((xx + yy) / 2 + s), h = 2 * sqrtf(MAX((xx + yy) / 2 - s, 1e-3f));
+    if (h > .86f * w) w = h = (w + h) / 2; else th = r_square(th);
+    float co = cosf(th), si = sinf(th), t0 = 0; FR(i, N) { V d = r_sub(p[i], c); float x = (d.x * co + d.y * si) / w, y = (d.y * co - d.x * si) / h; if (!i) t0 = atan2f(y, x); err += fabsf(hypotf(x, y) - 1) / N; }
+    if (err > .13f) return free(o), 0;
+    FR(i, N) { float t = t0 + i * (area < 0 ? -6.2831853f : 6.2831853f) / N, x = w * cosf(t), y = h * sinf(t); o[i] = (V){c.x + x * co - y * si, c.y + x * si + y * co}; }
+    return N;
+  }
+  float z[3] = {0}; FR(i, N) c.x += p[i].x / N, c.y += p[i].y / N;
+  FR(i, N) { V d = r_sub(p[i], c); float q = d.x * d.x + d.y * d.y; I[0] += d.x * d.x, I[1] += d.y * d.y, I[2] += d.x * d.y, z[0] += q * d.x / 2, z[1] += q * d.y / 2, z[2] += q / N; }
+  float det = I[0] * I[1] - I[2] * I[2]; if (fabsf(det) < 1e-6f) return free(o), 0;
+  V k = {(z[0] * I[1] - z[1] * I[2]) / det, (z[1] * I[0] - z[0] * I[2]) / det}; float rad = sqrtf(k.x * k.x + k.y * k.y + z[2]), sweep = 0; c.x += k.x, c.y += k.y;
+  FR(i, N) { err += fabsf(r_dist(p[i], c) - rad) / N; if (i) sweep += r_turn(r_sub(p[i - 1], c), r_sub(p[i], c)); }
+  if (err > .03f * size) return free(o), 0;
+  FR(i, N) { V d = r_sub(p[0], c); float t = atan2f(d.y, d.x) + sweep * i / (N - 1); o[i] = (V){c.x + rad * cosf(t), c.y + rad * sinf(t)}; }
+  return N;
+}
+static void r_snap(void) {
+  V *in = malloc(sizeof(V) * sk.nhand), *fit = 0, c = {0, 0}; float len = 0, fl = 0, at = 0, done = 0; int closed, n; FR(i, sk.nhand) in[i] = (V){sk.hand[i][0], sk.hand[i][1]}; for (int i = 1; i < sk.nhand; i++) len += r_dist(in[i], in[i - 1]);
+  if (len > 30 * ov_px().x * sk.k && (n = snap_fit(in, sk.nhand, &fit, &closed))) {
+    FR(i, n - !closed) fl += r_dist(fit[(i + 1) % n], fit[i]);
+    for (int i = 0, j = 1; i < n - !closed; i++) {
+      V a = fit[i], b = fit[(i + 1) % n]; float d = r_dist(a, b); int steps = 1 + (int)(d / 2); c.x += a.x / n, c.y += a.y / n;
+      FR(s, steps + 1) {
+        float t = (float)s / steps, want = (done + d * t) / fl * len; while (j < sk.nhand - 1 && at + r_dist(in[j], in[j - 1]) < want) at += r_dist(in[j], in[j - 1]), j++;
+        float u = r_dist(in[j], in[j - 1]); u = u > 0 ? CL((want - at) / u, 0.f, 1.f) : 0; Pen q = sk.hand[j - 1] * (1 - u) + sk.hand[j] * u; q[0] = a.x + (b.x - a.x) * t, q[1] = a.y + (b.y - a.y) * t; R_PUSH(sk.snap, sk.nsnap, q);
+      }
+      done += d;
+    }
+    sk.anchor = closed ? c : fit[0], sk.grab = (V){sk.raw[0], sk.raw[1]}, sk.redo = 1;
+  }
+  free(in), free(fit);
+}
+static void r_skmove(Pen q) {
+  float px = ov_px().x * sk.k, d = hypotf(q[0] - sk.raw[0], q[1] - sk.raw[1]); V v = {q[0], q[1]};
+  if (r_dist(v, sk.still) > 3 * px) sk.still = v, sk.rest = 0;
+  if (!sk.dist && q[PEN_P]>=sk.start[PEN_P] && hypotf(q[0]-sk.start[0],q[1]-sk.start[1]) < .5f) {
+    Pen tap=q; tap[0]=sk.start[0],tap[1]=sk.start[1];
+    if(memcmp(&tap,&sk.start,sizeof tap)) {
+      sk.start=tap;
+      if(sk.nlog) sk.log[0]=tap;
+      if(sk.n==1 && sk.tool!=T_AIR && sk.tool!=T_WATER && sk.tool!=T_BLUR && !sk.b->pixel && !sk.b->scatter) r_replay(&sk.start,1,0);
+    }
+  }
+  if (d < .001f) {
+    for(int i=PEN_P;i<=PEN_TWIST;i++)sk.raw[i]=sk.sm[i]=sk.pos[i]=q[i];
+    return;
+  }
+  if (sk.nsnap) { sk.raw = q, sk.redo = 1; return; }
+  if (A.snap) R_PUSH(sk.hand, sk.nhand, q);
+  if (A.stab && !sk.b->pixel) r_follow(q,d/(2*px)); else sk.raw = sk.sm = q, r_step(q);
+}
+static void r_skdown(float x, float y, float p) {
+  int t = A.tool, mask = t <= T_ERASER && LY.medit && LY.mask;
+  if (mask && (LY.lock || !LY.vis)) return toast("This layer is locked or hidden");
+  if ((t == T_CLONE || t == T_HEAL) && (!A.source_set || (A.mods&MOD_ALT))) {
+    if (x>=0 && x<D.w && y>=0 && y<D.h) A.source = (V){x,y},A.source_set = 1,ui_dirty();
+    return;
+  }
+  if (!mask && (t < T_SELPEN || t >= T_CLONE)) { if (!r_begin(O_STROKE, 0)) return; } else {
+    undo_push();
+    if (mask) sk.sel = LY.mask, LY.mask = r_mask(sk.sel), LY.mhide = 0;
+    else sk.sel = D.sel ? D.sel : r_mask(0), D.sel = r_mask(sk.sel);
+    r_op.k = O_STROKE, r_op.hist = 1, r_op.m = r_op.mi = ID, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f;
+  }
+  Pen q = r_pen(x, y, p), s = A.mods & MOD_SHIFT && r_has ? r_end0 : q; s[PEN_P] = q[PEN_P];
+  r_skinit(tool_brush(t), t >= T_CLONE ? T_PENCIL : mask ? t == T_ERASER ? T_SELERASE : T_SELPEN : t, 0, s, sqrtf(fabsf(r_op.mi.a * r_op.mi.d - r_op.mi.b * r_op.mi.c)), t >= T_CLONE ? ~0u : A.col[0]);
+  if (t == T_CLONE || t == T_HEAL) {
+    V u = app(r_op.mi,A.source);
+    sk.dx = floorf(u.x)-floorf(q[0]), sk.dy = floorf(u.y)-floorf(q[1]);
+  }
+  if (mask) sk.mask = LY.mask;
+  if (s[0] != q[0] || s[1] != q[1]) sk.mid = sk.last = sk.raw = sk.sm = q, r_step(q); else if (A.snap) R_PUSH(sk.hand, sk.nhand, q);
+}
+static void brush_stroke(Surf *o, const Brush *b, const V *pts, const float *pressure, int n, u32 col) {
+  Stroke keep = sk; Brush t = *b; t.size = MIN(t.size, o->h * .4f); if (n < 1) return;
+  sk.sel = 0, r_skinit(&t, MIN(b->tool, T_ERASER), o, (Pen){pts[0].x, pts[0].y, pressure[0]}, 1, col);
+  for (int i = 1; i < n; i++) sk.raw = (Pen){pts[i].x, pts[i].y, pressure[i]}, r_feed(sk.raw);
+  r_skdone(), r_skflush(), r_skfree(), sk = keep;
+}
+
+static V r_mid(V a, V b) { return (V){(a.x + b.x) / 2, (a.y + b.y) / 2}; }
+static V r_handle(const V *q, int i) { return i < 4 ? q[i] : r_mid(q[i - 4], q[(i - 3) % 4]); }
+static void r_corners(V *q, R b) { q[0] = (V){b.x0, b.y0}, q[1] = (V){b.x1, b.y0}, q[2] = (V){b.x1, b.y1}, q[3] = (V){b.x0, b.y1}; }
+static void r_quad(const u32 *img, const V *p, Surf *o, V at) {
+  int w = r_op.box.x1 - r_op.box.x0, h = r_op.box.y1 - r_op.box.y0; V q[4]; FR(i, 4) q[i] = (V){p[i].x - at.x, p[i].y - at.y};
+  float ax = q[1].x - q[2].x, ay = q[1].y - q[2].y, bx = q[3].x - q[2].x, by = q[3].y - q[2].y, sx = q[0].x - q[3].x - ax, sy = q[0].y - q[3].y - ay, dn = ax * by - bx * ay, n[9];
+  if (fabsf(dn) < 1e-3f) return;
+  float g = (sx * by - bx * sy) / dn, k = (ax * sy - sx * ay) / dn;
+  float c[3][3] = {{q[1].x - q[0].x + g * q[1].x, q[1].y - q[0].y + g * q[1].y, g}, {q[3].x - q[0].x + k * q[3].x, q[3].y - q[0].y + k * q[3].y, k}, {q[0].x, q[0].y, 1}};
+  FR(i, 9) { const float *u = c[(i / 3 + 1) % 3], *v = c[(i / 3 + 2) % 3]; n[i] = u[(i + 1) % 3] * v[(i + 2) % 3] - u[(i + 2) % 3] * v[(i + 1) % 3]; }
+  V m = r_mid(q[0], q[2]); float z = n[6] * m.x + n[7] * m.y + n[8] < 0 ? -1 : 1; FR(i, 9) n[i] *= z;
+  FR(i, 3) n[i] = n[i] * w + n[6 + i], n[3 + i] = n[3 + i] * h + n[6 + i];
+  r_warp(img, w + 2, h + 2, n, 2 * w / (hypotf(q[1].x - q[0].x, q[1].y - q[0].y) + hypotf(bx, by) + .01f), 2 * h / (hypotf(q[3].x - q[0].x, q[3].y - q[0].y) + hypotf(ax, ay) + .01f), 1, o, RR(r_vbox(q, 4), 1));
+}
+static int r_float(void) {
+  if (!r_begin(O_XF, 1)) return 0;
+  R *b = &r_op.box;
+  if (LY.kind == L_VECTOR) *b = r_bounds(r_op.src);
+  else {
+    Cel *f = r_lift(r_op.src, r_op.c); *b = r_bounds(f);
+    int w = b->x1 - b->x0 + 2, h = b->y1 - b->y0 + 2; Key *k = key_cur(); u8 t[TS];
+    r_op.img = r_flat(f, RR(*b, 1)), cel_free(f), cel_free(r_op.src), r_op.src = cel_ref(k->c), r_op.c = cel_own(k);
+    if (D.sel) { r_op.sim = calloc((size_t)w * h, 4); FR(y, h - 2) for (int x = 0, n; x < w - 2; x += n) { n = MIN(TS, w - 2 - x); const u8 *s = r_cov(D.sel, b->x0 + x, b->y0 + y, n, t); FR(i, n) r_op.sim[(size_t)(y + 1) * w + x + 1 + i] = (u32)s[i] << 24; } }
+  }
+  if (empty(*b)) return ras_cancel(), toast("Nothing to transform here"), 0;
+  return r_corners(r_op.q, *b), r_op.stale = 1;
+}
+static void r_xfdraw(void) {
+  const V *q = r_op.q; R b = r_op.box, n = isect(CANVAS, RR(r_vbox(q, 4), 1));
+  if (!r_op.img) {
+    float w = b.x1 - b.x0, h = b.y1 - b.y0; M a = mul((M){(q[1].x - q[0].x) / w, (q[1].y - q[0].y) / w, (q[3].x - q[0].x) / h, (q[3].y - q[0].y) / h, q[0].x, q[0].y}, (M){1, 0, 0, 1, -b.x0, -b.y0});
+    FR(i, r_op.c->ns) r_op.c->s[i].m = mul(a, r_op.src->s[i].m);
+    vec_cache(r_op.c), dirty_all(); return;
+  }
+  r_restore(r_op.last), dirty(r_bbox(r_op.m, r_op.last)), r_op.last = n; if (empty(n)) return;
+  Surf s = r_surf(n.x1 - n.x0, n.y1 - n.y0); r_quad(r_op.img, q, &s, (V){n.x0, n.y0}), r_stamp(r_op.c, &s, n.x0, n.y0, 255, 0, 0), free(s.p), dirty(r_bbox(r_op.m, n));
+}
+static void r_xfdown(V p) {
+  float tol = 9 * ov_px().x * ov_px().y * hypotf(r_op.mi.a, r_op.mi.b), in = 0; r_op.h = -1;
+  FR(i, 8) { V h = r_handle(r_op.q, i); if (hypotf(h.x - p.x, h.y - p.y) < tol) { r_op.h = i; break; } }
+  FR(i, 4) { V a = r_op.q[i], b = r_op.q[(i + 1) % 4]; if ((a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y)) in = !in; }
+  if (r_op.h < 0) r_op.h = in ? 8 : 9;
+  r_op.p0 = p, memcpy(r_op.q0, r_op.q, sizeof r_op.q);
+}
+static void r_xfdrag(V p) {
+  V *q = r_op.q, *o = r_op.q0, a = r_op.p0, d = {p.x - a.x, p.y - a.y}, t = r_handle(o, 4), r = r_handle(o, 5), b = r_handle(o, 6), l = r_handle(o, 7), c = r_mid(t, b); int h = r_op.h; M T = ID;
+  if (h == 8) { if (A.mods & MOD_SHIFT) *(fabsf(d.x) > fabsf(d.y) ? &d.y : &d.x) = 0; T.e = roundf(d.x), T.f = roundf(d.y); }
+  else if (h == 9) {
+    float w = atan2f(p.y - c.y, p.x - c.x) - atan2f(a.y - c.y, a.x - c.x); if (A.mods & MOD_SHIFT) w = roundf(w * 3.8197186f) / 3.8197186f;
+    T = mul((M){cosf(w), sinf(w), -sinf(w), cosf(w), c.x, c.y}, (M){1, 0, 0, 1, -c.x, -c.y});
+  } else if (A.mods & MOD_CTRL) {
+    memcpy(q, o, sizeof r_op.q); FR(i, 1 + (h > 3)) q[(h + i) % 4].x += d.x, q[(h + i) % 4].y += d.y;
+    r_op.stale = 1; return;
+  } else {
+    static const signed char H[8][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}, {0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+    M B = {(r.x - l.x) / 2, (r.y - l.y) / 2, (b.x - t.x) / 2, (b.y - t.y) / 2, c.x, c.y}, I = inv(B); V u = app(I, p), v = app(I, a), z = {A.mods & MOD_ALT ? 0 : -H[h][0], A.mods & MOD_ALT ? 0 : -H[h][1]};
+    float sx = H[h][0] ? (u.x - z.x) / (v.x - z.x) : 1, sy = H[h][1] ? (u.y - z.y) / (v.y - z.y) : 1;
+    if (A.mods & MOD_SHIFT) sx = sy = fabsf(sx - 1) > fabsf(sy - 1) ? sx : sy;
+    if (fabsf(sx) < .002f) sx = .002f;
+    if (fabsf(sy) < .002f) sy = .002f;
+    T = mul(mul(B, (M){sx, 0, 0, sy, z.x * (1 - sx), z.y * (1 - sy)}), I);
+  }
+  FR(i, 4) q[i] = app(T, o[i]);
+  r_op.stale = 1;
+}
+
+#include "effects.h"
+static void filter_preview(int kind, float a, float b, float c, int end) {
+  if (end < 0) { ras_cancel(); return; }
+  if (end == 2) { if (r_op.k==O_FILT) r_op.stale=r_op.h=0,r_restore(CANVAS),dirty_all(); return; }
+  if (r_op.k != O_FILT && !r_begin(O_FILT, 0)) return;
+  if (!r_op.h || r_op.kind!=kind || a!=r_op.a || b!=r_op.b || c!=r_op.c3)
+    r_op.kind = kind, r_op.a = a, r_op.b = b, r_op.c3 = c, r_op.stale = r_op.h = 1;
+  if (end) ras_commit(); else ui_dirty();
+}
+static void filter(int kind, float a, float b, float c) { filter_preview(kind, a, b, c, 1); }
+
+static V *r_pts; static int r_npt;
+static void r_flush(void) {
+  if (r_op.k == O_STROKE) r_skflush();
+  if (!r_op.stale) return;
+  r_op.stale = 0;
+  if (r_op.k == O_XF) r_xfdraw();
+  if (r_op.k == O_FILT) r_filt();
+  if (r_op.k == O_GRAD) {
+    V a = r_op.p0, b = r_op.p1; float x = b.x - a.x, y = b.y - a.y; if (x * x + y * y < 1) return;
+    Paint p = A.fill.kind >= P_LINEAR ? A.fill : (Paint){.kind = P_LINEAR, .c = {A.col[0], A.col[1]}}; p.g = (M){x, y, -y, x, a.x, a.y}, r_fill(0, &p, 0);
+  }
+}
+static void r_end(void) {
+  int tiles = TW * TH;
+  r_skfree();
+  if (r_op.c) FR(i, tiles) { Tile *t = r_op.c->t[i]; if (t && t->rc == 1 && !r_any(t->px, sizeof t->px)) r_drop(t), r_op.c->t[i] = 0; }
+  cel_free(r_op.src), free(r_op.img), free(r_op.sim), memset(&r_op, 0, sizeof r_op), r_npt = 0, ui_dirty();
+}
+static void ras_commit(void) {
+  if (!r_op.k) return;
+  if (r_op.k == O_STROKE) r_skdone(), r_end0 = sk.raw, r_has = 1;
+  r_flush();
+  if (sk.sel && !sk.mask && !r_any(D.sel, D.w * D.h)) r_unmask(D.sel), D.sel = 0;
+  if (r_op.sim) {
+    V q[4]; FR(i, 4) q[i] = app(r_op.m, r_op.q[i]);
+    Surf s = r_surf(D.w, D.h); u8 *m = r_mask(0); r_quad(r_op.sim, q, &s, (V){0}); FR(i, D.w * D.h) m[i] = s.p[i] >> 24;
+    free(s.p), r_seltake(m);
+  }
+  r_end();
+}
+static void ras_cancel(void) { int h = r_op.hist; if (r_op.k) r_end(); if (h) r_rollback(); }
+static void r_pickup(float x, float y) { if (x >= 0 && y >= 0 && x < D.w && y < D.h) { u32 c = composite()[(size_t)y * D.w + (int)x]; if (c >> 24) A.col[0] = unpremul(c) | 0xff000000; ui_dirty(); } }
+static void ras_down(float x, float y, float p) {
+  int t = A.tool; V v = {x, y}; if (r_op.k != O_XF || t != T_MOVE) ras_commit();
+  if (t == T_PICK || (A.mods & MOD_ALT && t <= T_GRAD && t != T_SELPEN && t != T_SELERASE)) { r_op.k = O_PICK, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f, r_pickup(x, y); return; }
+  if (t <= T_SELERASE || t >= T_CLONE) r_skdown(x, y, p);
+  else if (t == T_BUCKET || t == T_WAND) {
+    u32 key = 0; u8 *m = t == T_WAND || r_editable() ? r_flood(x, y, &key) : 0; Paint c = {.kind = P_SOLID, .c = {A.col[0]}, .g = ID};
+    if (t == T_WAND) r_select(m, A.mods); else { if (r_begin(O_FILT, 0) && m) r_fill(m, &c, key), r_end(); r_unmask(m); }
+  } else if (t == T_GRAD) { if (r_begin(O_GRAD, 0)) r_op.p0 = r_op.p1 = v; }
+  else if (t == T_LASSO || t == T_RECTSEL) { r_op.k = O_SEL, r_op.tool = t, r_op.mods = A.mods, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f, r_op.p0 = r_op.p1 = v, r_npt = 0; R_PUSH(r_pts, r_npt, v); }
+  else if (t == T_MOVE && (r_op.k || r_float())) r_xfdown(app(r_op.mi, v));
+}
+static void ras_move(float x, float y, float p) {
+  V v = {x, y}; ui_dirty();
+  switch (r_op.k) {
+  case O_STROKE: r_skmove(r_pen(x, y, p)); break;
+  case O_PICK: r_pickup(x, y); break;
+  case O_GRAD: if (A.mods & MOD_SHIFT) { float dx = x - r_op.p0.x, dy = y - r_op.p0.y, a = roundf(atan2f(dy, dx) * 1.2732395f) / 1.2732395f, d = hypotf(dx, dy); v = (V){r_op.p0.x + cosf(a) * d, r_op.p0.y + sinf(a) * d}; } r_op.p1 = v, r_op.stale = 1; break;
+  case O_SEL: r_op.p1 = v; if (r_op.tool == T_LASSO && hypotf(v.x - r_pts[r_npt - 1].x, v.y - r_pts[r_npt - 1].y) > .7f * ov_px().x) R_PUSH(r_pts, r_npt, v); break;
+  case O_XF: if (r_op.h >= 0) r_xfdrag(app(r_op.mi, v));
+  }
+}
+static void ras_up(void) {
+  if (r_op.k == O_XF) { r_op.h = -1; return; }
+  if (r_op.k == O_SEL) {
+    V q[4], a = r_op.p0, b = r_op.p1; int mods = r_op.mods, rect = r_op.tool == T_RECTSEL; r_corners(q, (R){(int)roundf(MIN(a.x, b.x)), (int)roundf(MIN(a.y, b.y)), (int)roundf(MAX(a.x, b.x)), (int)roundf(MAX(a.y, b.y))});
+    u8 *m = rect ? r_poly(q, 4) : r_poly(r_pts, r_npt); r_end();
+    if (r_any(m, D.w * D.h)) r_select(m, mods); else { r_unmask(m); if (!(mods & (MOD_SHIFT | MOD_ALT))) sel_none(); }
+    return;
+  }
+  ras_commit();
+}
+static void ras_tick(double dt) {
+  if (r_op.k != O_STROKE) return;
+  if (A.snap && !sk.nsnap && sk.nhand > 3 && (sk.rest += (float)dt) > .5f) r_snap(), sk.rest = -1e9f;
+  if (sk.nsnap) { if (sk.redo) ui_dirty(); return; }
+  int before=sk.n;
+  if (A.stab && !sk.b->pixel && hypotf(sk.sm[0] - sk.raw[0], sk.sm[1] - sk.raw[1]) > .3f * ov_px().x * sk.k) { sk.sm += (sk.raw-sk.sm)*(1-expf(-(float)dt*150/(1+.5f*A.stab))); r_feed(sk.sm); }
+  if (sk.tool == T_AIR) { Pen p = sk.sm; p[PEN_DWELL] = (float)dt * 2, r_step(p); }
+  if (before!=sk.n) ui_dirty();
+}
+
+static V *r_ol; static int r_nol; static R r_olb;
+static void r_outline(void) {
+  static int ser; if (ser == SELH(D.sel)[1]) return;
+  ser = SELH(D.sel)[1], r_nol = 0, r_olb = (R){0}; int w = D.w, *vs = malloc(sizeof(int) * (w + 1)); u8 *none = calloc(w, 1);
+  FR(y, D.h + 1) {
+    const u8 *a = y ? D.sel + (size_t)(y - 1) * w : none, *b = y < D.h ? D.sel + (size_t)y * w : none; if (!memcmp(a, b, w)) continue;
+    for (int x = 0, h = -1; x <= w; x++) {
+      int a0 = x && a[x - 1] > 127, a1 = x < w && a[x] > 127, b0 = x && b[x - 1] > 127, b1 = x < w && b[x] > 127;
+      if (a0 != a1 && b0 == b1) { V p = {x, vs[x]}, q = {x, y}; R_PUSH(r_ol, r_nol, p); R_PUSH(r_ol, r_nol, q); }
+      if (a0 == a1 && b0 != b1) vs[x] = y;
+      if (a1 != b1 && h < 0) h = x;
+      if (a1 == b1 && h >= 0) { V p = {h, y}, q = {x, y}; R_PUSH(r_ol, r_nol, p); R_PUSH(r_ol, r_nol, q); r_olb = join(r_olb, (R){h, y - 1, x, y + 1}), h = -1; }
+    }
+  }
+  free(vs), free(none);
+}
+static void r_guides(void) {
+  int n = MAX(A.sym_n, 1), rays = A.mirror ? 2 * n : n > 1 ? n : 0; V c = A.sym_c; if (A.tool > T_SELERASE || !rays) return;
+  FR(i, rays) {
+    float a = 6.2831853f * i / rays, x = sinf(a), y = -cosf(a), t = 1e9f; if (fabsf(x) > 1e-4f) t = ((x > 0 ? D.w : 0) - c.x) / x;
+    if (fabsf(y) > 1e-4f) t = MIN(t, ((y > 0 ? D.h : 0) - c.y) / y);
+    ov_line(c, (V){c.x + x * t, c.y + y * t}, 0);
+  }
+  ov_handle(c, 1);
+}
+static void ras_overlay(void) {
+  V q[4], a = r_op.p0, b = r_op.p1; int style = 2;
+  if ((A.tool == T_CLONE || A.tool == T_HEAL) && A.source_set) {
+    V p = sk.t ? app(r_op.m,(V){sk.raw[0]+sk.dx,sk.raw[1]+sk.dy}) : A.source; float k = ov_px().x*7;
+    ov_line((V){p.x-k,p.y},(V){p.x+k,p.y},2), ov_line((V){p.x,p.y-k},(V){p.x,p.y+k},2);
+  }
+  if (r_op.k == O_XF && A.tool != T_MOVE) ras_commit();
+  if (r_op.k == O_SEL && r_op.tool == T_LASSO) FR(i, r_npt - 1) ov_line(r_pts[i], r_pts[i + 1], 1);
+  if (r_op.k == O_SEL && r_op.tool == T_RECTSEL) { r_corners(q, (R){(int)roundf(a.x), (int)roundf(a.y), (int)roundf(b.x), (int)roundf(b.y)}); FR(i, 4) ov_line(q[i], q[(i + 1) % 4], 1); }
+  r_guides();
+  if (r_op.k == O_GRAD) ov_line(a, b, 2), ov_handle(a, 1), ov_handle(b, 3);
+  if (D.sel) { r_outline(); if (r_op.k != O_XF && !r_tint()) for (int i = 0; i < r_nol; i += 2) ov_line(r_ol[i], r_ol[i + 1], 1); }
+  if (A.tool != T_MOVE || D.lay >= CS.nl) return;
+  if (r_op.k == O_XF) memcpy(q, r_op.q, sizeof q); else {
+    static int was[6]; static R box; int now[6] = {r_edits, D.cur, D.lay, D.f, D.sel ? SELH(D.sel)[1] : 0, 1}; Key *k = key_at(&LY, D.f); r_matrix(), style = 0;
+    if (memcmp(was, now, sizeof was)) memcpy(was, now, sizeof was), box = k && k->c && r_editable() ? r_bounds(k->c) : (R){0}, box = D.sel ? isect(box, r_bbox(r_op.mi, r_olb)) : box;
+    if (empty(box)) return;
+    r_corners(q, box);
+  }
+  FR(i, 4) ov_line(app(r_op.m, q[i]), app(r_op.m, q[(i + 1) % 4]), style);
+  FR(i, 8) ov_handle(app(r_op.m, r_handle(q, i)), 0);
+}
+
+static struct { Cel *c; M m; } r_cb;
+static void (*r_clipboard)(Cel *, M);
+static void (*r_request)(void);
+static void pix_merged(void) {
+  ras_commit(), f_finish();
+  Surf s = r_surf(D.w, D.h); u32 bg = premul(D.bg);
+  if (bg) FR(i, D.w * D.h) s.p[i] = bg;
+  render_sym(D.cur, D.f, ID, 1, &s);
+  if (D.sel) FR(i, D.w * D.h) s.p[i] = scale8(s.p[i], D.sel[i]);
+  cel_free(r_cb.c), r_cb.c = cel_new(), r_cb.m = ID, r_stamp(r_cb.c, &s, 0, 0, 255, 0, 0), free(s.p);
+  if (r_clipboard) r_clipboard(r_cb.c, ID);
+}
+static void pix_copy(int cut) {
+  if (cut ? !r_begin(O_FILT, 0) : (ras_commit(), D.lay >= CS.nl || LY.kind == L_FOLDER)) return;
+  if (!cut) r_matrix();
+  Key *k = key_at(&LY, D.f); if (!k || !k->c) return;
+  cel_free(r_cb.c), r_cb.c = r_lift(cut ? r_op.src : k->c, cut ? r_op.c : 0), r_cb.m = r_op.m;
+  if (cut) dirty_all(), r_end();
+  if (r_clipboard) r_clipboard(r_cb.c, r_cb.m);
+}
+static void r_paste(void) { if (!r_cb.c) return toast("No picture to paste"); lay_add(L_RASTER); cel_free(LY.k->c), LY.k->c = cel_ref(r_cb.c), LY.k->m = r_cb.m, dirty_all(); }
+
+static void pix_paste(void) { if (r_request) r_request(); else r_paste(); }
+
+static int r_block(int i) { int s = i; if (CS.l[i].kind == L_FOLDER) while (s && CS.l[s - 1].depth > CS.l[i].depth) s--; return s; }
+static void r_insert(int at, Layer l) { GROW(CS.l, CS.nl), memmove(CS.l + at + 1, CS.l + at, sizeof(Layer) * (CS.nl++ - at)), CS.l[at] = l, D.lay = at; }
+static void r_remove(int s, int e) { for (int i = s; i < e; i++) r_lfree(CS.l + i); memmove(CS.l + s, CS.l + e, sizeof(Layer) * (CS.nl - e)), CS.nl -= e - s; }
+static Layer r_layer(int kind, int depth) {
+  Layer l = {.kind = kind, .op = 255, .vis = 1, .depth = depth, .open = 1};
+  for (int n = 1, used = 1; used; n++) { snprintf(l.name, sizeof l.name, "%s %d", ((const char *[]){"Layer", "Vector", "Folder"})[kind], n), used = 0; FR(i, CS.nl) used |= !strcmp(CS.l[i].name, l.name); }
+  if (kind != L_FOLDER) l.k = malloc(sizeof(Key)), l.nk = 1, l.k[0] = (Key){.c = cel_new(), .m = ID, .alpha = 1};
+  return l;
+}
+static void lay_add(int kind) { undo_push(), r_insert(CS.nl ? D.lay + 1 : 0, r_layer(kind, CS.nl ? LY.depth : 0)), dirty_all(); }
+static void lay_del(void) {
+  int s = r_block(D.lay), e = D.lay + 1; undo_push(); if (e - s == CS.nl) r_insert(CS.nl, r_layer(L_RASTER, 0));
+  r_remove(s, e), D.lay = MAX(0, s - 1), dirty_all();
+}
+static void lay_dup(void) {
+  int s = r_block(D.lay), n = D.lay + 1 - s; undo_push();
+  FR(i, n) { Layer l = r_lcopy(CS.l + s + i); if (i == n - 1) l.name[sizeof l.name - 6] = 0, strcat(l.name, " copy"); r_insert(s + n + i, l); }
+  dirty_all();
+}
+static void lay_move(int from, int to) {
+  int s = r_block(from), n = from + 1 - s, g = to > from ? to + 1 - n : to, nl = CS.nl - n, d; if (to < 0 || to >= CS.nl || (to >= s && to <= from)) return;
+  undo_push(); Layer *L = CS.l, *t = r_dup(L + s, sizeof(Layer) * n); memmove(L + s, L + s + n, sizeof(Layer) * (nl - s));
+  d = g < nl ? L[g].depth + (L[g].kind == L_FOLDER) : 0;
+  for (int j = g; j < nl; j++) if (L[j].kind == L_FOLDER && !L[j].open) { int b = j; while (b && L[b - 1].depth > L[j].depth) b--; if (b < g || b == j) { if (to > from && b < g) g = j + 1, d = g < nl ? L[g].depth + (L[g].kind == L_FOLDER) : 0; else if (b <= g) g = b, d = L[j].depth; } }
+  memmove(L + g + n, L + g, sizeof(Layer) * (nl - g)); int dd = d - t[n - 1].depth; FR(i, n) t[i].depth += dd;
+  memcpy(L + g, t, sizeof(Layer) * n), free(t), D.lay = g + n - 1, dirty_all();
+}
+static void r_collapse(int lo, int hi, int base) {
+  Layer *b = base < 0 ? 0 : CS.l + base, p = b ? *b : r_layer(L_RASTER, 0), r = p; int one = r_next(CS.l, lo, hi, CS.l[hi - 1].depth) == hi - 1;
+  r.kind = L_RASTER, r.k = 0, r.nk = 0, r.vis = 1, r.mask = 0, r.mhide = r.medit = 0; if (!one) r.op = 255;
+  if (b) { b->blend = b->clip = 0, b->vis = 1; if (one) b->op = 255; } else r_lfree(&p);
+  FR(f, CS.nf) {
+    int cut = !f; for (int i = lo; i < hi; i++) { Key *k = key_at(CS.l + i, f); if (k) { cut |= k->f == f || k->tween; if (k->c) FR(j, k->c->ns) cut |= k->c->s[j].kind == S_SYM; } }
+    if (!cut) continue;
+    Surf s = r_surf(D.w, D.h); Cel *c = cel_new(); r_stack(CS.l, lo, hi, f, ID, &s), r_stamp(c, &s, 0, 0, 255, 0, 0), free(s.p);
+    GROW(r.k, r.nk), r.k[r.nk++] = (Key){.f = f, .c = c, .m = ID, .alpha = 1};
+  }
+  r_remove(lo, hi), r_insert(lo, r), dirty_all();
+}
+static void lay_merge(void) {
+  int s = r_block(D.lay), e = D.lay + 1; if (LY.kind != L_FOLDER && (!s || CS.l[s - 1].depth != LY.depth)) { toast("No layer below to merge with"); return; }
+  undo_push(); if (LY.kind == L_FOLDER) r_collapse(s, e, e - 1); else r_collapse(r_block(s - 1), e, s - 1);
+}
+static void lay_flatten(void) { undo_push(), r_collapse(0, CS.nl, -1); }
+static void lay_rasterize(void) { if (LY.kind != L_RASTER) undo_push(), r_collapse(r_block(D.lay), D.lay + 1, D.lay); }
+static void lay_mask(int op) {
+  ras_commit();
+  if (op != MASK_SET && !LY.mask) return;
+  if (op == MASK_EDIT) {
+    LY.medit ^= 1;
+    if (LY.medit && LY.mhide) undo_push(), LY.mhide = 0, dirty_all();
+  } else {
+    if (op != MASK_SELECT && LY.lock) return toast("Unlock this layer first");
+    undo_push();
+    if (op == MASK_SET) {
+      r_unmask(LY.mask), LY.mask = r_mask(D.sel), LY.mhide = 0, LY.medit = 1;
+      if (!D.sel) memset(LY.mask, 255, D.w * D.h);
+      else r_unmask(D.sel), D.sel = 0;
+    } else if (op == MASK_SELECT) r_seltake(r_mask(LY.mask));
+    else if (op == MASK_INVERT) { u8 *p = r_mask(0); FR(i, D.w * D.h) p[i] = 255 - LY.mask[i]; r_unmask(LY.mask), LY.mask = p; }
+    else if (op == MASK_TOGGLE) { LY.mhide ^= 1; if (LY.mhide) LY.medit = 0; }
+    else if (op == MASK_DROP) r_unmask(LY.mask), LY.mask = 0, LY.medit = LY.mhide = 0;
+    else if (op == MASK_APPLY) LY.mhide = 0, r_collapse(r_block(D.lay), D.lay + 1, D.lay);
+    dirty_all();
+  }
+  if (op == MASK_EDIT || op == MASK_SET) toast(LY.medit ? "Editing mask. Erase to hide, paint to reveal" : "Editing layer");
+  ui_dirty();
+}
+static void lay_transfer(void) {
+  int at = D.lay, lo = at - 1; if (lo < 0 || CS.l[lo].kind != L_RASTER || CS.l[lo].depth != LY.depth || !r_editable()) { toast("No raster layer below to transfer to"); return; }
+  undo_push(), D.lay = lo; Key *k = key_cur(); D.lay = at; if (!k) return;
+  Surf s = r_surf(D.w, D.h); r_item(CS.l, at, at, D.f, inv(k->m), 255, 0, 0, &s), r_stamp(cel_own(k), &s, 0, 0, LY.op, LY.blend, LY.clip || CS.l[lo].alock), free(s.p);
+  k = key_cur(), cel_free(k->c), k->c = cel_new(), dirty_all();
+}
+static void lay_clear(void) {
+  if (!r_begin(O_FILT, 1)) return;
+  if (LY.kind == L_VECTOR) { Key *k = key_cur(); r_op.c = 0, cel_free(k->c), k->c = cel_new(); } else cel_free(r_lift(r_op.src, r_op.c));
+  dirty_all(), r_end();
+}
+
+static void r_xfkey(Key *k, M f, int syms) {
+  Cel *o = k->c, *c; M fi = inv(f); k->m = mul(mul(f, k->m), fi); if (!o) return;
+  k->c = c = cel_new();
+  if (o->ns) { c->s = r_dup(o->s, sizeof(Shape) * o->ns), c->ns = o->ns; FR(i, c->ns) { Shape *s = c->s + i; s->n = r_dup(s->n, sizeof(Node) * s->nn), s->m = mul(f, s->m); if (syms && s->kind == S_SYM) s->m = mul(s->m, fi); } vec_cache(c); }
+  else { Surf s = r_surf(D.w, D.h); cel_draw(o, f, 1, &s), r_stamp(c, &s, 0, 0, 255, 0, 0), free(s.p); }
+  cel_free(o);
+}
+static void r_xfmask(u8 **a, int w, int h, M f) {
+  if (!*a) return;
+  M k = inv(f); u8 *m = r_mask(0);
+  FR(y, D.h) FR(x, D.w) m[y * D.w + x] = r_maskval(*a, app(k, (V){x + .5f, y + .5f}), w, h);
+  r_unmask(*a), *a = m;
+}
+static void r_xfdoc(int w, int h, M f) {
+  if (!z_dim(w, h)) return toast("Canvas too large");
+  int x = D.w, y = D.h; undo_push(), D.w = w, D.h = h, r_has = 0, r_xfmask(&D.sel, x, y, f), A.sym_c = app(f, A.sym_c);
+  FR(i, D.ns) FR(j, D.s[i].nl) { Layer *l = D.s[i].l + j; r_xfmask(&l->mask, x, y, f); FR(k, l->nk) r_xfkey(l->k + k, f, 1); }
+  dirty_all();
+}
+static void doc_resize(int w, int h, int scale) { w = CL(w, 1, 16384), h = CL(h, 1, 16384); r_xfdoc(w, h, scale ? (M){(float)w / D.w, 0, 0, (float)h / D.h, 0, 0} : (M){1, 0, 0, 1, (float)r_div(w - D.w, 2), (float)r_div(h - D.h, 2)}); }
+static void doc_flip(int vert) { r_xfdoc(D.w, D.h, vert ? (M){1, 0, 0, -1, 0, D.h} : (M){-1, 0, 0, 1, D.w, 0}); }
+static void doc_rot90(int dir) { r_xfdoc(D.h, D.w, dir > 0 ? (M){0, 1, -1, 0, D.h, 0} : (M){0, -1, 1, 0, 0, D.w}); }
+static void lay_flip(int vert) { if (!r_editable()) return; M m = vert ? (M){1, 0, 0, -1, 0, D.h} : (M){-1, 0, 0, 1, D.w, 0}; undo_push(), r_xfkey(key_cur(), m, 0), r_xfmask(&LY.mask, D.w, D.h, m), dirty_all(); }
+static void doc_crop(void) {
+  if (!D.sel) return;
+  R b = {D.w, D.h, 0, 0};
+  FR(y, D.h) FR(x, D.w) if (D.sel[(size_t)y * D.w + x]) b.x0 = MIN(x, b.x0), b.x1 = MAX(x + 1, b.x1), b.y0 = MIN(y, b.y0), b.y1 = y + 1;
+  if (!empty(b)) r_xfdoc(b.x1 - b.x0, b.y1 - b.y0, (M){1, 0, 0, 1, -b.x0, -b.y0});
+}
+static void ras_quantize(int mode) {
+  if (!lib_palette(0) || !r_begin(O_FILT,0)) return;
+  R r = r_bounds(r_op.src);
+  if (empty(r)) { ras_cancel(); return; }
+  Img m = {r_flat(r_op.src,r),r.x1-r.x0,r.y1-r.y0};
+  if (!m.p) { ras_cancel(); return; }
+  FR(i,m.w*m.h) m.p[i] = unpremul(m.p[i]);
+  lib_quantize(m,mode);
+  for (int y = r.y0; y < r.y1; y++) for (int x = r.x0, n; x < r.x1; x += n) {
+    n = MIN(TS-x%TS,r.x1-x);
+    if (!r_op.src->t[y/TS*TW+x/TS]) continue;
+    u8 b[TS]; const u8 *sel = r_cov(D.sel,x,y,n,b);
+    if (!r_any(sel,n)) continue;
+    u32 *dst = tile_own(r_op.c,x/TS,y/TS) + y%TS*TS+x%TS;
+    const u32 *src = m.p + (y-r.y0)*m.w + x-r.x0;
+    FR(i,n) dst[i] = mix(dst[i],premul(src[i]),sel[i]);
+  }
+  free(m.p),dirty(r_bbox(r_op.m,r)),r_end();
+}

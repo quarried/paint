@@ -1,0 +1,31 @@
+# PaintTM
+
+Draw, paint, edit paths and animate in the same document. Start in Essentials and switch workspaces from the toolbar. Press F1 to find or change a shortcut.
+
+## Run
+
+Open the release `index.html` locally or upload it to a static host. It contains the editor, brushes, palettes and codecs. Drawings stay on the device.
+
+| Build | Command | Needs |
+| --- | --- | --- |
+| Single HTML file | `sh paint.c web` | Zig 0.16.0, gzip, base64 |
+| Offline PWA | `sh paint.c pwa` | Web tools and a host C compiler |
+| Desktop | `sh paint.c native` | Clang or GCC, pkg-config, SDL3 |
+| Launch desktop | `sh paint.c run [file…]` | Same as desktop |
+
+Use a POSIX shell on macOS or Linux, or MSYS2 on Windows. The desktop build uses ImageIO on macOS and can use SDL3_image on Linux.
+
+Pushing a release tag builds and attaches only `index.html`. For a portable copy choose **Help → Save offline app**. For an installable app with offline navigation, serve the contents of `pwa/` together over HTTPS.
+
+## Paint
+
+- Use **View → Input settings** to test a pen or Force Touch. Choose **Calibrate**, vary your pressure up to a comfortable level, then lift. **More** exposes each device’s minimum and maximum. Force and tilt depend on the hardware and browser.
+- Open documents in tabs, place them as editable groups, or import flattened layers. Use a vector layer for adjustable paths, text and stamps. On a raster layer these tools paint pixels.
+- Save a `.ptm` project for layers, masks, paths, symbols, selection and animation. Local recovery is best effort. Save a separate copy before clearing browser data.
+- **File → Export** writes an exchange format. Choose **Keep Paint project** or **ZIP with project** for an editable copy including hidden content. For public sharing, export a flattened PNG or JPEG with this option off.
+
+## Exchange
+
+Supported formats include PSD, PSB, SAI 1 and 2, Procreate, Krita, OpenRaster, XCF, Aseprite, SVG, PDF, EPS, OpenDocument, TIFF, EXR, PNG, JPEG, WebP, GIF and APNG. Clip Studio and PDF-compatible Illustrator documents are import only.
+
+The canvas uses 8-bit RGBA. Other editors’ effects, text, brushes and timelines may be approximated or rasterized. SAI linework is experimental. Availability of additional system codecs varies by device.
