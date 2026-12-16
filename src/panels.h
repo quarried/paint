@@ -8,8 +8,8 @@ typedef struct {
 } Desk;
 typedef struct { Dock d; R r,head,bar; int min,size; } DBox;
 static const int dk_lib[]={DK_BRUSH,DK_SWATCH,DK_GRAD,DK_TEXTURE,DK_STYLE};
-static const char *const dk_name[]={"Tools","Colour","Tool settings","Swatches","Gradients","Brushes","Textures","Styles","Layers","Navigator","Properties","Symbols","Pixel palette","Timeline"};
-static const u8 dk_parent[]={DK_TOOLS,DK_TOOLS,DK_TOOLS,DK_SWATCH,DK_GRAD,DK_BRUSH,DK_BRUSH,DK_BRUSH,DK_LAYERS,DK_LAYERS,DK_LAYERS,DK_LAYERS,DK_PALETTE,DK_TIME};
+static const char *const dk_name[]={"Tools","Colour","Tool settings","Swatches","Gradients","Brushes","Textures","Styles","Layers","Navigator","Properties","Symbols","Pixel palette","Timeline","History","Info"};
+static const u8 dk_parent[]={DK_TOOLS,DK_TOOLS,DK_TOOLS,DK_SWATCH,DK_GRAD,DK_BRUSH,DK_BRUSH,DK_BRUSH,DK_LAYERS,DK_LAYERS,DK_LAYERS,DK_LAYERS,DK_PALETTE,DK_TIME,DK_HISTORY,DK_INFO};
 static Desk dk_saved[2][U_SIMPLE+1];
 static struct {
   R full,body,side[3],edge[3],hint[DK_N],target;
@@ -69,7 +69,7 @@ static void dk_init(void) {
     else DK_GROUP(DK_RIGHT,ui.o.shelf,DK_BRUSH,DK_TEXTURE,DK_STYLE);
   }
   if(!(no&HIDE_LEFT)) {
-    if(!(no&HIDE_NAV)) DK_GROUP(DK_RIGHT,0,DK_NAV);
+    if(!(no&HIDE_NAV)) DK_GROUP(DK_RIGHT,0,DK_NAV,DK_HISTORY,DK_INFO);
     DK_GROUP(DK_RIGHT,ui.o.dock,DK_LAYERS,DK_PROPS,DK_SYMBOLS);
   }
   if(!(no&HIDE_TIME)) DK_GROUP(DK_BOTTOM,0,DK_TIME);
@@ -215,7 +215,7 @@ static void dk_focus(int id) {
     if(dk_desk()->d[a].space<0)dk_desk()->d[a].space=0;
     dk_raise(id);
   }
-  else if(ui.big && id!=DK_NAV && (id!=DK_PALETTE||PIXMODE) && (id!=DK_SWATCH||!PIXMODE) && !(id==DK_TIME&&ui.pad)) {
+  else if(ui.big && id<DK_HISTORY && id!=DK_NAV && (id!=DK_PALETTE||PIXMODE) && (id!=DK_SWATCH||!PIXMODE) && !(id==DK_TIME&&ui.pad)) {
     static const u8 sh[]={SH_TOOLS,SH_COLOR,SH_BRUSH,SH_COLOR,SH_COLOR,SH_BRUSH,SH_BRUSH,SH_PROPS,SH_LAYERS,0,SH_PROPS,SH_PROPS,SH_COLOR,SH_TIME};
     static const u8 sub[]={0,0,0,1,2,1,2,2,0,0,0,1,1,0};
     int n=ui.sheet=sh[id];
@@ -351,10 +351,12 @@ static int dk_overlap(R r) {
   return 0;
 }
 static void dk_grip(R b,int vert,int hot) {
-  int x=(b.x0+b.x1)/2,y=(b.y0+b.y1)/2;
+  if(!u_show(b,UH(0x387b6452,vert,hot)))return;
+  int x=(b.x0+b.x1)/2,y=(b.y0+b.y1)/2,k=DP(2),d=u_edge();
   FR(i,vert?4:6) {
-    int off=DP((i-(vert?1.5f:2.5f))*4),k=MAX(ui.lw,DP(2)),a=x+(vert?0:off)-k/2,c=y+(vert?off:0)-k/2;
-    u_box((R){a,c,a+k,c+k+ui.lw},0,HX(hot?ACC:0x7c9ebd),HX(0xffffff),0);
+    int off=DP((i-(vert?1.5f:2.5f))*4),a=x+(vert?0:off)-k/2,c=y+(vert?off:0)-k/2;
+    u_fill(isect(b,(R){a,c+k,a+k,c+k+d}),0,~0u,~0u);
+    u_fill(isect(b,(R){a,c,a+k,c+k}),0,HX(hot?ACC:0x6b8cac),HX(hot?0x43c4ff:0x9bb6d0));
   }
 }
 static void dk_split(int edge,int j) {
@@ -386,13 +388,19 @@ static void dk_split(int edge,int j) {
     }
   }
   if(f&(W_HOT|W_HELD))ui.cur=vert?CUR_NS:CUR_WE;
-  if(j<0)u_box(bar,0,HX(f?0xc4e2f7:0xd3dfec),HX(f?0x8ab9e3:0xcbd9e8),0);
-  else if(f)u_box(bar,2,HX(0xf6fdff),HX(0xd0eaff),HX(0x99bad8));
+  if(j<0) {
+    u_box(bar,0,HX(f?0xbde7ff:0xe1f0fc),HX(f?0x75c1f5:0xb2cbe2),0);
+    R rim=bar;
+    if(edge==DK_LEFT)rim.x0=rim.x1-u_edge();
+    else if(edge==DK_RIGHT)rim.x1=rim.x0+u_edge();
+    else rim.y1=rim.y0+u_edge();
+    u_box(rim,0,HX(0x8eaac3),HX(0x7390af),0);
+  } else if(f)u_box(bar,2,HX(0xf6fdff),HX(0xd0eaff),HX(0x99bad8));
   dk_grip(bar,!vert,f);
 }
 static int dk_icon(int i) {
   static const u16 icon[]={I_DOCKL,I_DOCKR,I_DOCKB,I_FLOAT,I_TABS,I_CLOSE,I_PANELS,I_RESET,I_FOLD,
-    T_BRUSH,I_PALETTE,I_SLIDERS,I_PALETTE,T_GRAD,I_LIB,I_GRID,T_STAR,I_LAYERS,T_ZOOM,I_PROPS,I_SYM,I_GRID,I_FILM};
+    T_BRUSH,I_PALETTE,I_SLIDERS,I_PALETTE,T_GRAD,I_LIB,I_GRID,T_STAR,I_LAYERS,T_ZOOM,I_PROPS,I_SYM,I_GRID,I_FILM,I_HISTORY,I_SAMPLE};
   int op=dk.list[i];
   if(op==DK_LEFT || op==DK_RIGHT)op=dk_mirror(op);
   return icon[op];
@@ -466,6 +474,9 @@ static int dk_hook(int f,R r,int id,int whole) {
 static void dk_handle(R r,int id) {
   int f=dk_hook(u_wid(r),r,id,0);
   if(f&W_HOT)ui.cur=CUR_MOVE;
+  int y=(r.y0+r.y1)/2,x=(r.x0+r.x1)/2,d=u_edge();
+  u_etch((R){r.x0+DP(3),y-d,x-DP(16),y+d},0);
+  u_etch((R){x+DP(16),y-d,r.x1-DP(3),y+d},0);
   dk_grip(r,0,f);
 }
 static int dk_where(void) {
@@ -560,7 +571,6 @@ static int dk_tabs(R h,const u8 *list,int n,int active,int sub) {
   int need=0;
   FR(j,len)need+=u_tw(dk_label(list[first+j]),ui.em)+DP(12);
   int total=MAX(need,width),x=h.x0;
-  u_box((R){h.x0,h.y1-ui.lw,h.x1,h.y1},0,HX(LINE),HX(LINE),0);
   FR(j,len) {
     int id=list[first+j],on=id==active;
     const char *s=dk_label(id);
@@ -568,11 +578,7 @@ static int dk_tabs(R h,const u8 *list,int n,int active,int sub) {
     R q=h; q.x0=x,q.x1=x=j+1==len?h.x1:x+(int)((int64_t)size*width/total);
     int f=dk_hook(u_wid(q),q,id,0);
     if(f&W_CLICK && sub)chosen=id;
-    R old=u_scissor(isect(ui.clip,h));
-    if(!on)q.y0+=DP(2),q.y1-=ui.lw;else q.y1+=DP(4);
-    u_skin(q,on?5:f&W_HOT?1:6);
-    if(on)u_box((R){q.x0+DP(2),q.y0,q.x1-DP(2),q.y0+DP(2)},1,HX(0x4598d8),HX(0x92d4fb),0);
-    u_scissor(old),q.y1=h.y1;
+    u_tabskin(q,on?5:f&W_HOT?1:6,!j);
     int tw=u_tw(s,ui.em);
     float em=MIN(ui.em,ui.em*MAX(1,q.x1-q.x0-DP(4))/MAX(1,tw));
     u_textx(u_in(q,ui.lw),s,1,HX(on?0x123957:0x294964),MAX(ui.em*.83f,em));
@@ -606,7 +612,7 @@ static void dk_body(R r,int id) {
   int height=(r.y1-r.y0)/ui.k;
   float row=ui.row;
   if(ui.big && height<252)ui.row=32;
-  int min=id==DK_LAYERS?(ui.big?164:154):id==DK_TIME?(ui.big?135:81):id==DK_NAV?(ui.big?126:113):id==DK_PALETTE?(ui.big?263:179):id==DK_SYMBOLS?(ui.big?156:86):id==DK_STYLE?(ui.big?188:111):id>=DK_SWATCH && id<=DK_TEXTURE?(ui.big?135:86):0;
+  int min=id==DK_INFO?(ui.big?190:147):id==DK_HISTORY?(ui.big?111:87):id==DK_LAYERS?(ui.big?164:154):id==DK_TIME?(ui.big?135:81):id==DK_NAV?(ui.big?126:113):id==DK_PALETTE?(ui.big?263:179):id==DK_SYMBOLS?(ui.big?156:86):id==DK_STYLE?(ui.big?188:111):id>=DK_SWATCH && id<=DK_TEXTURE?(ui.big?135:86):0;
   int wrap=height<min;
   R v=r;
   if(wrap)r=u_scroll(36+id,v),r.y1=r.y0+DP(min),height=min;else ui.id++;
@@ -632,6 +638,8 @@ static void dk_body(R r,int id) {
   else if(id==DK_SYMBOLS)u_symbols(r);
   else if(id==DK_PALETTE)lib_pixel(r);
   else if(id==DK_TIME)u_time(r);
+  else if(id==DK_HISTORY)hist_panel(r);
+  else if(id==DK_INFO)info_panel(r);
   else FR(i,LEN(dk_lib))if(id==dk_lib[i])u_library(i,r);
   if(wrap)content.y0=content.y1,u_scrolled(36+id,v,content,old);
   ui.row=row,u_scissor(old);
@@ -644,7 +652,7 @@ static void dk_head(R h,int id) {
   R grip=u_cut(&h,'l',g<0?24:20),move=g<0?join(grip,h):grip;
   dk_hook(u_wid(move),move,id,0);
   dk_grip(grip,1,0);
-  if(g<0)u_text(h,dk_label(id),0,0x1e486c);
+  if(g<0)u_caption(h,dk_label(id),0,0x1e486c);
   else {
     int old=ui.o.tab[g]; h.y0+=DP(3);
     ui.o.tab[g]=dk_mobiletabs(h,g,old);
@@ -655,7 +663,7 @@ static void dk_frame(int k) {
   DBox *p=dk.box+k;
   int id=p->d.active,win=k>=dk.free,section=Z_PANEL+id;
   R r=p->r,frame=r;
-  if(u_win.paint==-section || !u_visible(win?u_in(r,-DP(6)):r))return;
+  if(u_win.paint==-section || !u_visible(u_in(r,-DP(win?6:3))))return;
   dk.group=k+1;
   u_sec(section);
   if(win) {
@@ -666,6 +674,16 @@ static void dk_frame(int k) {
     }
   }
   R h=p->head=u_cut(&r,'t',ui.big?38:25);
+  if(!win) {
+    int d=u_edge(),one=p->d.n==1;
+    R body={r.x0-DP(3),one?h.y0:h.y1-d,r.x1+DP(3),r.y1+DP(2)};
+    if(p->d.area==DK_BOTTOM) {
+      if(k && dk.box[k-1].d.area==DK_BOTTOM)body.x0=r.x0-d;
+      if(!empty(p->bar))body.x1=r.x1+d;
+    } else if(!empty(p->bar))body.y1=r.y1+d;
+    u_paneview(body,-1);
+    if(one)u_glass((R){body.x0+d,h.y0+d,body.x1-d,h.y1},0);
+  }
   if(win) {
     R c=u_cut(&h,'r',ui.big?38:25);
     c.y1-=DP(3);
@@ -691,13 +709,12 @@ static void dk_frame(int k) {
   if(p->d.n==1) {
     f=dk_hook(u_wid(h),h,id,1);
     h.x0+=DP(4);
-    if(!win)u_box((R){h.x0-DP(16),h.y1-ui.lw,menu.x1,h.y1},0,HX(0x9bbbd8),HX(0x9bbbd8),0);
-    u_text(h,dk_label(id),0,f&W_HOT?ACC:0x12446f);
+    u_caption(h,dk_label(id),0,f&W_HOT?ACC:0x12446f);
   } else dk_tabs(h,p->d.tab,p->d.n,id,0);
   if(rolled){dk.group=0;return;}
   ui.id=section*U_ID+32;
   if(win) {
-    u_box(r,2,HX(0xf7fbff),HX(0xe4f0fb),HX(LINE)),r=u_in(r,DP(6));
+    u_paneview(r,0),r=u_in(r,DP(6));
     R sz={r.x1-DP(ui.big?23:8),r.y1-DP(ui.big?23:8),frame.x1,frame.y1};
     u_cut(&r,'b',ui.big?17:8);
     dk_body(r,id);

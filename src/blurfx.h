@@ -20,9 +20,10 @@ static inline I4 bf_int(u32 p) {
 }
 static int bf_focus(int k,Fx s,int left,int top,float a,float b,float c) {
   int w=s.w,h=s.h,box=k==F_BOXBLUR,r=roundf(128*128*a);
-  I4 *p=malloc((MAX(w,h)+1)*sizeof *p);
+  int pad=box?1+r/128:49;
+  I4 *buf=malloc((MAX(w,h)+2*pad+1)*sizeof *buf);
   u16 *map=box?0:malloc((size_t)w*h*sizeof *map);
-  if(!p || (!box && !map))return free(p),free(map),0;
+  if(!buf || (!box && !map))return free(buf),free(map),0;
   if(map) {
     float co=cosf(c*3.14159265f),si=sinf(c*3.14159265f),cx=blur_center.x*D.w-.5f-left,cy=blur_center.y*D.h-.5f-top;
     float span=MAX(1,fabsf(co)*D.w+fabsf(si)*D.h),unit=2.f/MIN(D.w,D.h),ratio=exp2f(c);
@@ -36,33 +37,48 @@ static int bf_focus(int k,Fx s,int left,int top,float a,float b,float c) {
       map[y*w+x]=roundf(6144*z);
     }
   }
-  p[0]=(I4){0};
+  I4 *p=buf+pad;p[0]=(I4){0};
   FR(pass,box?2:6) {
     int vert=pass&1,n=vert?h:w,stride=vert?w:1;
     FR(i,vert?w:h) {
       int start=vert?i:i*w;
       FR(j,n)p[j+1]=p[j]+bf_int(s.p[start+j*stride]);
       I4 first=p[1],last=p[n]-p[n-1];
+      for(int j=1;j<=pad;j++)p[-j]=first*(-j),p[n+j]=p[n]+last*j;
+      if(box && !(r&127)) {
+        int e=r/128;
+        FR(j,n)s.p[start+j*stride]=r_out(__builtin_convertvector(p[j+e+1]-p[j-e],F4)*(1.f/(2*e+1)));
+        continue;
+      }
       FR(j,n) {
         int t=start+j*stride,f=box?r:map[t];
         if(!f)continue;
         int e=f/128,lo=j-e,hi=j+e+1;
-        I4 sum=p[MIN(hi,n)]-p[MAX(lo,0)]+first*MAX(-lo,0)+last*MAX(hi-n,0);
-        if(f&127) {
-          int l=MAX(0,lo-1),u=MIN(n-1,hi);
-          sum=sum*128+(p[l+1]-p[l]+p[u+1]-p[u])*(f&127);
-        }
-        s.p[t]=r_out(__builtin_convertvector(sum,F4)*(1.f/((f&127)?2*f+128:2*e+1)));
+        I4 sum=(p[hi]-p[lo])*128+(p[lo]-p[lo-1]+p[hi+1]-p[hi])*(f&127);
+        s.p[t]=r_out(__builtin_convertvector(sum,F4)*(1.f/(2*f+128)));
       }
     }
   }
-  return free(p),free(map),1;
+  return free(buf),free(map),1;
 }
 static inline float bf_match(F4 a,F4 b,float threshold,int smart) {
   F4 d=a-b;d*=d;
   float x=smart?r_hi(d):r_lum(d);
   float v=fx_sat(1-x*threshold);
   return smart?v*v:v;
+}
+static inline F4 bf_channel(I4 p,int shift) {
+  return __builtin_convertvector((p>>shift)&255,F4);
+}
+static inline F4 bf_weights(I4 x,I4 y,float threshold,int smart) {
+  F4 a=bf_channel(x,0)-bf_channel(y,0),b=bf_channel(x,8)-bf_channel(y,8),c=bf_channel(x,16)-bf_channel(y,16);
+  a*=a,b*=b,c*=c;
+  F4 t=smart?r_max(a,r_max(b,c)):a*.299f+b*.587f+c*.114f;
+  t=r_max(1-t*threshold,r_all(0));
+  return smart?t*t:t;
+}
+static inline F4 bf_mix(I4 p,I4 l,I4 r,F4 a,F4 b,int shift) {
+  return bf_channel(p,shift)*2+bf_channel(l,shift)*a+bf_channel(r,shift)*b;
 }
 static int bf_surface(Fx s,int r,float b,int smart,int edges) {
   int w=s.w,h=s.h;
@@ -72,12 +88,24 @@ static int bf_surface(Fx s,int r,float b,int smart,int edges) {
     int e=MIN(step,r);r-=e;
     FR(axis,2) {
       int dx=axis?0:e,dy=axis?e:0;
-      FR(y,h)FR(x,w) {
+      FR(y,h)for(int x=0;x<w;) {
         int i=y*w+x;
-        F4 v=r_in(s.p[i]),l=fx_get(s,x-dx,y-dy),u=fx_get(s,x+dx,y+dy);
-        float a=bf_match(v,l,threshold,smart),c=bf_match(v,u,threshold,smart);
-        F4 t=v*2+l*a+u*c;
-        p[i]=r_out(fx_color(fx_straight(t),v[3]));
+        if(x<dx || x+dx+4>w) {
+          F4 v=r_in(s.p[i]),l=fx_get(s,x-dx,y-dy),u=fx_get(s,x+dx,y+dy);
+          float a=bf_match(v,l,threshold,smart),c=bf_match(v,u,threshold,smart);
+          p[i]=r_out(fx_color(fx_straight(v*2+l*a+u*c),v[3]));
+          x++;continue;
+        }
+        I4 v,l,u;
+        memcpy(&v,s.p+i,16),memcpy(&l,s.p+MAX(0,y-dy)*w+x-dx,16),memcpy(&u,s.p+MIN(h-1,y+dy)*w+x+dx,16);
+        F4 a=bf_weights(v,l,threshold,smart),c=bf_weights(v,u,threshold,smart);
+        F4 scale=255/r_max(r_all(1),bf_mix(v,l,u,a,c,24)),alpha=bf_channel(v,24)/255;
+        I4 z=v&~0xffffff;
+        for(int k=0;k<24;k+=8) {
+          F4 rgb=r_min(bf_mix(v,l,u,a,c,k)*scale,r_all(255));
+          z|=__builtin_convertvector(rgb*alpha+.5f,I4)<<k;
+        }
+        memcpy(p+i,&z,16),x+=4;
       }
       u32 *tmp=p;p=s.p;s.p=tmp;
     }
@@ -219,26 +247,47 @@ static int bf_trail(Fx s,int k,float a,float b,float c) {
   }
   return free(sum),free(p),1;
 }
+static inline void bf_swap(I4 *a,I4 *b) {
+  I4 x=*a,y=*b,m=x<y;*a=(m&x)|(~m&y),*b=(m&y)|(~m&x);
+}
+static inline void bf_sort4(I4 *p) {
+  bf_swap(p,p+1),bf_swap(p+2,p+3),bf_swap(p,p+2),bf_swap(p+1,p+3),bf_swap(p+1,p+2);
+}
+static inline void bf_sort8(I4 *p) {
+  bf_sort4(p),bf_sort4(p+4);
+  FR(j,4)bf_swap(p+j,p+7-j);
+  FR(i,2) {
+    I4 *q=p+4*i;
+    bf_swap(q,q+2),bf_swap(q+1,q+3),bf_swap(q,q+1),bf_swap(q+2,q+3);
+  }
+}
 static int bf_sketch(Fx s,int left,int top,int r,float b,float c) {
   int w=s.w,h=s.h;
   u32 *p=malloc((size_t)w*h*4);if(!p)return 0;
   enum { N=15 };
-  int dx[32][N],dy[32][N];
+  int dx[32][N],dy[32][N],offset[32][N],idx=roundf(b*(N-1));
   FR(i,32)FR(j,N) {
     float d=r*sqrtf(j/(N-1.f)),q=i*.19634954f+j*2.39996323f;
     dx[i][j]=roundf(d*cosf(q)),dy[i][j]=roundf(d*sinf(q));
+    offset[i][j]=dy[i][j]*w+dx[i][j];
   }
-  FR(y,h)FR(x,w) {
-    int t=((x+left)*73856093u^(y+top)*19349663u)>>27;
-    u32 values[N],rank[N];
-    FR(i,N) {
-      u32 v=values[i]=s.p[CL(y+dy[t][i],0,h-1)*w+CL(x+dx[t][i],0,w-1)];
-      u32 z=(CH(v,0)*77+CH(v,1)*150+CH(v,2)*29)*16+i;
-      int j=i;
-      while(j && rank[j-1]>z)rank[j]=rank[j-1],j--;
-      rank[j]=z;
+  FR(y,h)for(int x=0;x<w;x+=4) {
+    u32 values[4][N];I4 rank[16];
+    FR(j,4) {
+      int u=MIN(x+j,w-1),t=((u+left)*73856093u^(y+top)*19349663u)>>27;
+      if(u>=r && u+r<w && y>=r && y+r<h) {
+        FR(i,N)values[j][i]=s.p[y*w+u+offset[t][i]];
+      } else FR(i,N)values[j][i]=s.p[CL(y+dy[t][i],0,h-1)*w+CL(u+dx[t][i],0,w-1)];
     }
-    p[y*w+x]=values[rank[(int)roundf(b*(N-1))]&15];
+    FR(i,N) {
+      I4 v={values[0][i],values[1][i],values[2][i],values[3][i]};
+      rank[i]=((v&255)*77+((v>>8)&255)*150+((v>>16)&255)*29)*16+i;
+    }
+    rank[15]=(I4){0}+(1<<20);
+    bf_sort8(rank),bf_sort8(rank+8);
+    FR(i,8){bf_swap(rank+i,rank+15-i);if(idx>=8)rank[i]=rank[15-i];}
+    for(int d=4;d;d>>=1)FR(i,d){bf_swap(rank+i,rank+i+d);if(idx&d)rank[i]=rank[i+d];}
+    FR(j,MIN(w-x,4))p[y*w+x+j]=values[j][rank[0][j]&15];
   }
   memcpy(s.p,p,(size_t)w*h*4),free(p);
   return !c || bf_focus(F_BOXBLUR,s,0,0,c/64,0,0);

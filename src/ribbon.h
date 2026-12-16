@@ -16,7 +16,7 @@ static int rb_cmd(R q,int c,const char *label) {
 }
 static int rb_label(const char *s) { return (int)ceilf(u_tw(s,ui.em)/ui.k)+(ui.big?45:32); }
 static void rb_actions(R r,const int *a,int n,const char *const *labels,int m) {
-  int w=ui.big?(rb_room(r)<126?38:42):27,cap=MIN(10,rb_room(r)/w);
+  int w=ui.big?(rb_room(r)<126?38:42):27,cap=MIN(10,(rb_room(r)+2)/w);
   if(!cap)return;
   int count=MIN(n,cap);
   if(ui.big && count<n && count>=5 && m && labels[0] && rb_room(r)-count*w<rb_label(labels[0])-w)count--;
@@ -36,20 +36,20 @@ static void rb_actions(R r,const int *a,int n,const char *const *labels,int m) {
 }
 #define RB_ACT(r,list,...) do{const char *l_[]={__VA_ARGS__};rb_actions(r,list,LEN(list),l_,LEN(l_));}while(0)
 static int rb_back(R *r) {
-  const char *name=CS.name;
-  int w=rb_label(name),button=ui.big?42:27;
-  int show=w<MIN(160,rb_room(*r)-255);
-  R q=rb_cut(r,show?w:button);
+  const char *name=CS.name,*label=u_f("Exit %s",name);
+  int room=rb_room(*r)-240;
+  if(rb_label(label)>MIN(160,room))label="Exit";
+  if(rb_label(label)>room)label=0;
+  R q=rb_cut(r,label?rb_label(label):ui.big?42:27);
   if(ui.big)q=u_in(q,DP(3));
-  if(u_tip(u_btn(q,I_LIB,show?name:0,FLAT),u_f("Leave %s and return to %s",name,D.s->name))&(W_CLICK|W_RIGHT)) {
+  if(u_tip(u_btn(q,I_LIB,label,FLAT),u_f("Leave %s and return to %s",name,D.s->name))&(W_CLICK|W_RIGHT)) {
     sym_edit(0);return 1;
   }
   return 0;
 }
 static void rb_settings(R q,int id,const char *tip) {
-  if(u_tip(u_btn(q,I_SLIDERS,0,FLAT),tip)&(W_CLICK|W_RIGHT)) {
-    u_sc[id==DK_OPTIONS?4:5].off=u_sc[33].off=0;
-    if(BASIC && id==DK_OPTIONS && dk_link(id))ui.o.basic|=4;
+  if(u_tip(u_btn(q,id==DK_OPTIONS?I_SLIDERS:I_PROPS,0,FLAT),tip)&(W_CLICK|W_RIGHT)) {
+    if(id==DK_OPTIONS)u_sc[4].off=u_sc[33].off=0;else u_sc[5].off=0;
     dk_focus(id);
   }
 }
@@ -62,11 +62,11 @@ static void rb_multi(R r,int paths) {
 static void rb_text(R r,Shape *s,int multi) {
   int live=F.live==T_TEXT,button=ui.big?(rb_room(r)<350?38:42):27;
   static const int edit[]={UC_COPY,UC_PASTE,UC_CUT,UC_ALL};
-  static const int text[]={UC_COPY,UC_CUT,UC_PASTE,UC_FRONT,UC_BACK,UC_SYM,UC_BREAK,UC_EFFECTS,UC_DELETE,UC_NONE};
+  static const int text[]={UC_FRONT,UC_BACK,UC_COPY,UC_CUT,UC_PASTE,UC_SYM,UC_BREAK,UC_EFFECTS,UC_DELETE,UC_NONE};
   if((live || (s&&!multi)) && rb_room(r)>=button*3) {
-    const char *label=live?"Done":"Edit";
-    R q=rb_cut(&r,rb_room(r)>=(ui.big?425:335)?rb_label(label):button);
-    int hit=u_tip(u_btn(q,live?I_CHECK:T_TEXT,rb_room(q)>=rb_label(label)?label:0,live?ON:FLAT),live?"Finish text    Ctrl+Enter":"Edit text on the canvas");
+    const char *label=rb_room(r)>=(ui.big?425:335)?live?"Done":"Edit":0;
+    R q=rb_cut(&r,label?rb_label(label):button);
+    int hit=u_tip(u_btn(q,live?I_CHECK:T_TEXT,label,live?ON:FLAT),live?"Finish text    Ctrl+Enter":"Edit text on the canvas");
     if(hit&W_CLICK) { if(live)f_finish();else u_textedit(s);return; }
     if(hit&W_RIGHT) { if(live)u_custom(UC_ALL,edit,LEN(edit));else u_custom(UC_COPY,text,LEN(text));ui.pr=q; }
   }
@@ -80,13 +80,13 @@ static void rb_text(R r,Shape *s,int multi) {
     if(MAX(w,82)<=MIN(165,room-82))u_fontbtn(rb_cut(&r,MAX(w,82)));
     else if(u_tip(u_btn(rb_cut(&r,37),-1,"Font",0),u_f("%s    Choose font",name))&(W_CLICK|W_RIGHT))u_dialog(DLG_FONTS,0);
   }
-  if(rb_room(r)-reserve>=77)u_typeline(rb_cut(&r,MIN(84,rb_room(r)-reserve-5)));
+  if(rb_room(r)-reserve>=73)u_typeline(rb_cut(&r,MIN(84,rb_room(r)-reserve-5)));
   if(rb_room(r)-reserve>=(ui.big?149:109))u_typestrip(rb_cut(&r,ui.big?144:104));
   if(rb_room(r)-reserve>=(ui.big?119:84) && u_alignbtn(rb_cut(&r,ui.big?114:79)))F.co=0,u_restyle(FS_ALIGN);
-  if(rb_room(r)>=reserve)rb_settings(u_cut(&r,'l',button),DK_OPTIONS,"Text settings");
+  if(rb_room(r)+2>=reserve)rb_settings(u_cut(&r,'l',button),DK_OPTIONS,"Text settings");
   if(live)RB_ACT(r,edit,"Copy","Paste","Cut","Select all");
   else if(multi)rb_multi(r,0);
-  else if(s)RB_ACT(r,text,"Copy","Cut","Paste");
+  else if(s)RB_ACT(r,text,"To front","To back","Copy","Cut","Paste");
 }
 static void rb_type(R r) { rb_text(r,0,0); }
 static void rb_selection(R r) {
@@ -118,10 +118,14 @@ static void rb_ink(R *r,int fill) {
 }
 static void rb_pathmask(R r) {
   int keep=ui.big?38:27,w=rb_label("Done");
-  if(rb_room(r)>=w+5+keep && (rb_cmd(rb_cut(&r,w),UC_PMEDIT,"Done")&W_RIGHT))u_actionmenu(UC_PMEDIT);
-  FR(i,2)if(rb_room(r)>=127+keep) {
+  int label=rb_room(r)>=keep+w+224;
+  if(rb_room(r)>=keep*2+5 && (rb_cmd(rb_cut(&r,label?w:keep),UC_PMEDIT,label?"Done":0)&W_RIGHT))u_actionmenu(UC_PMEDIT);
+  int width=MIN(122,(rb_room(r)-keep)/2-5);
+  FR(i,2)if(width>=70) {
     float v=i?LY.pfeather:LY.pdensity;
-    R q=rb_cut(&r,122);int f=u_slide(q,0,&v,0,i?250:100,i?"Feather %.1f px":"Density %.0f%%",i?2:1);
+    const char *fmt=i?(width>=119?"Feather %.1f px":width>=101?"Feather %.1f":"%.1f px"):(width>=103?"Density %.0f%%":"%.0f%%");
+    int f=u_slide(rb_cut(&r,width),0,&v,0,i?250:100,fmt,i?2:1);
+    if(ui.hot==ui.id)u_tip(W_HOT,i?"Mask feather":"Mask density");
     if(f && r_editable()) {
       if(f&W_DOWN)path_setting(i,v);
       else { if(i)LY.pfeather=v;else LY.pdensity=v;dirty_all(); }
@@ -141,15 +145,16 @@ static void rb_objects(R r,int tool,Shape *s) {
     int sub=tool==T_SUBSEL;
     if(u_tip(u_btn(u_cut(&r,'l',48),-1,"Multi",ui.vmod&MOD_SHIFT?ON:0),"Add objects to the selection")&W_CLICK)ui.vmod^=MOD_SHIFT;
     if(rb_room(r)>=160 && u_tip(u_btn(u_cut(&r,'l',button),sub?I_BREAK:I_DUP,0,ui.vmod&MOD_ALT?ON:0),sub?"Split handles":"Drag a copy")&W_CLICK)ui.vmod^=MOD_ALT;
-    if(rb_room(r)>=160 && u_tip(u_btn(u_cut(&r,'l',button),sub?T_ARROW:T_SUBSEL,0,FLAT),sub?"Move objects":"Edit nodes")&W_CLICK)u_tool(sub?T_ARROW:T_SUBSEL);
+    if((sub || kind==S_PATH) && rb_room(r)>=162 && u_tip(u_btn(u_cut(&r,'l',button),sub?T_ARROW:T_SUBSEL,0,FLAT),sub?"Move objects":"Edit nodes")&W_CLICK)u_tool(sub?T_ARROW:T_SUBSEL);
     u_cut(&r,'l',2);
   }
-  if(kind==S_TEXT || (!s && tool==T_TEXT))return rb_text(r,s,n>1);
+  if(kind==S_TEXT)return rb_text(r,s,n>1);
+  if(tool==T_TEXT && n<2)return rb_type(r);
   if(n>1)return rb_multi(r,kind==S_PATH);
   if(kind==S_SYM) {
     static const int a[]={UC_BREAK,UC_FRONT,UC_FORW,UC_BACKW,UC_BACK,UC_COPY,UC_CUT,UC_PASTE,UC_EFFECTS,UC_DELETE,UC_NONE};
     if(rb_room(r)>=2*button+5) {
-      int label=rb_room(r)>=230;
+      int label=rb_room(r)>=208;
       R q=rb_cut(&r,label?rb_label("Edit"):button);
       int f=u_tip(u_btn(q,I_LIB,label?"Edit":0,0),"Edit symbol contents");
       if(f&W_CLICK)return sym_edit(s->sym);

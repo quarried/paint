@@ -42,7 +42,8 @@ static void resize_panel(R c,R old) {
   if(!ui.dopt && !narrow)anchor=u_cut(&controls,'r',grid),u_cut(&controls,'r',6);
   FR(i,2) {
     int v=resize_value(i),size=i?D.h:D.w,hi=rs.percent?(100*IMG_MAX+size-1)/size:IMG_MAX;
-    if(u_number(u_cut(&controls,'t',row),i?"Height":"Width",&v,hi,rs.percent?"%":"px"))resize_dimension(i,v);
+    R field=u_cut(&controls,'t',row);field.y1-=u_edge();
+    if(u_number(field,i?"Height":"Width",&v,hi,rs.percent?"%":"px"))resize_dimension(i,v);
     ui.form[i]=ui.id;
   }
   if(narrow)anchor=u_cut(&controls,'r',grid),u_cut(&controls,'r',5);

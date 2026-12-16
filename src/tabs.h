@@ -148,9 +148,10 @@ static void tab_new(int w,int h,float fps,u32 bg) {
   tb_finish(),doc_begin(w,h),D.fps=fps,D.bg=bg,lay_new(L_RASTER,"Layer 1"),doc_end(1);
   i_mode=mode,tb_list();
 }
-static void tab_duplicate(void) {
-  tb_finish();
-  Tab t={.d=doc_copy(&D),.pivot=A.sym_c,.sym=A.sym};
+static void tab_branch(Doc *src) {
+  Tab t={.d=doc_copy(src),.pivot=A.sym_c,.sym=MIN(A.sym,src->ns-1)};
+  if(!t.d.s)return toast("Not enough memory to duplicate the document");
+  memset(&t.d.step,0,sizeof t.d.step);
   u_view(&t.m.v,0);t.d.rev=++r_seq;
   char base[sizeof t.d.name];
   snprintf(base,sizeof base,"%s",tab_name(tb_i));
@@ -166,6 +167,7 @@ static void tab_duplicate(void) {
   }
   if(!tb_enter(t))doc_free(&t.d);else tb_list();
 }
+static void tab_duplicate(void) { tb_finish(),tab_branch(&D); }
 static void tab_move(int a,int b) {
   if ((unsigned)a>=(u32)tb_n || (unsigned)b>=(u32)tb_n || a==b)return;
   Tab t=tabs[a];int d=a<b?1:-1;

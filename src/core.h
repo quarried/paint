@@ -87,7 +87,7 @@ static double timeline_seconds(int f), timeline_elapsed(int f);
 static u32 timeline_plays(void);
 static void timeline_splice(int at,int delta);
 static int timeline_tags(void), timeline_tag(int i, TimelineTag *out), timeline_set_tag(int i, const TimelineTag *tag), timeline_set_ms(int f,int ms);
-typedef struct { int w, h; float fps; u32 bg; Sym *s; int ns, cur, lay, f; u8 *sel; u32 rev; char name[96]; TimelineMeta *timing; } Doc;
+typedef struct { int w, h; float fps; u32 bg; Sym *s; int ns, cur, lay, f; u8 *sel; u32 rev; char name[96]; TimelineMeta *timing; struct {u16 icon; char name[46];} step; } Doc;
 #define TW ((D.w + TS - 1) / TS)
 #define TH ((D.h + TS - 1) / TS)
 
@@ -151,6 +151,8 @@ static Cel *cel_new(void); static Cel *cel_ref(Cel *); static void cel_free(Cel 
 static Cel *cel_own(Key *);
 static u32 *tile_own(Cel *, int tx, int ty);
 static void doc_new(int w, int h); static void doc_free(Doc *); static Doc doc_copy(Doc *);
+static int hist_cmd;
+static void hist_capture(void),hist_name(int icon,const char *title),tab_branch(Doc *src);
 static void undo_push(void); static void undo(void); static void redo(void);
 static Key *key_at(Layer *, int f);
 static Key *key_cur(void);

@@ -1,6 +1,6 @@
 #define FILTER_ART(X) \
-  X(F_ALPHACUT,INK_ink,"*Ho)Ni(Hc)Bi(Ho :Ho)Ni(Hc HoHc !Kj)Li(Kh)Ji(Kj") \
-  X(F_FEATHER,INK_mint,"*DdDiJoOoOjKhIhJgGdDd BbKd CcMm HgKc JjJm") \
+  X(F_ALPHACUT,INK_ink,"*Ho)Ni(Hc)Bi(Ho :Ho)Ni(HcHo HoHc #Kj)Li(Kh)Ji(Kj") \
+  X(F_FEATHER,INK_mint,"*DiInOoOjKgHgGdDeDi BbMm GgIh GhKi IkJm") \
   X(F_SHIFTEDGE,INK_water,"BnFnFcBc +FmKmKdFdFm !HiOi !LlOiLfLl") \
   X(F_STICKER,INK_gold,"*HoNmOgJbDdBjHo :HnMlNhJcEeCiHn +HlLjJgGeEhHl") \
   X(F_INSHADOW,INK_navy,"*BoOoObBbBo #CnMnMlElEdCdCn !FkMdMkFk :GdMc") \
@@ -8,32 +8,32 @@
   X(F_BEVEL,INK_steel,"*BoOoObBbBo BoEl BbEe OoLl ObLe +ElLlLeEeEl :DmMm") \
   X(F_REFLECT,INK_water,"*BiEmGjKoOiBi BgOg !CeNeKcGdEbCe !IbLb") \
   X(F_WALPHA,INK_blue,"*Ho)Ni(Hc)Bi(Ho :Gm)Jj(Gg)Dj(Gm +IgLgLeIeIg +LdOdObLbLd *IdLdLbIbId *LgOgOeLeLg") \
-  X(F_BALPHA,INK_ink,"*Ho)Ni(Hc)Bi(Ho :IgLgLeIeIg :LdOdObLbLd !IdLdLbIbId !LgOgOeLeLg") \
+  X(F_BALPHA,INK_ink,"*Ho)Ni(Hc)Bi(Ho *IgOgObIbIg :JfKfKdJdJf :MdNdNcMcMd") \
   X(F_KEYCOLOUR,INK_leaf,"*Fo)Jk(Fg)Bk(Fo :Fm)Hk(Fi)Dk(Fm +IiOcMbKgJgIi") \
   X(F_DEFRINGE,INK_cyan,"*BnBcNdBn :ClDeLfCl !FlOc !HkOe") \
   X(F_AAEDGE,INK_aero,"BcBhFhFlKlKoOo !GgKgKeGeGg !LkNkNhLhLk CbOn") \
   X(F_ISLANDS,INK_good,"*BeEhJkLiJdEbBe CnCn GoGo DlDl KnKn OkOk !IeLcOh !IfLdOi") \
-  X(F_DUST,INK_blue,"*BnOnOcBcBn DlDl GlGl DiDi GgGg FeFe !JkNf !JfNk") \
+  X(F_DUST,INK_blue,"*BnOnOcBcBn DkDk GkGk DhDh GgGg EeEe !JeMi !JiMe") \
   X(F_MINIMUM,INK_ink,"*BoOoObBbBo :CnNnNcCcCn GjJjJgGgGj") \
   X(F_MAXIMUM,INK_ink,"*BoOoObBbBo :CnNnNcCcCn ElLlLeEeEl EkKkKfFfFk") \
-  X(F_OILPAINT,INK_gold,"*Cd^AjEl^IoLn^PmOi^NgJf^HeIc^DaCd :El)Fk(Ej)Dk(El !Jo)Kn(Jm)In(Jo #Nl)Ok(Nj)Mk(Nl +Eg)Ff(Ee)Df(Eg :Hh)Ig(Hf)Gg(Hh") \
+  X(F_OILPAINT,INK_gold,ICO_PALETTE " 0GUIOSEWIMS 6KOSGUIMQ") \
   X(F_CUTOUT,INK_mint,"*BmImJhEcBeBm +HkOoOcGcJgHk :ClGl") \
-  X(F_WATERCOLOUR,INK_water,"*Ho^MhMe(Hb)Ce^CkHo :Ef^EdHd !Mm)Nl(Mk)Ll(Mm") \
-  X(F_PALETTEKNIFE,INK_steel,"*BbDiGhIfHdBb HgJj +HkLoOmJhHk :CcFi") \
+  X(F_WATERCOLOUR,INK_water,ICO_DROP " !MoMo !CbCb") \
+  X(F_PALETTEKNIFE,INK_steel,"*BbDhGiIhHdBb HgKj +JjMnOoOlKjJj :DfGh") \
   X(F_SPONGE,INK_gold,"*BiJmOiNcEbBeBi BiEfOi EfEb :DgFj #GiGi !JiJi #IgIg !KdKd #GdGd") \
   X(F_POINTILLISM,INK_vivid,"*Do)Fm(Dk)Bm(Do +Jo)Lm(Jk)Hm(Jo *Ne)Od(Nc)Md(Ne !Fh)Gg(Ff)Eg(Fh #Mj)Ni(Mh)Li(Mj !Hp)Jn(Hl)Fn(Hp +Kf)Md(Kb)Id(Kf *Dd)Ec(Db)Cc(Dd #CiCi") \
-  X(F_COLOUREDPENCIL,INK_cyan,"*BbCfLoOlFcBb +CfLoOlFcCf JmMj :DfKm #BbCdEcBb !IcNh !LbOe") \
+  X(F_COLOUREDPENCIL,INK_cyan,ICO_PENCIL " !IdNi !LbOe") \
   X(F_POSTEREDGE,INK_gold,"*BnOnOcBcBn +BdFiIfLjOdBd #CdFhGdCd *Kn)Ml(Kj)Il(Kn") \
   X(F_COMIC,INK_cyan,"*BmNmOgJgFbFfBfBm !DlLlJjMhDhFjDl :GjJj") \
   X(F_NEON,INK_violet,"*BoOoObBbBo !DeHmLeDe :EfHkKfEf") \
-  X(F_PENCILSKETCH,INK_steel,"*BcDgLoOlFdBc DgFd :EfLm JnMk !HgLg !IeNe !GcLc") \
+  X(F_PENCILSKETCH,INK_steel,ICO_SKETCH " !JgLg !IeNe") \
   X(F_INKSKETCH,INK_ink,"*BcDhGnNfHdBc :CdIi :Ij)Ji(Ih)Hi(Ij +HoLoOlMhHo GbOb") \
   X(F_CHARCOAL,INK_slate,"*BgJoOlGdBcBg #GdOlOjGbBcGd :CfKn !JdNd !KcOb") \
-  X(F_LINOCUT,INK_photo,"*BoOoObBbBo CkFn ChIn CeLn EdMl HdMi KdMf !DmLm !MeMd") \
+  X(F_LINOCUT,INK_photo,"*BoOoObBbBo DkFn DiIn DfLm DdMj GdMg KdMf") \
   X(F_PHOTOCOPY,INK_blue,"*DoKoKkDkDo EmJm *BjOjOeBeBj ChNh +EgLgLcEcEg :FfKf DiDi") \
   X(F_TORN,INK_photo,"*CnInFjIiFeHdFbBcCn +LoOnNbJcJfLiJkLo DlEl DjEj") \
   X(F_GRAPHICPEN,INK_navy,"*BcDjHnMiJeBc +HoKoOkMiHo :CdHi :Hj)Ii(Hh)Gi(Hj !IbOd") \
-  X(F_DRYBRUSH,INK_photo,"*ChGkKgHdCh +HjMoOmKhHj EhBd GgDc IfFb !KeOe !JcNc") \
+  X(F_DRYBRUSH,INK_photo,"+HkLoOnLhHk *EiHkLhIeEi CcEg DdFg FdHf !JdOd !McOc") \
   X(F_CROSSHATCH,INK_steel,"BfJo DcLm GbMj KbOg !ClBd !DfIa BoNc BkKb GoOf MnOk") \
   X(F_ANGLED,INK_water,"*BjEoJnEjBj +BdInLlBd *FbMlOjFb !KdOg") \
   X(F_SPRAYED,INK_violet,"+BnFnGkJkJhBhBn DeDe BcBc GcGc KdKd !KmKm !NoNo !MkMk !OiOi !KgKg !NcNc :DkGk") \
@@ -42,10 +42,10 @@
   X(F_ACCENTED,INK_vivid,"*BcCiHlKhNkOcBc +BcFiIfLiOcBc :DcGi :IfMh") \
   X(F_BOXBLUR,INK_blue,"*CnNnNcCcCn +FkKkKfFfFk :DmMm :DlDd") \
   X(F_SURFACE,INK_mint,"*BfFkHfKlOfBf !BdOd !CbNb :DhFj") \
-  X(F_SMARTBLUR,INK_water,"*BkFmIgLjOhOdBdBk :CkFm !JgLdOi !JfLcOh") \
+  X(F_SMARTBLUR,INK_water,"*BkFmIgLjOhOdBdBk :CjFl !IgKeNi !IhKfNj") \
   X(F_LENSBLUR,INK_violet,"*Ho)Ni(Hc)Bi(Ho HoEkEg FkJkMg JkLm JgFgDj FgEk JfGc JgMf") \
   X(F_BOKEH,INK_gold,"*Eo)Ik(Eg)Ak(Eo +Lk)Oh(Le)Ih(Lk *Gf)Id(Gb)Ed(Gf !No)On(Nm)Mn(No :DlDl") \
-  X(F_SHAPEBLUR,INK_violet,"*HoJkOjKfLdHfDdEfBjFkHo :EkGk !LoLk !JmNm") \
+  X(F_SHAPEBLUR,INK_violet,"*HoJkOjKfLdHfDdEfBjFkHo :EkGk !NoNl !MnOn") \
   X(F_SPINBLUR,INK_navy,"Do^GoLm^OjNe Ce^GbJc^NgNj *Hl)Ki(Hf)Ei(Hl :FjFj +KnOoOjKn") \
   X(F_PATHBLUR,INK_water,"Cd^CiGi^KiKn Gb^NdMi *Lo)Ol(Li)Il(Lo !Hj)Ii(Hh)Gi(Hj !Ce)Dd(Cc)Bd(Ce") \
   X(F_FRAGMENT,INK_cyan,"*Eo)Hl(Ei)Bl(Eo +Lo)Ol(Li)Il(Lo +Eh)He(Eb)Be(Eh *Lh)Oe(Lb)Ie(Lh :Hj)Ii(Hh)Gi(Hj") \
@@ -58,14 +58,14 @@
   X(F_PINCH,INK_violet,"*Bo^HiOo^IiOb^HiBb^GiBo HoHb BiOi") \
   X(F_LENS,INK_blue,"*Bo^HnOo^NiOb^HdBb^DiBo Dl^HmMl De^HdMe HoHc") \
   X(F_WAVE,INK_water,"Bj^EoHj^LfOj Bf^EkHf^LbOf !Bc^EhHc^LaOc Be^EjHe^LbOe") \
-  X(F_GLASS,INK_cyan,"*BmJoOjKcDcBm :DlGn :DjJm DcEiOj !LhLb !JeNe") \
+  X(F_GLASS,INK_cyan,"*BmJoOjKcDcBm :ClGn :DlGl +ChNiKgDeCh") \
   X(F_OCEAN,INK_water,"*Bd^GgHm^LoOi^KlJg^JeNdOdBd :Ei^IkLe !BbHb !JbOb") \
   X(F_ZIGZAG,INK_gold,"*BnOnIhOhHbJfCfHkDnBn :ElJm") \
   X(F_KALEIDO,INK_violet,"*FoJoNkNgJcFcBgBkFo +HoHiBfHo +HoHiNfHo +HiHcBgHi :Hk)Ji(Hg)Fi(Hk") \
   X(F_DENT,INK_violet,"*Bo^HnOo^JfObBb^EnBo Bm^IfOk Bg^KiOg Eo^IfFc") \
   X(F_FROST,INK_blue,"HoHb CnMd CdMn BiOi FnHlJn FdHfJd +Hk)Ji(Hg)Fi(Hk") \
   X(F_TILEGLASS,INK_water,"*BjHoOjIcBj ElJe KmEf +EkHnKkHhEk BjBgIbOdOj") \
-  X(F_PERSPECTIVE,INK_blue,"*BmOoObBeBm BiOi KnKc EnEd :CmIn") \
+  X(F_PERSPECTIVE,INK_blue,"*BmOoObBeBm :DjKh BiOi KnKc EnEd") \
   X(F_FACET,INK_violet,"*BmHoNjLbFdBhBm +HoIiNjHo BhIiLb IiBm FdIi") \
   X(F_STAINED,INK_cyan,"*CcCj(Ho)MjMcCc +EiHlKiHfEi CiEi KiMi HfHc HoHl :GjGj") \
   X(F_CRAQUELURE,INK_photo,"*BoOoObBbBo DlHiGkCd HiLlIc HiLfLiOk GkFo DdIf") \
@@ -87,8 +87,8 @@
   X(F_FIBRES,INK_photo,"Co^FjDc Fo^CiIc Ho^MjGb Lo^GiLb No^KfNb !Ko^OjJc") \
   X(F_WOOD,INK_photo,"*BnOnOcBcBn Cl^GfMl Cg^IlLe Cd^HkNd !Hj)Jh(Hf)Fh(Hj :HiHi") \
   X(F_MARBLE,INK_blue,"*BoOoObBbBo !Ce^EeIi^LiMn DlHkLlOi CcGfIdNb IdKc") \
-  X(F_SMOKE,INK_slate,"*Db^BgGj^JjHm^LmLg^LdIcDb :Fc^FgIi !Dn^BnCk") \
-  X(F_FIRE,INK_fire,"*Hb^BhKo^KiMk^OgHb !Hd^FfJh^KeHd") \
+  X(F_SMOKE,INK_slate,"*Db^BgGj^JjHm^LmLg^LdIcDb :Fc^FgIi Bk^DnEm") \
+  X(F_FIRE,INK_fire,ICO_FLAME " !DnDn !BlBl") \
   X(F_STARFIELD,INK_ink,"*BoOoObBbBo :CjGj :EmEg :JlNl :LnLj :JeNe :LgLc :IcIc :GeGe :CeCe :HnHn") \
   X(F_CELLS,INK_mint,"*Eo)Hl(Ei)Bl(Eo +Lo)Ol(Li)Il(Lo *Ki)Nf(Kc)Hf(Ki +Dg)Fe(Dc)Be(Dg :KmKm :JgJg") \
   X(F_PERLIN,INK_violet,"*Bn^EmGk^MjOoObBbBn +Bf^GkJg^NbOeObBbBf :Ci^EjHi") \
@@ -97,11 +97,11 @@
   X(F_BRICKS,INK_photo,"*BnOnOcBcBn BjOj BfOf HnHj HfHc DjDf LjLf !EiKiKgEgEi") \
   X(F_WEAVE,INK_gold,"*BnOnOcBcBn +DhMhMgDgDh +EnFnFcEcEn +JnKnKcJcJn BjOj BeOe :GmIm") \
   X(F_SHLIGHT,INK_navy,"*Ho)Ni(Hc)Bi(Ho :Ho)Ni(HcHo HoHc !CfEe !JkLk") \
-  X(F_CLARITY,INK_blue,"*Bi^HpOi^HbBi *Hl)Ki(Hf)Ei(Hl #Hj)Ii(Hh)Gi(Hj !LoLk !JmNm") \
-  X(F_HIGHPASS,INK_slate,"*BoOoObBbBo :CeGjIhLlNc CcGjIfLjNc") \
+  X(F_CLARITY,INK_blue,"*Bi^HpOi^HbBi *Hl)Ki(Hf)Ei(Hl #Hj)Ii(Hh)Gi(Hj !NoNl !MnOn") \
+  X(F_HIGHPASS,INK_slate,"*BoOoObBbBo :CeGjIhLlNe CcGhIfLjNc") \
   X(F_EDGESHARP,INK_water,"*CdHmLbCd +IoOiLjMgIo CbLb :EgHk") \
   X(F_DENOISE,INK_good,"BmBm EmEm HnHn CjCj FiFi BgBg DdDd HdHd JkJk !IeLcOh !IfLdOi") \
-  X(F_PORTRAIT,INK_photo,"*Gn)Jk(Gh)Dk(Gn *Bc^CgGh^LfMcBc !LkLe !IhOh :FkFk") \
+  X(F_PORTRAIT,INK_photo,"*Gn)Jk(Gh)Dk(Gn *Bc^CgGh^LfMcBc !MkMg !KiOi :FkFk") \
   X(F_REDEYE,INK_stop,"*Bi^HpOi^HbBi +Hl)Ki(Hf)Ei(Hl :GjGj !CcMn") \
   X(F_WHITEBAL,INK_blue,"*HoNgHbBgHo :HoHbBgHo HoHb !DoDl !BnFn") \
   X(F_PHOTO,INK_gold,"*BmInNgGcBm +FkInNgJeFk :CkHn NbJf") \
@@ -109,14 +109,14 @@
   X(F_BLEACH,INK_slate,"*BoOoObBbBo :CnGnGcCcCn HoHb !IeNeNcIcIe DdGg JnMk") \
   X(F_CROSS,INK_vivid,"BoBbOb Cd^IjNk !Cm^FkIi^JgNe !Df^HlNm") \
   X(F_MIXGRAY,INK_mono,"*BnOnOdBdBn :CmGmGeCeCm !HmKmKeHeHm") \
-  X(F_HUERANGE,INK_vivid,"*Eo)Hl(Ei)Bl(Eo +Ko)Nl(Ki)Hl(Ko *Hi)Jg(He)Fg(Hi IcNc *IeMkOjJcIe") \
+  X(F_HUERANGE,INK_vivid,"*Em)Hj(Eg)Bj(Em +Lm)Oj(Lg)Ij(Lm *Hh)Jf(Hd)Ff(Hh IeMkOjJcIe") \
   X(F_DUO,INK_violet,"*BoLoLeBeBo +FkObOkFk FeFbOb :CnIn") \
   X(F_FLARE,INK_fire,"*HoIjOiIhHbGhBiGjHo !DlLf !EgKm +Dg)Fe(Dc)Be(Dg *Mo)Om(Mk)Km(Mo") \
   X(F_RAYS,INK_gold,"*CnOmNeCn +CoKcGbCo !BeBcCnBe *Dp)Gm(Dj)Am(Dp :CmDn") \
   X(F_CURVES,INK_water,"BoBbOb Cc^HcHi^HnOn +FkJkJgFgFk !MmOn") \
   X(F_CUSTOM,INK_slate,"*BoOoObBbBo FoFb KoKb BkOk BfOf +FkKkKfFfFk :DmHm") \
   X(F_SELCOLOR,INK_vivid,"*BnOnOcBcBn !ClHlHeCeCl #IdLdLgIgId :KjNe :IeMj DiMi HmHd") \
-  X(F_MIXER,INK_water,"BnOn BhOh BcOc +DoFoFlDlDo *JjJjJfJfJj +GeIeIbGbGe") \
+  X(F_MIXER,INK_water,"BnOn BiOi BdOd +DoGoGlDlDo *JjMjMgJgJj +GeJeJbGbGe") \
   X(GALLERY,INK_gold,"*BnOnOcBcBn BiOi HoHc !BjEmGjBj !IiKlNjIi !BgEeGfGcBcBg !IhNcNhIh") \
   X(F_JULIA,INK_violet,"Bf^BlFn^JmHh^FjIi^LeOj *Fo)Hm(Fk)Dm(Fo +Kf)Md(Kb)Id(Kf !Ln)Mm(Ll)Km(Ln !De)Ed(Dc)Cd(De") \
   X(F_TURBULENCE,INK_water,"Bl^DoHf^KdOj Cg^GkJh^LgNb +Bf^EgGe^LdKf^JiLl^PkOh^MfLj^LbHbBf") \
@@ -143,7 +143,7 @@
   X(F_SEAMS,INK_water,"*BnOnOcBcBn HoHl HjHg HeHb CmMm !EkGgEgEk !LkJgLgLk") \
   X(F_GLOWEDGE,INK_violet,"*BoOoObBbBo !CkFjLmJnOf :CfGgIeMjNe") \
   X(F_DIFFGLOW,INK_fire,"*Ho)Ni(Hc)Bi(Ho !Hm)Li(He)Di(Hm :Hk)Ji(Hg)Fi(Hk") \
-  X(F_TONEOUT,INK_ink,"Cc^CjIo^PiIg^KkDc Ec^FiJk^KiJh !LcMk") \
+  X(F_TONEOUT,INK_ink,"Cc^CjIo^PiIg^KkDc Ec^FiJk^KiJh") \
   X(F_RELIEF,INK_photo,"*BoOoObBbBo #DdGjFiMcDd :CeHlJhLd DdImMc") \
   X(F_DIREC,INK_blue,"CcHiNc +BnOnOkHkBn CfHk HkMf") \
   X(F_PGLOW,INK_gold,"*BmOmOdBdBm !CeGiJgLiNe *Ko)Nl(Ki)Hl(Ko :KnKj :IlMl") \
@@ -164,7 +164,7 @@
   X(F_UNDERPAINT,INK_gold,"*CnIoMbDcCn +BeEjIgNdBe :DlHk") \
   X(F_DARKSTROKES,INK_ink,"#BeGoHmCdBe #DcIjKnMcGbDc :HgJh !KgNm") \
   X(F_INKOUTLINES,INK_navy,"Bc^EkHj^KnOm De^HjGg^KkNk +JoNoObIiJo :KmLk") \
-  X(F_CHROME,INK_slate,"*Ho)Ni(Hc)Bi(Ho :CjFn :DiHn !CdIeKd :EgGgKf") \
+  X(F_CHROME,INK_slate,"*Ho)Ni(Hc)Bi(Ho :DjFm :GiIl !FfIfLe :EgGjKg") \
   X(F_BASRELIEF,INK_photo,"*BoOoObBbBo *DeDkIlKhIfIdDe :ElGl !KeMd GiGi") \
   X(F_COAL,INK_mono,"*BgJoOlGdBcBg :CfKn !IfMb !KcOb") \
   X(F_STAMP,INK_navy,"*BgOgOcBcBg *EgGj^DlGn^LnJjLgEg :CfMf !CbNb") \
@@ -178,7 +178,7 @@
   X(GRIDWARP,INK_mint,"*Bo^HnOo^KfObBbBo Bk^InNk Bf^IiMf Fo^IgFb Ko^MhKb +HiJiJgHgHi") \
   X(F_GRAYALPHA,INK_slate,"*BoKoKfBfBo :CnEnEgCgCn !FmJmJgFgFm +IhLhLeIeIh *LhOhOeLeLh *IeLeLbIbIe +LeOeObLbLe") \
   X(F_ALPHAGRAY,INK_slate,"*BoEoElBlBo +EoHoHlElEo +BlHlHiBiBl *ElHlHiEiEl *FkOkObFbFk :GjIjIcGcGj #KcNcNcKcKc") \
-  X(F_PASTEALPHA,INK_blue,"*DnLnLcDcDn +FoKoKlFlFo :EkGl *Kj)Of(Kb)Gf(Kj !Kj)Of(Kb") \
+  X(F_PASTEALPHA,INK_blue,"*DnLnLcDcDn +FoKoKlFlFo :EkGl *Kj)Of(Kb)Gf(Kj !Kj)Of(KbKj") \
   X(F_LAYERALPHA,INK_navy,"*BlHoOlHhBl BhHeOh BeHbOe !HlHhOlHl") \
   X(F_MATCHCOLOUR,INK_gold,"*BoJoJgBgBo !BlEiIkJhBgBl +GjOjObGbGj :HdKgNf") \
   X(F_REPLACE,INK_cyan,"*Eo)Hl(Ei)Bl(Eo +Lh)Oe(Lb)Ie(Lh IoNoNj LlNjPl CgCbHb BeCgEe") \

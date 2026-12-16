@@ -122,7 +122,7 @@ static Doc doc_copy(Doc *o) {
 static Doc r_snapshot(void) {
   memcpy(D.name,A.file,sizeof D.name);
   Doc d=doc_copy(&D);
-  if(d.s)D.rev=++r_seq;
+  if(d.s)D.rev=++r_seq,hist_capture();
   return d;
 }
 static void r_record(Doc d) {
@@ -143,9 +143,19 @@ static int r_finish(Doc back) {
   else doc_free(&D),D=back,f_gen++,toast("Not enough memory. Edit cancelled");
   return dirty_all(),ok;
 }
-static void r_swap(int i) { f_finish(); Doc t = r_h[i]; memcpy(D.name, A.file, sizeof D.name), r_h[i] = D, D = t, memcpy(A.file, D.name, sizeof D.name), f_gen++, r_has = 0, A.play = 0, A.sym = MIN(A.sym, D.ns - 1), dirty_all(); }
-static void undo(void) { if (r_op.k) ras_cancel(); else if (r_pos) r_swap(--r_pos); }
-static void redo(void) { if (r_op.k) ras_commit(); if (r_pos < r_top) r_swap(r_pos++); }
+static void r_travel(int to) {
+  if(to==r_pos || (unsigned)to>(unsigned)r_top)return;
+  f_finish();
+  int step=to>r_pos?1:-1;
+  Doc next=r_h[to-(step>0)];
+  memcpy(D.name,A.file,sizeof D.name);
+  if(step>0)memmove(r_h+r_pos+1,r_h+r_pos,(to-r_pos-1)*sizeof D);
+  else memmove(r_h+to,r_h+to+1,(r_pos-to-1)*sizeof D);
+  r_h[r_pos-(step<0)]=D,r_pos=to,D=next,memcpy(A.file,D.name,sizeof D.name);
+  f_gen++,r_has=0,A.play=A.source_set=0,A.sym=MIN(A.sym,D.ns-1),dirty_all();
+}
+static void undo(void) { if (r_op.k) ras_cancel(); else r_travel(r_pos-1); }
+static void redo(void) { if (r_op.k) ras_commit(); r_travel(r_pos+1); }
 static void r_rollback(void) { doc_free(&D), D = r_h[--r_pos], r_top = r_pos, f_gen++, dirty_all(); }
 
 static void doc_new(int w, int h) {
@@ -1749,7 +1759,10 @@ static void r_flush(void) {
 }
 static void r_end(void) {
   int tiles = TW * TH;
-  if(r_op.back.s)r_record(r_op.back);
+  if(r_op.back.s) {
+    if(hist_cmd && (r_op.k==O_FILT || r_op.k==O_FILL))hist_capture();
+    r_record(r_op.back);
+  }
   r_skfree();
   if (r_op.c) FR(i, tiles) { Tile *t = r_op.c->t[i]; if (t && t->rc == 1 && !r_any(t->px, sizeof t->px)) r_drop(t), r_op.c->t[i] = 0; }
   cel_free(r_op.src), free(r_op.img), free(r_op.sim), free(r_op.draft), memset(&r_op, 0, sizeof r_op), r_npt = 0, ui_dirty();

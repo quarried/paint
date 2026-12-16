@@ -21,33 +21,29 @@ static Shape *sg_dot(Stamp *d,u32 c,float x,float y,float r) { return sg_oval(d,
 static M sg_turn(float a,float x,float y) { float z=a*.0174532925199f,c=cosf(z),s=sinf(z); return f_about((M){c,s,-s,c,0,0},(V){x,y}); }
 static void sg_turnpart(Shape *p,float a,float x,float y) { f_xf(p,p,sg_turn(a,x,y)); }
 static Surf sg_icon(int n,int round) {
-  Stamp b={0},*d=&b; u32 blue=HX(0x06378d), sun=HX(0xffd44f), snow=~0u;
-  const char *frame = round ? "M23 1H77Q99 1 99 23V77Q99 99 77 99H23Q1 99 1 77V23Q1 1 23 1Z" : "M0 0H100V100H0Z";
-  Shape *tile=sg_path(d,HX(0x89edff),blue,round?1:0,frame);
-  sg_tone(tile,blue,40,1,15,96);
-  tile->fill.n=3, tile->fill.at[0]=70,tile->fill.at[1]=130,tile->fill.at[2]=205;
-  tile->fill.cx[0]=HX(0x26baf8),tile->fill.cx[1]=HX(0x0470db),tile->fill.cx[2]=HX(0x194291);
-  sg_tone(sg_oval(d,0x83fff469,0,0,50,81,43,15),0x000afdff,48,96,0,-23);
-  sg_tone(sg_path(d,0xc4ffffff,0,0,"M5 25Q5 5 26 5H75Q95 5 95 25V38Q57 57 5 41Z"),0x18ffffff,47,3,0,44);
-  sg_path(d,0x700e1738,0,0,"M14 72C26 79 27 53 40 57L46 48C48 45 77 17 82 21C90 24 59 57 56 59L48 66Q46 86 14 79Z");
-  sg_tone(sg_path(d,snow,HX(0x074b92),1.4f,"M14 72C29 76 22 48 41 53L49 60C49 75 32 86 14 72Z"),HX(0x65d7ff),37,55,5,23);
-  sg_path(d,HX(0x0a7fba),0,0,"M22 75C36 77 29 66 43 61Q39 78 22 75Z");
-  sg_path(d,snow,0,0,"M19 73C30 75 26 56 38 56C29 62 34 75 19 73Z");
-  sg_tone(sg_path(d,sun,HX(0x713526),1.2f,"M42 49Q56 32 78 17Q86 14 83 22Q72 41 53 57Z"),HX(0xe66516),61,30,7,8);
-  sg_path(d,HX(0xfffac2),0,0,"M48 47Q60 33 80 19Q70 28 51 48Z");
-  Shape *metal=sg_path(d,snow,HX(0x163f69),1.2f,"M36 53L46 42Q54 44 58 53L47 63Q43 55 36 53Z");
-  sg_tone(metal,HX(0x395677),42,46,10,11),metal->fill.n=2,metal->fill.at[0]=52,metal->fill.at[1]=131,metal->fill.cx[0]=HX(0x8fadc3),metal->fill.cx[1]=snow;
-  sg_path(d,0,0xaa204469,1,"M41 48Q47 50 52 58M45 44Q51 46 56 54");
-  sg_path(d,snow,0,0,"M29 17Q30 26 38 27Q30 28 29 37Q28 28 20 27Q28 26 29 17Z");
-  sg_dot(d,snow,41,18,2);
-  FR(i,3) {
-    float x=60+i*9,y=76-1.25f*i*i;
-    sg_dot(d,0x8c123750,x,y+1,4.5f);
-    sg_dot(d,i==0?HX(0xff5468):i==1?sun:HX(0x63ec7a),x,y,4);
-    sg_dot(d,0xbfffffff,x-1,y-1.4f,1.4f);
+  const char *base=round?"M24 2H76C91 2 98 9 98 24V76C98 91 91 98 76 98H24C9 98 2 91 2 76V24C2 9 9 2 24 2Z":"M0 0H100V100H0Z";
+  const char *handle="M40 46C50 35 72 15 79 15Q86 15 83 22C78 33 60 51 54 57Q50 49 40 46Z";
+  const char *tip="M15 76C26 75 21 56 34 52C46 48 54 64 47 73C41 82 22 83 15 76Z";
+  const char *paths[]={base,round?"M5 27Q5 5 27 5H73Q95 5 95 27V36C71 35 32 62 5 51Z":"M0 0H100V36C71 35 32 62 0 50Z",handle,tip,handle,tip,"M53 39Q67 24 78 19Q66 28 54 41Z","M15 76C30 78 35 66 38 61C37 74 27 82 15 76Z"};
+  u32 color[]={HX(0x40d6ff),0xbaffffff,0x521c1200,0x521c1200,HX(0xffef8d),~0u,0xcaffffff,HX(0x63d8ff)};
+  Shape a[LEN(paths)]={0};
+  Surf out={0};
+  FR(i,LEN(a)) {
+    a[i]=(Shape){.kind=S_PATH,.alpha=1,.m=ID,.fill=f_solid(color[i])};
+    if(!vg_parse(a+i,paths[i],0))goto done;
+    if(i==2||i==3)a[i].m.f=1.6f;
+    if(!round && i>=2)a[i].m=mul((M){.88f,0,0,.88f,6,6},a[i].m);
   }
-  Surf o = r_surf(n,n); if (o.p) shapes_draw(b.s,b.n,(M){n*.01f,0,0,n*.01f,0,0},1,0,&o);
-  return sg_drop(d),o;
+  sg_tone(a,HX(0x048dcd),50,2,0,96);
+  a->fill.n=3,a->fill.at[0]=75,a->fill.at[1]=155,a->fill.at[2]=214;
+  a->fill.cx[0]=HX(0x079fe8),a->fill.cx[1]=HX(0x075fcd),a->fill.cx[2]=HX(0x084aa9);
+  if(round)a->line=f_solid(HX(0x094da5)),a->width=1;
+  sg_tone(a+1,0x15ffffff,40,2,1,54),sg_tone(a+4,HX(0xff9714),57,31,12,12),sg_tone(a+5,HX(0xc7edff),28,56,12,22);
+  out=r_surf(n,n);
+  if(out.p)shapes_draw(a,LEN(a),(M){n*.01f,0,0,n*.01f,0,0},1,0,&out);
+done:
+  FR(i,LEN(a))free(a[i].n);
+  return out;
 }
 enum { SG_GEOM, SG_STAR, SG_ARROWS, SG_BUBBLES, SG_BADGES, SG_DASH, SG_SMILE, SG_PETS, SG_GARDEN, SG_SKY, SG_ROOM, SG_SEA, SG_FOOD, SG_GO, SG_HOME, SG_ART, SG_PARTY, SG_GAMES, SG_WILD, SG_DREAM, SG_N };
 static const char *const sg_pages[] = {"Geometry","Stars and flowers","Arrows","Speech and labels","Signs","Flourishes","Expressions","Pets","Flowers","Weather","Space","Ocean","Food","On the move","Home","Studio","Party","Games","Wildlife","Fantasy"};

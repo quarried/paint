@@ -29,23 +29,35 @@ static int dt_despeckle(Fx s,float a,float b,int passes) {
   u32 *base=s.p,*p=malloc(size);if(!p)return 0;
   float limit=MAX(1.f,10000*b*b);
   FR(pass,passes) {
-    FR(y,s.h)FR(x,s.w) {
-      int i=y*s.w+x;
-      F4 v=r_in(s.p[i]);
-      if(!v[3]){p[i]=0;continue;}
-      F4 z=fx_straight(v),local=r_all(0),sum=local,sq=local;
-      FR(j,9)if(j!=4) {
-        F4 t=fx_get(s,x+j%3-1,y+j/3-1),u=fx_straight(t),d=u-z;
-        sum+=t,sq+=u*t;
-        float f=fx_sat(1-r_hi(d*d)/limit);
-        local+=t*f*f;
+    FR(y,s.h) {
+      int l=0,h=s.w;
+      while(l<h && !s.p[y*s.w+l])p[y*s.w+l]=0,l++;
+      while(h>l && !s.p[y*s.w+h-1])p[y*s.w+h-1]=0,h--;
+      if(l==h)continue;
+      F4 v[9]={0},u[9]={0};
+      for(int x=l-2;x<h;x++) {
+        FR(j,3) {
+          int k=3*j;
+          v[k]=v[k+1],v[k+1]=v[k+2],u[k]=u[k+1],u[k+1]=u[k+2];
+          v[k+2]=fx_get(s,x+1,y+j-1),u[k+2]=fx_straight(v[k+2]);
+        }
+        if(x<l)continue;
+        int i=y*s.w+x;
+        if(!v[4][3]){p[i]=0;continue;}
+        F4 local=r_all(0),sum=local,sq=local;
+        FR(j,9)if(j!=4) {
+          F4 d=u[j]-u[4];
+          sum+=v[j],sq+=u[j]*v[j];
+          float f=fx_sat(1-r_hi(d*d)/limit);
+          local+=v[j]*f*f;
+        }
+        if(sum[3]>v[4][3]*4 && local[3]<v[4][3]*.25f) {
+          F4 avg=fx_straight(sum);
+          if(r_hi(sq*(255/sum[3])-avg*avg)<limit)local=sum;
+        }
+        F4 z=fx_straight(local*2+v[4]);
+        p[i]=r_out(fx_color(u[4]+(z-u[4])*a,v[4][3]));
       }
-      if(sum[3]>v[3]*4 && local[3]<v[3]*.25f) {
-        F4 avg=fx_straight(sum);
-        if(r_hi(sq*(255/sum[3])-avg*avg)<limit)local=sum;
-      }
-      F4 u=fx_straight(local*2+v);
-      p[i]=r_out(fx_color(z+(u-z)*a,v[3]));
     }
     u32 *tmp=p;p=s.p;s.p=tmp;
   }
@@ -58,24 +70,38 @@ static int dt_sharpen(Fx s,float a,float r,float noise) {
   u32 *src=r_dup(s.p,size);
   Fx t={s.w,s.h,malloc(size)};
   if(!src || !t.p)return free(src),free(t.p),0;
+  u32 mask=~0u;FR(i,s.w*s.h)mask&=src[i];
+  int opaque=(mask>>24)==255;
   FR(step,3) {
     memcpy(t.p,s.p,size);
     if(!fx_blur(t,r))return free(src),free(t.p),0;
-    FR(i,s.w*s.h)if(src[i] && t.p[i]) {
-      F4 p=r_in(src[i]),v=r_in(s.p[i]),d=fx_straight(p)-fx_straight(r_in(t.p[i]));
-      float gain=.7f*fx_sat(1-400*noise*noise/MAX(1.f,r_hi(d*d)));
-      F4 z=fx_straight(v)+d*gain;
-      if(step==2) {
-        int x=i%s.w,y=i/s.w;
-        F4 lo=fx_straight(p),hi=lo;
-        z=lo+(z-lo)*(3*a);
-        FR(j,9)if(j!=4) {
-          u32 px=src[CL(y+j/3-1,0,s.h-1)*s.w+CL(x+j%3-1,0,s.w-1)];
-          if(px){F4 u=fx_straight(r_in(px));lo=r_min(lo,u),hi=r_max(hi,u);}
+    FR(y,s.h) {
+      int l=0,h=s.w;
+      while(l<h && !src[y*s.w+l])l++;
+      while(h>l && !src[y*s.w+h-1])h--;
+      if(l==h)continue;
+      F4 lo[3]={0},hi[3]={0};
+      for(int x=step==2?l-2:l;x<h;x++) {
+        if(step==2) {
+          lo[0]=lo[1],lo[1]=lo[2],lo[2]=r_all(255);
+          hi[0]=hi[1],hi[1]=hi[2],hi[2]=r_all(0);
+          FR(j,3) {
+            u32 px=src[CL(y+j-1,0,s.h-1)*s.w+CL(x+1,0,s.w-1)];
+            if(px){F4 u=opaque?r_in(px):fx_straight(r_in(px));lo[2]=r_min(lo[2],u),hi[2]=r_max(hi[2],u);}
+          }
+          if(x<l)continue;
         }
-        z=r_min(r_max(z,lo),hi);
+        int i=y*s.w+x;
+        if(!src[i] || !t.p[i])continue;
+        F4 p=r_in(src[i]),v=r_in(s.p[i]),u=opaque?p:fx_straight(p),d=u-fx_straight(r_in(t.p[i]));
+        float gain=.7f*fx_sat(1-400*noise*noise/MAX(1.f,r_hi(d*d)));
+        F4 z=(opaque?v:fx_straight(v))+d*gain;
+        if(step==2) {
+          z=u+(z-u)*(3*a);
+          z=r_min(r_max(z,r_min(lo[0],r_min(lo[1],lo[2]))),r_max(hi[0],r_max(hi[1],hi[2])));
+        }
+        s.p[i]=r_out(opaque?z:fx_color(z,p[3]));
       }
-      s.p[i]=r_out(fx_color(z,p[3]));
     }
   }
   return free(src),free(t.p),1;
