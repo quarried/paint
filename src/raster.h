@@ -1812,7 +1812,8 @@ static void r_snap(void) {
   if(sk.failed)return;
   V *in = malloc(sizeof(V) * sk.nhand), *fit = 0, c = {0, 0}; float len = 0, fl = 0, at = 0, done = 0; int closed=0,n;
   if(!in){sk.failed=1;return;}
-  FR(i, sk.nhand) in[i] = (V){sk.hand[i][0], sk.hand[i][1]}; for (int i = 1; i < sk.nhand; i++) len += r_dist(in[i], in[i - 1]);
+  FR(i, sk.nhand) in[i] = (V){sk.hand[i][0], sk.hand[i][1]};
+  for (int i = 1; i < sk.nhand; i++) len += r_dist(in[i], in[i - 1]);
   if (len > 30 * ov_px().x * sk.k && (n = snap_fit(in, sk.nhand, &fit, &closed))) {
     FR(i, n - !closed) fl += r_dist(fit[(i + 1) % n], fit[i]);
     for (int i = 0, j = 1; i < n - !closed; i++) {

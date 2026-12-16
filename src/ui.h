@@ -799,10 +799,11 @@ static void u_scrolled(int i, R v, R rest, R old) {
 
 static R u_port(void),dk_room(R);
 static R u_clearport;
+static V u_pivot(void) { R r=u_port();return (V){(r.x0+r.x1)*.5f,(r.y0+r.y1)*.5f}; }
 static M u_matrix(int align) {
   float c = cosf(ui.rot) * ui.z, s = sinf(ui.rot) * ui.z, g = ui.flip ? -1 : 1; M m = {g * c, g * s, -s, c, 0, 0}; V o = app(m, ui.c);
-  R r=u_port();
-  m.e = (r.x0 + r.x1) / 2.f - o.x, m.f = (r.y0 + r.y1) / 2.f - o.y;
+  V p=u_pivot();
+  m.e=p.x-o.x,m.f=p.y-o.y;
   if (align && !ui.rot && (PIXMODE || ui.z == 1)) m.e = roundf(m.e), m.f = roundf(m.f);
   return m;
 }
@@ -842,7 +843,8 @@ static float u_detent(Turn *t,float dr,int gate) {
   if (!held && (x-q)*(a-q)<0 && dist<25*d) return q-a;
   return x-a;
 }
-static void u_zoom(float z) { if (z <= 0) ui.z = u_fitz(), ui.c = (V){D.w / 2.f, D.h / 2.f}, ui.rot = 0, ui.fit = 1; else u_look((ui.cv.x0 + ui.cv.x1) / 2.f, (ui.cv.y0 + ui.cv.y1) / 2.f, 0, 0, z / ui.z, 0); ui.wake = 1; }
+static void u_around(float z,float rot) { V p=u_pivot();u_look(p.x,p.y,0,0,z,rot); }
+static void u_zoom(float z) { if (z <= 0) ui.z = u_fitz(), ui.c = (V){D.w / 2.f, D.h / 2.f}, ui.rot = 0, ui.fit = 1; else u_around(z / ui.z, 0); ui.wake = 1; }
 static void u_step(int d) {
   float s = log2f(ui.z) * 2, z = exp2f((d > 0 ? floorf(s + .01f) + 1 : ceilf(s - .01f) - 1) / 2);
   if (PIXMODE && z >= 1) z = d > 0 ? MAX(roundf(z),floorf(ui.z) + 1) : MIN(roundf(z),ceilf(ui.z) - 1);
@@ -1493,8 +1495,8 @@ static void u_frepeat(void);
   X(VIEW, Z100, I_Z100, "Actual pixels", '1', 2, 1, u_zoom(1)) \
   X(VIEW, ZFIT, I_FIT, "Fit to window", '0', 0, 1, u_zoom(0)) \
   X(VIEW, VFLIP, I_FLIP, "-Flip view", 'h', 0, 1 + ui.flip, (ui.flip = !ui.flip, ui.rot = -ui.rot)) \
-  X(VIEW, VLEFT, I_CROTL, "Rotate view left", K_PGUP, 0, 1, u_look((ui.cv.x0 + ui.cv.x1) / 2.f, (ui.cv.y0 + ui.cv.y1) / 2.f, 0, 0, 1, -.2617994f)) \
-  X(VIEW, VRIGHT, I_CROTR, "Rotate view right", K_PGDN, 0, 1, u_look((ui.cv.x0 + ui.cv.x1) / 2.f, (ui.cv.y0 + ui.cv.y1) / 2.f, 0, 0, 1, .2617994f)) \
+  X(VIEW, VLEFT, I_CROTL, "Rotate view left", K_PGUP, 0, 1, u_around(1, -.2617994f)) \
+  X(VIEW, VRIGHT, I_CROTR, "Rotate view right", K_PGDN, 0, 1, u_around(1, .2617994f)) \
   X(VIEW, VZERO, I_VZERO, "Reset rotation", '3', 0, ui.rot != 0, ui.rot = 0) \
   X(VIEW, GRID, I_GRID, "-Pixel grid", 'g', 3, 1 + ui.o.grid, if ((ui.o.grid ^= 1) && ui.z < 6) toast("Pixel grid appears at 600% and up")) \
   X(VIEW, RULER, I_RULER, "Rulers and guides", K_F1 + 3, 0, 1 + ui.o.ruler, ui.o.ruler ^= 1) \
@@ -3180,7 +3182,7 @@ static int u_fheight(void) {
 }
 static R u_port(void) {
   R r=ui.cv;
-  if(ui.fit && !u_previewing() && !empty(u_clearport))return u_clearport;
+  if(!u_previewing() && !empty(u_clearport))return u_clearport;
   if(!u_previewing() || (unsigned)ui.fk>=F_N)return r;
   if(u_fbelow())r.y1=MAX(r.y0+DP(60),ui.h-DP(u_fheight()+8));
   else if(ui.o.lefty)r.x0=MAX(r.x0,DP(ui.dlg==DLG_WARP?314:344));
@@ -4849,8 +4851,9 @@ static void u_canvas(R r) {
   R axis[2], origin;
   if (ui.o.ruler) axis[1] = u_cut(&r, 'l', ui.big ? 44 : 36), axis[0] = u_cut(&r, 't', ui.big ? 26 : 18), origin = u_cut(axis + 1, 't', ui.big ? 26 : 18);
   ui.cv=r;if(!ui.big && !(ui.o.hide&HIDE_ALL))ui.cv.x1-=DP(11),ui.cv.y1-=DP(11);
-  u_clearport=ui.fit?dk_room(ui.cv):ui.cv;
-  if (ui.fit) ui.z = u_fitz(), ui.c = (V){D.w * .5f, D.h * .5f}, ui.rot = 0; u_wid(ui.cv); M m = u_vm();
+  u_clearport=dk_room(ui.cv);
+  if (ui.fit) ui.z = u_fitz(), ui.c = (V){D.w * .5f, D.h * .5f}, ui.rot = 0;
+  u_wid(ui.cv); M m = u_vm();
   if (u_show(ui.cv, u_hash(&m, sizeof m) ^ UH(ui.o.grid, ui.o.mat, PIXMODE, A.wrap, ui.o.bounds, ui.o.tile, ui.o.tw, ui.o.th, ui.o.tx, ui.o.ty, ui.o.tc, ui.o.ta))) {
     u_blit(ui.cv, m, 0); if (ui.o.tile || A.wrap) u_tilegrid(m);
   }
@@ -5528,7 +5531,8 @@ static void u_begin(int btn) {
   if (t==T_TEXT && ui.dbl && u_typing()) f_word();
 }
 static void u_drag(float x, float y) {
-  V v = u_snap(u_doc(x, y), A.tool); float dx = x - ui.x, dy = y - ui.y, cx = (ui.cv.x0 + ui.cv.x1) / 2.f, cy = (ui.cv.y0 + ui.cv.y1) / 2.f;
+  V v=u_snap(u_doc(x,y),A.tool),center=u_pivot();
+  float dx=x-ui.x,dy=y-ui.y,cx=center.x,cy=center.y;
   switch (ui.grab) {
   case IN_RAS: ras_move(v.x, v.y, ui.p); break;
   case IN_FOCUS:uf_move(x,y,0);break;
@@ -5605,7 +5609,7 @@ API(app_wheel) void app_wheel(float x, float y, float dx, float dy, int mods) {
 API(app_pad) void app_pad(float x, float y, float zoom, float radians) {
   if ((ui.dlg && !u_previewing()) || ui.pop) return;
   ui.x = x, ui.y = y, ui.tipms = ui.show = 0, u_run(M_HIT, 0);
-  if (ui.hot != U_CANVAS && !u_fback()) x = (ui.cv.x0 + ui.cv.x1) * .5f, y = (ui.cv.y0 + ui.cv.y1) * .5f;
+  if(ui.hot!=U_CANVAS && !u_fback()){V p=u_pivot();x=p.x;y=p.y;}
   u_look(x,y,0,0,zoom,radians);
 }
 API(app_gest) void app_gest(float x, float y, float dx, float dy, float zoom, float rot) { ui.touch = 1; u_look(x - dx, y - dy, dx, dy, zoom, rot); }
