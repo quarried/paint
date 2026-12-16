@@ -35,4 +35,6 @@ Pushing a release tag builds and attaches only `index.html`. For a portable copy
 
 Supported formats include PSD, PSB, SAI 1 and 2, Clip Studio, Procreate, Krita, OpenRaster, XCF, Aseprite, SVG, PDF, EPS, OpenDocument, TIFF, EXR, PNG, JPEG, WebP, GIF and APNG. Paint opens PDF-compatible Illustrator artwork and older PostScript drawings. Illustrator 7 export preserves visible paths and layers on the current frame, outlines text and flattens transparency with the layers below it. Some readers position radial gradients differently.
 
+Export one Krita brush as a `.kpp` with embedded tips and textures or a full set as a `.bundle`. A GIMP `.gtp` references custom tips by name. Export the matching `.gbr` or `.gih` alongside it. A `.ptset` keeps Paint’s original presets.
+
 The canvas uses 8-bit RGBA. Other editors’ effects, text, brushes and timelines may be approximated or rasterized. SAI linework and CLIP export are experimental. CLIP saves the current frame as raster layers, folders and masks. Availability of additional system codecs varies by device.

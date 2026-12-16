@@ -463,6 +463,64 @@ static void studios(void) {
   free(ref.p);
   puts("CLIP layers and masks, active layers in CLIP, SAI and Procreate passed");
 }
+static void tip_match(const Tip *a,const Tip *b) {
+  assert(a->w==b->w && a->h==b->h && !memcmp(a->a,b->a,a->w*a->h));
+  assert(!!a->c==!!b->c && (!a->c || !memcmp(a->c,b->c,a->w*a->h*4)));
+}
+static void presets(void) {
+  FR(i,L.n[LB_BRUSH]) {
+    Brush b=L.brush[i];
+    b_bound(&b);
+    assert(b.size==L.brush[i].size && b.scatter==L.brush[i].scatter && b.space==L.brush[i].space);
+  }
+  Brush old=A.b[T_PENCIL];
+  int tool=A.tool,s=set_new(LB_BRUSH,"Test","Brushes",1);
+  int tip[]={0,15,LEN(b_tips),B_SINGLE+1};
+  FR(i,LEN(tip)) {
+    Brush b=b_new("",17.5f+i,tip[i]);
+    snprintf(b.name,sizeof b.name,"\"Ink\" \\ & Café %d",i);
+    b.space=.27f+i,b.angle=.875f,b.dens=.6f,b.mode=B_MULTIPLY,b.scatter=7;
+    b.psize=i&1,b.pdens=i>>1,b.minsize=.17f,b.mindens=.28f;
+    if(i==1)b.grain=5,b.tex=.65f;
+    lib_add(LB_BRUSH,&b);
+  }
+  FR(i,LEN(tip)) {
+    Brush b=L.brush[L.set[s].first+i];
+    A.tool=T_PENCIL,A.b[T_PENCIL]=b;
+    Buf p={0};
+    assert(k_gtool(&p));
+    put8(&p,0);
+    Brush a=b_new("",20,0);
+    assert(k_gtp(&a,(char *)p.p));
+    b_bound(&a),free(p.p);
+    assert(!strcmp(a.name,b.name) && a.angle==b.angle && a.size==b.size && a.dens==b.dens && a.mode==b.mode);
+    assert(a.psize==b.psize && a.pdens==b.pdens && a.scatter==7 && fabsf(a.space-b.space)<.00001f);
+    p=(Buf){0};
+    assert(k_kwrite(&p) && k_krita("Test.kpp",p.p,p.n));
+    free(p.p);
+    a=L.brush[L.n[LB_BRUSH]-1];
+    assert(!strcmp(a.name,b.name) && a.size==b.size && a.mode==b.mode && a.dens==b.dens);
+    assert(a.psize==b.psize && a.pdens==b.pdens && a.scatter==7 && fabsf(a.space-b.space)<.00001f);
+    if(i==1)tip_match(grain_get(b.grain),grain_get(a.grain));
+    tip_match(tip_get(b.tip),tip_get(a.tip));
+    if(b_trail(b.tip)) {
+      const BPipe *q=b_pipe(a.tip);
+      assert(q && q->n==12);
+      FR(j,q->n)tip_match(tip_get(q->frame[j]),tip_get(b_sticker(b.tip,j)));
+    }
+  }
+  Brush a=b_new("",12,0);
+  assert(!k_gtp(&a,"(name \"Brush\")") && !k_gtp(&a,"# GIMP tool preset\n(tool-options \"GimpZoomOptions\")"));
+  assert(k_gtp(&a,"# GIMP tool preset\n(tool-options \"GimpPaintOptions\" (jitter-amount 1) (use-jitter no))") && !a.scatter);
+  Buf o={0};
+  l_view[LB_BRUSH].set=s;
+  assert(k_bundle(&o) && k_krita("Ink.bundle",o.p,o.n));
+  int q=l_view[LB_BRUSH].set;
+  assert(q>=0 && L.set[q].n==LEN(tip));
+  FR(i,LEN(tip))tip_match(tip_get(tip[i]),tip_get(L.brush[L.set[q].first+i].tip));
+  free(o.p),ui.fly=0,A.b[T_PENCIL]=old,A.tool=tool;
+  puts("Krita presets, brush sets and GIMP tool presets passed");
+}
 static void exchange(void) {
   doc_begin(96,64);
   Layer *l=j_lay(L_RASTER,"Background",0,0,255,1);
@@ -502,6 +560,6 @@ static void exchange(void) {
 int main(void) {
   app_boot(1280,800,1,0);
   FR(i,3)app_frame(16*i);
-  input(),pixels(),marquee(),fills(),patterns(),refinement(),adjustments(),filtering(),stamps(),paths(),artwork(),illustrator(),studios(),exchange();
+  input(),pixels(),marquee(),fills(),patterns(),refinement(),adjustments(),filtering(),stamps(),paths(),artwork(),illustrator(),studios(),presets(),exchange();
   return 0;
 }

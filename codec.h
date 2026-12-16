@@ -471,8 +471,8 @@ static const char *png_text(const u8 *d, int n, const char *key, int *len) {
     int z = !memcmp(t, "zTXt", 4), i = !memcmp(t, "iTXt", 4), at = k; if ((!z && !i && memcmp(t, "tEXt", 4)) || l < k || memcmp(c, key, k)) continue;
     if (z) at++;
     if (i && l > k) { z = c[k], at += 2; FR(j, 2) { while (at < l && c[at]) at++; at++; } }
-    if (at > l) continue;
-    if (z) return (char *)unzlib(c + at, l - at, 0, len);
+    if(at>l || l-at>24<<20)continue;
+    if(z)return (char *)z_inflate(c+at,l-at,0,len,24<<20);
     char *o = malloc(l - at + 1); if (o) memcpy(o, c + at, l - at), o[l - at] = 0, len ? *len = l - at : 0;
     return o;
   }

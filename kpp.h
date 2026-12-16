@@ -8,7 +8,7 @@ static int k_gbr(Rd *r, Brush *b, int grain) {
   int len=off+i-r->i; const u8 *s=rdn(r,len), *p=rdn(r,w*h*bp);
   if (!p || !s) return 0;
   if (len>0 && *s) { const u8 *end=memchr(s,0,len); c_copy(b->name,sizeof b->name,(const char *)s,end?(int)(end-s):len); }
-  b->size=MIN(512,MAX(w,h)), b->space=CL(space,2,200)*.01f;
+  b->size=MIN(B_SIDE,MAX(w,h)), b->space=CL(space,2,400)*.01f;
   if (bp==1 && !grain) b->tip=tip_add(p,0,w,h);
   else {
     Img m={malloc((size_t)w*h*4),w,h}; if (!m.p) return 0;
@@ -53,7 +53,7 @@ static int k_hose(const char *s,const Brush *b,int n) {
   if (product!=n) memset(p->rank,0,sizeof p->rank),p->rank[0]=n,p->mode[0]=1;
   return b_animated(p);
 }
-static int k_gimp(const char *name, const u8 *d, int n) {
+static int k_gread(const char *name,const u8 *d,int n,Brush *tip) {
   int grain=i_ext("pat",name), hose=i_ext("gih",name), k=grain?LB_GRAIN:LB_BRUSH;
   if (!i_ext("pat gbr gih vbr",name)) return 0;
   int old[]={b_store[0].n,b_store[1].n}; Buf out={0}; Rd r={d,n}; char title[40]; i_stem(title,40,name);
@@ -74,8 +74,13 @@ static int k_gimp(const char *name, const u8 *d, int n) {
       memmove(out.p+sizeof b,out.p,out.n),memcpy(out.p,&b,sizeof b),out.n+=sizeof b;
     }
   }
+  if(tip) {
+    if(out.cap<0 || out.n<sizeof *tip)return free(out.p),b_revert(old),0;
+    return *tip=*(Brush *)out.p,free(out.p),1;
+  }
   return l_register(k,name,&out) || (b_revert(old),0);
 }
+static int k_gimp(const char *name,const u8 *d,int n) { return k_gread(name,d,n,0); }
 static int k_gsave(Buf *o,int grain,Brush b) {
   u8 *a=0; Tip t=grain?*grain_get(b.grain):b_tip(b,&a);
   if (!t.a) return free(a),0;
@@ -89,8 +94,8 @@ static int k_gsave(Buf *o,int grain,Brush b) {
   else put(o,t.a,t.w*t.h);
   return free(a),1;
 }
-static int k_gih(Buf *o) {
-  Brush b=b_current(); const BPipe *p=b_pipe(b.tip); int g=b.tip-B_SINGLE;
+static int k_hosewrite(Buf *o,Brush b) {
+  const BPipe *p=b_pipe(b.tip); int g=b.tip-B_SINGLE;
   int n=p?p->n:b_trail(b.tip)?g?12:24:1;
   const Tip *t=tip_get(b.tip);
   putfmt(o,"%s\n%d ncells:%d cellwidth:%d cellheight:%d step:%d dim:",b.name,n,n,t->w,t->h,MAX(1,(int)(b.space*100+.5f)));
@@ -105,6 +110,7 @@ static int k_gih(Buf *o) {
   }
   return o->cap>=0;
 }
+static int k_gih(Buf *o) { return k_hosewrite(o,b_current()); }
 static int k_gbrush(Buf *o) { return k_gsave(o,0,b_current()); }
 static int k_gpat(Buf *o) { return k_gsave(o,1,(Brush){.grain=l_texture()}); }
 static int k_gvbr(Buf *o) {
@@ -166,17 +172,105 @@ static int k_mysave(Buf *o) {
   }
   return putfmt(o,"}}"),1;
 }
-static int k_gtp(Brush *b, const char *s) {
-  if (!strstr(s,"GIMP tool preset") || !strstr(s,"(brush-size ")) return 0;
-  const char *p=k_param(s,"(name",' '); if (p && *p=='"') c_copy(b->name,40,p+1,strcspn(p+1,"\""));
-  if ((p=k_param(s,"(brush",' '))) { char n[60]; c_copy(n,60,p,strcspn(p,")")), b->tip=b_guess(n); }
-  if ((p=k_param(s,"(brush-size",' '))) b->size=c_num(strtod(p,0));
-  if ((p=k_param(s,"(brush-angle",' '))) b->angle=-c_num(strtod(p,0))/360;
-  if ((p=k_param(s,"(opacity",' '))) b->dens=c_num(strtod(p,0));
-  if ((p=k_param(s,"(jitter-amount",' '))) b->scatter=c_num(strtod(p,0));
-  b->tool=strstr(s,"GimpEraser")?T_ERASER:strstr(s,"GimpSmudge")?T_BLUR:strstr(s,"GimpAirbrush")?T_AIR:T_PENCIL;
-  b->pdens=!!strstr(s,"Pressure Opacity"), b->psize=!!strstr(s,"Pressure Size");
+static const char *const k_gmode[B_N]={
+  [B_NORMAL]="normal",[B_MULTIPLY]="multiply",[B_SCREEN]="screen",[B_OVERLAY]="overlay",[B_LUMI]="addition",
+  [B_DARKEN]="darken-only",[B_LIGHTEN]="lighten-only",[B_DIFF]="difference",[B_HARD]="hardlight",
+  [B_SOFT]="softlight",[B_HUE]="hsv-hue",[B_SAT]="hsv-saturation",[B_COLOR]="hsl-color",
+  [B_DODGE]="dodge",[B_BURN]="burn",[B_EXCLUDE]="exclusion",[B_SUB]="subtract",
+  [B_DIVIDE]="divide",[B_PIN]="pin-light",[B_VIVID]="vivid-light",[B_LUMISHADE]="linear-light",[B_LIGHT]="lch-lightness",[B_SHADE]="linear-burn",[B_HMIX]="hard-mix"
+};
+static const char *k_gtoken(const char *p,char *s) {
+  int q=*p=='"',n=0;
+  p+=q;
+  while(*p) {
+    u8 c=*p;
+    if(q?c=='"':strchr(" \n\t\r()",c)!=0)break;
+    p++;
+    if(q && c=='\\' && *p) {
+      c=*p++;
+      if(c>='0' && c<='7') {
+        c-='0';
+        FR(i,2)if(*p>='0' && *p<='7')c=c*8+*p++-'0';
+      } else if(c=='n' || c=='t' || c=='r')c=' ';
+    }
+    if(n<95 && c>=32)s[n++]=(char)c;
+  }
+  s[n]=0;
+  return p+(q && *p=='"');
+}
+static int k_gtp(Brush *b,const char *s) {
+  if(!strstr(s,"GIMP tool preset"))return 0;
+  int level=0,tool=0,press=1,jitter=0,hard=0;
+  char key[96],v[96],tip[96]={0};
+  float ratio=0;
+  while(*s) {
+    if(*s=='#'){s+=strcspn(s,"\n");continue;}
+    if(*s=='"'){s=k_gtoken(s,v);continue;}
+    if(*s==')' && --level<0)return 0;
+    if(*s++!='(')continue;
+    if(++level>32)return 0;
+    s+=strspn(s," \n\t\r"),s=k_gtoken(s,key),s+=strspn(s," \n\t\r");
+    if(*s=='(')continue;
+    s=k_gtoken(s,v);
+    float x=c_num(strtod(v,0));
+    int yes=!strcmp(v,"yes") || !strcmp(v,"true") || x!=0;
+    if(!strcmp(key,"name") && level==1)c_copy(b->name,sizeof b->name,v,strlen(v));
+    else if(!strcmp(key,"tool-options")) {
+      tool=!strcmp(v,"GimpPaintOptions") || !strcmp(v,"GimpEraserOptions") || !strcmp(v,"GimpSmudgeOptions") ||
+        !strcmp(v,"GimpAirbrushOptions") || !strcmp(v,"GimpPencilOptions");
+      b->tool=strstr(v,"Eraser")?T_ERASER:strstr(v,"Smudge")?T_BLUR:strstr(v,"Airbrush")?T_AIR:T_PENCIL;
+      b->pixel=!!strstr(v,"Pencil");
+    } else if(!strcmp(key,"brush"))strcpy(tip,v);
+    else if(!strcmp(key,"brush-size"))b->size=x;
+    else if(!strcmp(key,"brush-hardness"))b->hard=x,hard=1;
+    else if(!strcmp(key,"brush-angle"))b->angle=-x/360;
+    else if(!strcmp(key,"brush-spacing"))b->space=x;
+    else if(!strcmp(key,"brush-aspect-ratio"))ratio=x;
+    else if(!strcmp(key,"opacity"))b->dens=x;
+    else if(!strcmp(key,"use-jitter"))jitter=yes;
+    else if(!strcmp(key,"jitter-amount"))b->scatter=x;
+    else if(!strcmp(key,"dynamics-enabled") || !strcmp(key,"use-dynamics"))press&=yes;
+    else if(!strcmp(key,"dynamics")) {
+      int both=!strcmp(v,"Pen Generic");
+      b->psize=both || !strcmp(v,"Pressure Size"),b->pdens=both || !strcmp(v,"Pressure Opacity");
+    } else if(!strcmp(key,"paint-mode"))FR(i,B_N)if(k_gmode[i] && !strcmp(v,k_gmode[i]))b->mode=i;
+  }
+  if(!tool || level || b->size<=0)return 0;
+  if(!press)b->psize=b->pdens=0;
+  if(!jitter)b->scatter=0;
+  b->tip=b_guess(tip);
+  if(!strcmp(tip,"1. Pixel") || !strncmp(tip,"2. Block ",9))b->tip=1;
+  else if(!hard && !strncmp(tip,"2. Hardness ",12))b->hard=c_num(strtod(tip+12,0))*.01f;
+  if(*tip)for(int i=L.n[LB_BRUSH]-1;i>=0;i--)if(L.brush[i].tip && !strcmp(tip,L.brush[i].name)){b->tip=L.brush[i].tip;break;}
+  if(ratio<0)b->angle-=.25f;
+  b->round=1/(1+.95f*fabsf(ratio));
   return 1;
+}
+static void k_gquote(Buf *o,const char *s) {
+  put8(o,'"');
+  while(*s) {
+    u8 a=*s++;
+    if(a=='"' || a=='\\')put8(o,'\\');
+    put8(o,a<32?' ':a);
+  }
+  put8(o,'"');
+}
+static int k_gtool(Buf *o) {
+  Brush b=b_current();
+  int t=b.tool==T_ERASER?1:b.tool==T_BLUR?2:b.tool==T_AIR?3:b.pixel?4:0;
+  static const char *const id[]={"paintbrush","eraser","smudge","airbrush","pencil"},*const type[]={"Paint","Eraser","Smudge","Airbrush","Pencil"};
+  const char *name=*b.name?b.name:"PaintTM";
+  const char *tip=b.tip==1?"2. Block 01":b.tip==57?"2. Star":b.tip?name:b.hard<.375f?"2. Hardness 025":b.hard<.625f?"2. Hardness 050":b.hard<.875f?"2. Hardness 075":"2. Hardness 100";
+  const char *dyn=b.psize && b.pdens?"Pen Generic":b.pdens?"Pressure Opacity":"Pressure Size";
+  putfmt(o,"# GIMP tool preset file\n(icon-name \"gimp-tool-%s\")\n(name ",id[t]),k_gquote(o,name);
+  putfmt(o,")\n(tool-options \"Gimp%sOptions\"\n (tool \"gimp-%s-tool\")\n (brush ",type[t],id[t]),k_gquote(o,tip);
+  putfmt(o,")\n (paint-mode %s)\n (opacity %.8f)\n (brush-size %.6f)\n (brush-hardness %.8f)\n (brush-spacing %.8f)\n",
+    k_gmode[b.mode]?k_gmode[b.mode]:"normal",b.dens,b.size,b.hard,MAX(.01f,b.space));
+  putfmt(o," (brush-angle %.6f)\n (brush-aspect-ratio %.7f)\n (use-jitter %s)\n (jitter-amount %.7f)\n",
+    (b.angle>.5f?1-b.angle:-b.angle)*360,(1/MAX(.05f,b.round?b.round:1)-1)/.95f,b.scatter?"yes":"no",b.scatter);
+  putfmt(o," (dynamics \"%s\")\n (dynamics-enabled %s))\n(use-brush yes)\n(use-dynamics yes)\n",dyn,b.psize||b.pdens?"yes":"no");
+  putfmt(o,"(use-fg-bg no)\n(use-pattern no)\n(use-gradient no)\n(use-palette no)\n(use-font no)\n");
+  return o->cap>=0;
 }
 static int k_sai(Brush *b, const char *s) {
   if (!strstr(s,"[ToolParam]") || !strstr(s,"brsize=")) return 0;
@@ -238,17 +332,46 @@ static int k_b64(char *s) {
   }
   return s[j]=0,j;
 }
-static int k_resource(const u8 *zip,int n,const char *file,Brush *b,int mask) {
-  if (!zip || !*file) return 0;
-  int z=0; char path[288]; snprintf(path,sizeof path,"brushes/%s",file);
-  u8 *p=c_zip(zip,n,path,&z,32<<20); if (!p) return 0;
-  if (i_ext("gbr gih",file)) {
-    Rd r={p,z}; if (i_ext("gih",file)) { char s[32]; c_line(&r,s,32), c_line(&r,s,32); }
-    Brush t=*b; if (k_gbr(&r,&t,0)) b->size=t.size, b->tip=t.tip;
-  } else b->tip=k_img(p,z,0,mask?-1:IT_AUTO,&b->size);
-  return free(p),!!b->tip;
+static u8 *k_resource(const u8 *zip,int n,const char *file,int grain,char *res,int *size) {
+  if(!file || !*file)return 0;
+  const char *leaf=strrchr(file,'/');
+  if(leaf)file=leaf+1;
+  if(zip) {
+    char path[288];
+    snprintf(path,sizeof path,"%s/%s",grain?"patterns":"brushes",file);
+    u8 *d=c_zip(zip,n,path,size,32<<20);
+    if(d)return d;
+  }
+  while(res && (res=strstr(res,"<resource "))) {
+    char name[256],*tag=res;
+    res=strchr(tag,'>');
+    if(!res)break;
+    if(!xml_attr(tag,"filename",name,sizeof name) || strcmp(file,name))continue;
+    char *v=res+1,*end=strstr(v,"</resource>");
+    if(!end)break;
+    v+=strspn(v," \t\r\n");
+    if(!strncmp(v,"<![CDATA[",9))v+=9;
+    if(v>=end)return 0;
+    char *a=malloc(end-v+1);
+    if(!a)return 0;
+    memcpy(a,v,end-v),a[end-v]=0,*size=k_b64(a);
+    return (u8 *)a;
+  }
+  return 0;
 }
-static void k_def(Brush *b,const char *p,const u8 *zip,int n) {
+static int k_tip(const u8 *zip,int n,const char *file,Brush *b,int mask,char *res) {
+  int z=0;
+  u8 *p=k_resource(zip,n,file,0,res,&z);
+  if(!p)return 0;
+  int id=0;
+  if(i_ext("gbr gih",file)) {
+    Brush t;
+    if(k_gread(file,p,z,&t))b->size=t.size,id=t.tip;
+  } else id=k_img(p,z,0,mask?-1:IT_AUTO,&b->size);
+  if(id)b->tip=id;
+  return free(p),id;
+}
+static void k_def(Brush *b,const char *p,const u8 *zip,int n,char *res) {
   char file[256]={0}; const char *brush=strstr(p,"<Brush "), *mask=strstr(p,"<MaskGenerator "); if (!brush) return;
   b->angle=c_attr(brush,"angle",0)/6.2831853f, b->space=c_attr(brush,"spacing",.1f), b->jdens=c_attr(brush,"randomness",0);
   if (mask) {
@@ -257,8 +380,9 @@ static void k_def(Brush *b,const char *p,const u8 *zip,int n) {
     if (strstr(mask,"type=\"rect")) b->tip=1;
     if (c_attr(mask,"spikes",2)>2) b->tip=57;
     if (strstr(mask,"gauss")) b->hard=0;
+    if(!c_attr(mask,"antialiasEdges",1))b->pixel=1;
   } else if (xml_attr(brush,"filename",file,256)) {
-    if (!k_resource(zip,n,file,b,c_attr(brush,"ColorAsMask",0)>0)) b->tip=b_guess(file), b->size=74;
+    if (!k_tip(zip,n,file,b,c_attr(brush,"ColorAsMask",0)>0,res)) b->tip=b_guess(file), b->size=74;
     b->size*=c_attr(brush,"scale",1);
   }
 }
@@ -267,12 +391,11 @@ static int k_preset(Buf *o,const char *name,const u8 *d,int n,const u8 *zip,int 
   if (!s || len<10 || len>24<<20) return free(s),0;
   char *p=strstr(s,"<Preset "), op[64]={0}; if (!p || !xml_attr(p,"paintopid",op,64)) return free(s),0;
   Brush b=b_new("",30,0); if (!xml_attr(p,"name",b.name,40)) i_stem(b.name,40,name);
-  for (char *q=b.name; *q; q++) if (*q=='_') *q=' ';
   if (strstr(op,"smudge")) b.tool=T_WATER, b.blend=.75f, b.dilute=.4f;
   if (strstr(op,"spray")) b.tool=T_AIR, b.scatter=.4f;
   if (strstr(op,"hairy")) b.tip=12;
   float flow=1, size=1, jitter=0, tex=.5f; int use=0, texture=0, invert=0;
-  char *pat=0;
+  char *pat=0,*patfile=0,*res=strstr(p,"<resources");
   while ((p=strstr(p,"<param "))) {
     char key[80]={0}; xml_attr(p,"name",key,80);
     char *q=strchr(p,'>'); if (!q) break;
@@ -282,17 +405,24 @@ static int k_preset(Buf *o,const char *name,const u8 *d,int n,const u8 *zip,int 
     if (end-q>=3 && !memcmp(end-3,"]]>",3)) end[-3]=0;
     float x=c_num(strtod(q,0)); int on=x!=0 || !strcmp(q,"true");
 #define KP(a) !strcmp(key,a)
-    if (KP("brush_definition")) k_def(&b,q,zip,zn);
+    if (KP("brush_definition")) k_def(&b,q,zip,zn,res);
     else if (KP("EraserMode") && on) b.tool=T_ERASER;
     else if (KP("CompositeOp")) {
       if (!strcmp(q,"erase")) b.tool=T_ERASER;
-      else b.mode=!strcmp(q,"multiply")?B_MULTIPLY:!strcmp(q,"screen")?B_SCREEN:!strcmp(q,"overlay")?B_OVERLAY:!strcmp(q,"addition")?B_LUMI:0;
+      else b.mode=j_mode(q,1);
     } else if ((KP("PaintOpSettings/isAirbrushing") || KP("AirbrushOption/isAirbrushing")) && on && b.tool==T_PENCIL) b.tool=T_AIR;
     else if (KP("OpacityValue")) b.dens=x;
     else if (KP("FlowValue")) flow=x;
     else if (KP("PressureSize")) b.psize=on;
     else if (KP("SizeValue")) size=x;
-    else if (KP("SizeSensor") && strstr(q,"fuzzy")) b.jsize=.6f;
+    else if(KP("SizeSensor") || KP("OpacitySensor")) {
+      const char *c=strstr(q,"<curve>0,");
+      if(KP("SizeSensor") && strstr(q,"fuzzy"))b.jsize=.6f;
+      if(c && strstr(q,"pressure")) {
+        float low=c_num(strtod(c+9,0));
+        if(KP("SizeSensor"))b.minsize=low;else b.mindens=low;
+      }
+    }
     else if ((KP("OpacityUseCurve") || KP("PressureOpacity") || KP("FlowUseCurve")) && on) b.pdens=1;
     else if (KP("PressureMirror")) b.flip=on;
     else if (KP("PressureRotation") && on) b.follow=1;
@@ -302,6 +432,7 @@ static int k_preset(Buf *o,const char *name,const u8 *d,int n,const u8 *zip,int 
     else if (KP("Texture/Pattern/Enabled")) texture=on;
     else if (KP("Texture/Pattern/Invert")) invert=on;
     else if (KP("Texture/Pattern/Pattern")) pat=q;
+    else if(KP("Texture/Pattern/PatternFileName"))patfile=q;
     else if (KP("Texture/Pattern/Scale")) b.gscale=x;
     else if (KP("Texture/Strength/Value")) tex=x;
     else if (KP("Pressureh") && on) b.jhue=.12f;
@@ -313,6 +444,11 @@ static int k_preset(Buf *o,const char *name,const u8 *d,int n,const u8 *zip,int 
     if (pat) {
       int z=k_b64(pat); if (!strncmp(pat,"iVBOR",5) || !strncmp(pat,"/9j/",4)) z=k_b64(pat);
       b.grain=k_img((u8 *)pat,z,1,invert?IT_LIGHT:IT_DARK,0);
+    }
+    if(!b.grain && patfile) {
+      int z=0;
+      u8 *d=k_resource(zip,zn,patfile,1,res,&z);
+      if(d)b.grain=k_img(d,z,1,invert?IT_LIGHT:IT_DARK,0),free(d);
     }
     if (!b.grain) b.grain=2;
     b.tex=tex;
@@ -332,16 +468,119 @@ static int k_krita(const char *name,const u8 *d,int n) {
   }
   return l_register(LB_BRUSH,name,&out) || (b_revert(old),0);
 }
-static int k_kwrite(Buf *o) {
-  Brush b=b_current(); Buf x={0},z={0}; Surf s=r_surf(200,200); l_stroke(&s,b,HX(0x174878),2);
-  putfmt(&x,"<Preset paintopid=\"%s\" name=\"",b.tool==T_WATER?"colorsmudge":"paintbrush");
-  for (const char *q=b.name;*q;q++) if (*q=='&') putfmt(&x,"&amp;"); else if (*q=='"') putfmt(&x,"&quot;"); else if (*q=='<') putfmt(&x,"&lt;"); else put8(&x,*q);
-  putfmt(&x,"\"><param name=\"brush_definition\" type=\"string\"><![CDATA[<Brush type=\"auto_brush\" BrushVersion=\"2\" spacing=\"%g\" angle=\"%g\" density=\"1\"><MaskGenerator type=\"%s\" diameter=\"%g\" ratio=\"%g\" hfade=\"%g\" vfade=\"%g\" spikes=\"2\" id=\"default\"/></Brush>]]></param>",b.space,b.angle*6.2831853,b.tip==1?"rect":"circle",b.size,b.round?b.round:1,b.hard,b.hard);
-  const struct { const char *name; float v; } a[]={{"EraserMode",b.tool==T_ERASER},{"OpacityValue",b.dens},{"PressureSize",b.psize},{"OpacityUseCurve",b.pdens},{"PressureMirror",b.flip},{"PressureRotation",b.follow==1},{"PressureScatter",b.scatter>0},{"ScatterValue",2*b.scatter},{"SmudgeRateValue",b.blend}};
-  FR(i,LEN(a)) putfmt(&x,"<param name=\"%s\" type=\"string\"><![CDATA[%g]]></param>",a[i].name,a[i].v);
-  putfmt(&x,"</Preset>"),put(&z,"preset\0",8),zlib(&z,x.p,x.n,0),free(x.p);
-  z_pnghead(o,200,200,4),z_png(o,"zTXt",z.p,z.n),z_png(o,"tEXt","version\0" "2.2",11),free(z.p);
-  return z_pngdata(o,&(Img){s.p,200,200},4,-1),z_png(o,"IEND",0,0),free(s.p),1;
+static void vg_b64(Buf*,const u8*,int);
+typedef struct { Zip z; Buf manifest; } KBundle;
+typedef struct { char file[64],md5[33]; } KLink;
+static void k_link(KBundle *pack,Buf *res,Buf *data,KLink *link,const char *kind,const char *ext,int index) {
+  if(data->cap<0 || !data->n) { res->cap=-1;return; }
+  b_digest(link->md5,data->p,data->n,0);
+  if(index>=0)snprintf(link->file,sizeof link->file,"PaintTM_%04d_%.16s.kpp",index,link->md5);
+  else snprintf(link->file,sizeof link->file,"PaintTM_%s.%s",link->md5,ext);
+  if(pack) {
+    Buf *m=&pack->manifest;
+    char path[96];
+    snprintf(path,sizeof path,"%s/%s",kind,link->file);
+    if(index<0 && m->cap>0 && strstr((char *)m->p,path))return;
+    zip_add(&pack->z,path,data->p,data->n,index>=0 || !strcmp(ext,"png"));
+    putfmt(m,"<manifest:file-entry manifest:media-type=\"%s\" manifest:full-path=\"%s\" manifest:md5sum=\"%s\"/>",kind,path,link->md5);
+  } else {
+    putfmt(res,"<resource name=\"%s\" filename=\"%s\" type=\"%s\" md5sum=\"%s\"><![CDATA[",link->file,link->file,kind,link->md5);
+    vg_b64(res,data->p,data->n),putfmt(res,"]]></resource>");
+  }
+}
+static void k_option(Buf *x,const char *key,const char *v) {
+  putfmt(x,"<param name=\"%s\" type=\"string\"><![CDATA[%s]]></param>",key,v);
+}
+static void k_sensor(Buf *x,const char *key,float low) {
+  putfmt(x,"<param name=\"%sSensor\" type=\"string\"><![CDATA[<params id=\"pressure\"><curve>0,%.7g;1,1;</curve></params>]]></param>",key,low);
+}
+static int k_writepreset(Buf *o,Brush b,KBundle *pack,int index) {
+  Buf x={0},z={0},data={0};KLink shape={0},grain={0};
+  int custom=b.tip>1,texture=b.grain && b.tex>0,n=pack?0:custom+texture;
+  const char *type=b.tool==T_WATER || b.tool==T_BLUR?"colorsmudge":"paintbrush";
+  Surf s=r_surf(200,200);
+  if(!s.p)return 0;
+  l_stroke(&s,b,HX(0x174878),2);
+  putfmt(&x,"<Preset paintopid=\"%s\" name=\"",type);
+  for(const char *p=b.name;*p;) {
+    u32 a=utf_read(&p);
+    if(a>=127 || a=='&' || a=='<' || a=='"')putfmt(&x,"&#%u;",a);
+    else if(a>=32)put8(&x,a);
+  }
+  putfmt(&x,"\" embedded_resources=\"%d\">",n);
+  if(n)putfmt(&x,"<resources>");
+  if(custom) {
+    int pipe=b_trail(b.tip) || b_pipe(b.tip);
+    if(!(pipe?k_hosewrite(&data,b):k_gsave(&data,0,b)) || (!pack && data.n>16<<20))goto fail;
+    k_link(pack,&x,&data,&shape,"brushes",pipe?"gih":"gbr",-1),data.n=0;
+  }
+  if(texture) {
+    const Tip *t=grain_get(b.grain);
+    Img m={malloc(t->w*t->h*4),t->w,t->h};
+    if(!m.p || !t->a){free(m.p);goto fail;}
+    FR(i,m.w*m.h)m.p[i]=0xff000000u+0x10101u*(255-t->a[i]);
+    png_write(&data,&m),free(m.p);
+    k_link(pack,&x,&data,&grain,"patterns","png",-1);
+  }
+  if(n)putfmt(&x,"</resources>");
+  k_option(&x,"paintop",type);
+  const char *blend=j_kra[b.mode<B_PASS?b.mode:0];
+  k_option(&x,"Krita/compositeop",blend),k_option(&x,"CompositeOp",b.tool==T_ERASER?"erase":blend);
+  putfmt(&x,"<param name=\"brush_definition\" type=\"string\"><![CDATA[<Brush type=\"%s\" BrushVersion=\"2\" spacing=\"%.8g\" angle=\"%.8g\" randomness=\"%.8g\" density=\"1\" useAutoSpacing=\"0\"",
+    custom?"gbr_brush":"auto_brush",MAX(b.space,.001f),b.angle*6.2831853f,b.jdens);
+  if(custom) {
+    const Tip *t=tip_get(b.tip);
+    putfmt(&x," filename=\"%s\" md5sum=\"%s\" scale=\"%.9g\" ColorAsMask=\"%d\" brushApplication=\"%d\"/>",shape.file,shape.md5,b.size/MAX(t->w,t->h),!t->c,!!t->c);
+  } else putfmt(&x,"><MaskGenerator type=\"%s\" diameter=\"%.8g\" ratio=\"%.8g\" hfade=\"%.8g\" vfade=\"%.8g\" antialiasEdges=\"%d\" spikes=\"2\" id=\"default\"/></Brush>",
+    b.tip?"rect":"circle",b.size,b.round?b.round:1,b.hard,b.hard,!b.pixel);
+  putfmt(&x,"]]></param>");
+  const struct { const char *name; float v; } a[]={
+    {"EraserMode",b.tool==T_ERASER},{"OpacityValue",b.dens},{"PressureSize",b.psize},{"SizeUseCurve",b.psize},
+    {"PressureOpacity",b.pdens},{"OpacityUseCurve",b.pdens},{"PressureMirror",b.flip},{"PressureRotation",b.follow==1},
+    {"PressureScatter",b.scatter>0},{"ScatterValue",2*b.scatter},{"SmudgeRateValue",b.blend},
+    {"PaintOpSettings/isAirbrushing",b.tool==T_AIR},{"Texture/Pattern/Enabled",texture},
+    {"Texture/Pattern/Scale",b.gscale?b.gscale:1},{"Texture/Strength/Value",b.tex}
+  };
+  FR(i,LEN(a)-(texture?0:2))putfmt(&x,"<param name=\"%s\" type=\"double\">%.8g</param>",a[i].name,a[i].v);
+  if(b.psize)k_sensor(&x,"Size",b.minsize);
+  if(b.pdens)k_sensor(&x,"Opacity",b.mindens);
+  if(texture)k_option(&x,"Texture/Pattern/Name",grain.file),k_option(&x,"Texture/Pattern/PatternFileName",grain.file);
+  putfmt(&x,"</Preset>");
+  if(x.cap<0 || x.n>24<<20)goto fail;
+  put(&z,"preset\0",8),zlib(&z,x.p,x.n,0);
+  if(z.cap<0)goto fail;
+  z_pnghead(o,200,200,4),z_png(o,"zTXt",z.p,z.n),z_png(o,"tEXt","version\0" "5.0",11);
+  z_pngdata(o,&(Img){s.p,200,200},4,-1),z_png(o,"IEND",0,0);
+  if(pack && !index) {
+    data.n=0,png_write(&data,&(Img){s.p,200,200});
+    if(data.cap<0)goto fail;
+    zip_add(&pack->z,"preview.png",data.p,data.n,1);
+  }
+  free(s.p),free(data.p),free(x.p),free(z.p);
+  return o->cap>=0;
+fail:
+  return free(s.p),free(data.p),free(x.p),free(z.p),0;
+}
+static int k_kwrite(Buf *o) { return k_writepreset(o,b_current(),0,0); }
+static int k_bundle(Buf *o) {
+  int s=lib_set(LB_BRUSH);
+  if(s<0 || !L.set[s].n || L.set[s].n>1024)return 0;
+  Set t=L.set[s];KBundle k={0};Buf p={0};KLink link;
+  const char *mime="application/x-krita-resourcebundle";
+  zip_add(&k.z,"mimetype",mime,strlen(mime),1);
+  putfmt(&p,"<?xml version=\"1.0\" encoding=\"UTF-8\"?><meta:meta xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><meta:generator>PaintTM</meta:generator><meta:bundle-version>1</meta:bundle-version><dc:title>");
+  j_escape(&p,t.name),putfmt(&p,"</dc:title></meta:meta>"),zip_add(&k.z,"meta.xml",p.p,p.n,0);
+  putfmt(&k.manifest,"<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:media-type=\"%s\" manifest:full-path=\"/\"/>",mime);
+  FR(i,t.n) {
+    p.n=0;
+    if(!k_writepreset(&p,L.brush[t.first+i],&k,i)){k.z.b.cap=-1;break;}
+    k_link(&k,&k.manifest,&p,&link,"paintoppresets","kpp",i);
+    if(k.z.b.cap<0 || k.z.b.n>256<<20){k.z.b.cap=-1;break;}
+  }
+  putfmt(&k.manifest,"</manifest:manifest>");
+  zip_add(&k.z,"META-INF/manifest.xml",k.manifest.p,k.manifest.n,0),zip_end(&k.z);
+  free(p.p),free(k.manifest.p),*o=k.z.b;
+  return k.manifest.cap>=0 && o->cap>=0;
 }
 typedef struct { const u8 *p; int k,n; } KObj;
 typedef struct { const u8 *p; int off,sz,ref,n; KObj list,brush; } KPlist;
@@ -575,10 +814,10 @@ static const Fmt kpp_fmts[]={
   {"brush","Procreate brush",FM_OPEN|FM_SAVE|FM_BRUSH,k_procreate,k_pcbrush},
   {"brushset","Procreate brush set",FM_OPEN|FM_SAVE|FM_BRUSH,k_procreate,k_pcset},
   {"kpp","Krita brush settings",FM_OPEN|FM_SAVE|FM_BRUSH,k_krita,k_kwrite},
-  {"bundle","Krita brushes",FM_OPEN|FM_BRUSH,k_krita,0},
+  {"bundle","Krita brush set",FM_OPEN|FM_SAVE|FM_BRUSH,k_krita,k_bundle},
   {"myb","MyPaint brush",FM_OPEN|FM_SAVE|FM_BRUSH,k_text,k_mysave},
   {"ini","SAI tool settings",FM_OPEN|FM_SAVE|FM_BRUSH,k_text,k_saiwrite},
-  {"gtp","GIMP tool preset",FM_OPEN|FM_BRUSH,k_text,0},
+  {"gtp","GIMP tool preset",FM_OPEN|FM_SAVE|FM_BRUSH,k_text,k_gtool},
   {"gbr","GIMP brush tip",FM_OPEN|FM_SAVE|FM_BRUSH,k_gimp,k_gbrush},
   {"gih","GIMP image hose",FM_OPEN|FM_SAVE|FM_BRUSH,k_gimp,k_gih},
   {"vbr","GIMP parametric brush",FM_OPEN|FM_SAVE|FM_BRUSH,k_gimp,k_gvbr},

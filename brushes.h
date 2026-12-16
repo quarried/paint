@@ -427,7 +427,7 @@ static Brush b_new(const char *name, float size, int tip) {
   return snprintf(b.name, sizeof b.name, "%s", name), b;
 }
 static void b_bound(Brush *b) {
-  b->jhue=CL(b->jhue,0,2), b->size=CL(b->size,.5f,2000), b->space=CL(b->space,0,2), b->scatter=CL(b->scatter,0,5);
+  b->jhue=CL(b->jhue,0,2), b->size=CL(b->size,.5f,2000), b->space=CL(b->space,0,4), b->scatter=CL(b->scatter,0,8);
   b->gscale=b->gscale ? CL(b->gscale,.1f,4) : 0, b->angle-=floorf(b->angle);
   b->tool=MIN(b->tool,T_ERASER), b->mode=b->mode<B_N?b->mode:0, b->follow=MIN(b->follow,3), b->count=MIN(b->count,16);
   b->pixel=!!b->pixel, b->psize=!!b->psize, b->pdens=!!b->pdens, b->flip=!!b->flip;

@@ -1645,7 +1645,7 @@ static const struct { const char *name; uint64_t tools; u8 group, type; short of
   {"Size", BM, 0, 'f', BO(size), .5f, 1000, "%.1f", 3}, {"Min size", BM, 0, '%', BO(minsize), 0, 1}, {"Density", BM, 0, '%', BO(dens), 0, 1}, {"Edge", BM, 0, 'e', BO(hard)}, {"Pixel", BM, 0, 'b', BO(pixel)}, {"Pressure", BM, 0, 'p'},
   {"Blending", BW, 0, '%', BO(blend), 0, 1}, {"Dilution", BW, 0, '%', BO(dilute), 0, 1}, {"Persistence", BW, 0, '%', BO(persist), 0, 1},
   {"Tip", BM, 1, 't'}, {"Angle", BM, 1, 'a', BO(angle), 0, 360, "%.0f\302\260", 1}, {"Roundness", BM, 1, '%', BO(round), .05f, 1}, {"Turn with", BM, 1, 'o', BO(follow)}, {"Mirror at random", BM, 1, 'b', BO(flip)},
-  {"Min density", BM, 2, '%', BO(mindens), 0, 1}, {"Tilt size", BM, 2, '%', BO(tsize), 0, 1}, {"Tilt density", BM, 2, '%', BO(tdens), 0, 1}, {"Spacing", BM, 2, '%', BO(space), .02f, 2, 0, 2}, {"Scatter", BM, 2, '%', BO(scatter), 0, 5, 0, 2}, {"Count", BM, 2, 'c', BO(count), 1, 16, "%.0f", 1},
+  {"Min density", BM, 2, '%', BO(mindens), 0, 1}, {"Tilt size", BM, 2, '%', BO(tsize), 0, 1}, {"Tilt density", BM, 2, '%', BO(tdens), 0, 1}, {"Spacing", BM, 2, '%', BO(space), .02f, 4, 0, 2}, {"Scatter", BM, 2, '%', BO(scatter), 0, 8, 0, 2}, {"Count", BM, 2, 'c', BO(count), 1, 16, "%.0f", 1},
   {"Size jitter", BM, 2, '%', BO(jsize), 0, 1}, {"Angle jitter", BM, 2, '%', BO(jangle), 0, 1}, {"Round jitter", BM, 2, '%', BO(jround), 0, 1}, {"Dens. jitter", BM, 2, '%', BO(jdens), 0, 1},
   {"Hue", BP, 3, '%', BO(jhue), 0, 1}, {"Saturation", BP, 3, '%', BO(jsat), 0, 1}, {"Value", BP, 3, '%', BO(jval), 0, 1},
   {"Texture", BP, 4, 'g', BO(grain)}, {"Strength", BP, 4, '%', BO(tex), 0, 1}, {"Scale", BP, 4, '%', BO(gscale), .1f, 4, 0, 2},
