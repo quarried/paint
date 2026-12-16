@@ -313,7 +313,7 @@ static void stamp_panel(R *), stamp_quick(R);
 static void (*copy_text)(const char *), (*paste_text)(void);
 static int (*offline_copy)(int);
 static void app_licence(void);
-typedef struct { u32 *p; int w, h; R d; int cursor, text, nd; R *rects; } Frame;
+typedef struct { u32 *p; int w, h; R d; int cursor, text, nd; R *rects; u32 *plane; R win; u32 token; } Frame;
 enum { CUR_ARROW, CUR_HAND, CUR_CROSS, CUR_NONE, CUR_TEXT, CUR_MOVE, CUR_WE, CUR_NS };
 
 #ifdef __wasm__

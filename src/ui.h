@@ -222,7 +222,8 @@ static int u_apple;
 #endif
 API(app_apple) void app_apple(int on) { u_apple=on,ui.wake=1; }
 API(app_decimal) int app_decimal(void) { return ui.edit && ui.decimal; }
-static struct { R start, at; V origin; int sec, id, paint; u32 *img; } u_win;
+static struct { R start, at; V origin; int sec, id, paint; u32 *img,token; } u_win;
+static int u_accel=1;
 static struct { Prim *p; int n, cap; } u_z[Z_N]; static unsigned u_sections;
 static struct { float off,max; int parent,reveal; } u_sc[36+DK_N];
 static int u_scrollid=-1,u_focus;
@@ -489,13 +490,11 @@ static void u_recess(R r,float rad,int state) {
   u_band(r,rad,~0u,~0u,y,r.y1,0);
 }
 static void u_sunk(R r,float rad) {u_recess(r,rad,0);}
-static void u_shadow(R r) {
-  R b=u_in(r,-DP(6));
-  if(!u_show(b,0x3adf153fu))return;
-  R c=isect(b,ui.s.clip),hole=u_in(r,DP(5));
+static void u_shade(R r,Surf s) {
+  R c=isect(u_in(r,-DP(6)),s.clip),hole=u_in(r,DP(5));
   float k=5*ui.k;
   for(int y=c.y0;y<c.y1;y++) {
-    u32 *p=ui.s.p+(size_t)y*ui.w;
+    u32 *p=s.p+(size_t)y*s.w;
     float v=y+.5f-ui.k,dy=MAX(0,MAX(r.y0-v,v-r.y1)+k);
     for(int x=c.x0;x<c.x1;x++) {
       if(y>=hole.y0 && y<hole.y1 && x>=hole.x0 && x<hole.x1) { x=hole.x1-1;continue; }
@@ -504,6 +503,7 @@ static void u_shadow(R r) {
     }
   }
 }
+static void u_shadow(R r) { if(u_show(u_in(r,-DP(6)),0x3adf153fu))u_shade(r,ui.s); }
 static void u_frame(R r) {
   if(u_win.paint!=ui.sec)u_shadow(r);
   if(!u_show(r,0xac1ff517u))return;
@@ -4007,7 +4007,7 @@ static void u_sheetopts(R *r, int slice) {
   }
 }
 static void u_holdwindow(R r, int id, V pos) {
-  if (!empty(r) && r.x0>=0 && r.y0>=0 && r.x1<=ui.w && r.y1<=ui.h) u_win.start=u_win.at=r, u_win.origin=pos, u_win.sec=ui.sec, u_win.id=id, ui.own=1;
+  if (u_accel && !empty(r) && r.x0>=0 && r.y0>=0 && r.x1<=ui.w && r.y1<=ui.h) u_win.start=u_win.at=r, u_win.origin=pos, u_win.sec=ui.sec, u_win.id=id, ui.own=1;
 }
 static Pressure u_profile(int force) { return force ? A.force:(Pressure){A.press,A.plo,A.phi}; }
 static void u_pressure(int force, Pressure p) {
@@ -5562,12 +5562,28 @@ static void u_dropwindow(void) {
   if (u_win.img) u_add(u_in(u_win.start,-DP(6))),u_add(u_in(u_win.at,-DP(6))),free(u_win.img);
   u_win.sec=0, u_win.img=0, ui.prefms=ui.ms+1200, ui.wake=1;
 }
-static void u_snapshot(R r, u32 *p, int write) {
-  R c=isect(r,(R){0,0,ui.w,ui.h});
-  for (int y=c.y0;y<c.y1;y++) {
-    u32 *d=ui.s.p+(size_t)y*ui.w+c.x0, *b=p+(y-r.y0)*(r.x1-r.x0)+c.x0-r.x0;
-    memcpy(write?d:b,write?b:d,4*(c.x1-c.x0));
+static int u_liftwindow(R r,int w,int h,int pad) {
+  int stride=w+2*pad,height=h+2*pad;
+  if((size_t)stride*height>12*1024*1024 || !(u_win.img=calloc((size_t)stride*height,4)))return 0;
+  ui.act=ui.hot=u_win.id,ui.quick=ui.show=0,ui.dr=r;
+  FR(i,h)memset(ui.s.p+(size_t)(r.y0+i)*ui.w+r.x0,0,w*4);
+  u_win.paint=u_win.sec,u_run(M_DRAW,0);
+  u_shade((R){pad,pad,pad+w,pad+h},(Surf){u_win.img,stride,height,{0,0,stride,height}});
+  FR(i,height) {
+    u32 *d=u_win.img+(size_t)i*stride;
+    int y=i-pad;
+    if((unsigned)y<(unsigned)h) {
+      const u32 *p=ui.s.p+(size_t)(r.y0+y)*ui.w+r.x0;
+      if(y>=pad && y<h-pad)memcpy(d+pad,p,w*4);
+      else FR(j,w)d[j+pad]=over(d[j+pad],p[j]);
+    }
+    FR(j,stride) {
+      if(j==pad && y>=pad && y<h-pad)j+=w;
+      if(d[j]>>24!=255)d[j]=unpremul(d[j]);
+    }
   }
+  ui.dr=isect(u_in(r,-pad),(R){0,0,ui.w,ui.h}),u_win.paint=-u_win.sec,u_run(M_DRAW,0),u_win.paint=0;
+  return u_win.token++,u_add(ui.dr),1;
 }
 static int u_movewindow(void) {
   if (!u_win.sec) return 0;
@@ -5584,31 +5600,14 @@ static int u_movewindow(void) {
   if (!u_win.img) {
     if (!ui.moved || (abs(dx)<DP(2) && abs(dy)<DP(2))) return 0;
     if (ui.nd) return u_dropwindow(),0;
-    size_t n=(size_t)w*h+(size_t)(w+2*pad)*(h+2*pad);
-    if (n>12*1024*1024 || !(u_win.img=malloc(n*4))) return u_dropwindow(),0;
-    ui.act=ui.hot=u_win.id, ui.quick=ui.show=0;
-    ui.dr=r;
-    for (int a=r.y0;a<r.y1;a++) memset(ui.s.p+(size_t)a*ui.w+r.x0,0,w*4);
-    u_win.paint=u_win.sec, u_run(M_DRAW,0), u_snapshot(r,u_win.img,0);
-    ui.dr=u_in(r,-pad), u_win.paint=-u_win.sec, u_run(M_DRAW,0), u_win.paint=0;
-    u_add(ui.dr);
-  } else {
-    if (!ui.moved) return 1;
-    R old=u_in(u_win.at,-pad); u_snapshot(old,u_win.img+w*h,1), u_add(old);
-  }
+    if(!u_liftwindow(r,w,h,pad))return u_dropwindow(),0;
+  } else if(!ui.moved)return 1;
   int left=lib ? DP(4):0, top=lib ? DP(25):0, bot=lib ? DP(24):0;
   dx=CL(dx,left-r.x0,ui.w-left-r.x1), dy=CL(dy,top-r.y0,ui.h-bot-r.y1);
   if(dock)dx=dk.ghost.x0-r.x0,dy=dk.ghost.y0-r.y0;
   else if (lib) ui.o.fx=u_win.origin.x+dx/ui.k, ui.o.fy=u_win.origin.y+dy/ui.k;
   else ui.dpos.x=(int)u_win.origin.x+dx, ui.dpos.y=(int)u_win.origin.y+dy;
   r.x0+=dx, r.x1+=dx, r.y0+=dy, r.y1+=dy, u_win.at=r;
-  ui.dr=u_in(r,-pad), u_snapshot(ui.dr,u_win.img+w*h,0), u_add(ui.dr);
-  ui.mode=M_DRAW, u_scissor((R){0,0,ui.w,ui.h}), u_shadow(r);
-  FR(i,h) {
-    u32 *p=u_win.img+i*w, *d=ui.s.p+(size_t)(r.y0+i)*ui.w+r.x0;
-    if (i>=pad && i<h-pad) memcpy(d,p,w*4);
-    else FR(j,w) d[j]=over(d[j],p[j]);
-  }
   ui.lx=ui.x, ui.ly=ui.y, ui.moved=0, ui.wake=1, ui.cur=CUR_MOVE;
   return 1;
 }
@@ -6061,5 +6060,5 @@ API(app_frame) Frame *app_frame(double ms) {
 present:
   ui.quick = 0;
   if (empty(all) && ui.expose) all = (R){0, 0, 1, 1};
-  ui.out = (Frame){ui.s.p, ui.w, ui.h, all, ui.cur, ui.edit || ui.bind || u_typing(), ui.nd, ui.dirty}, ui.nd = ui.expose = 0; return &ui.out;
+  ui.out = (Frame){ui.s.p, ui.w, ui.h, all, ui.cur, ui.edit || ui.bind || u_typing(), ui.nd,ui.dirty,u_win.img,u_in(u_win.at,-DP(6)),u_win.token},ui.nd=ui.expose=0; return &ui.out;
 }

@@ -750,7 +750,8 @@ int main(int argc, char **argv) {
     if (s) SDL_SetWindowIcon(win,s),SDL_DestroySurface(s);
     m_free(icon.p);
   }
-  SDL_Texture *tex = 0; SDL_Cursor *cur[8]; SDL_Event e; int w, ht, run = 1, shown = 0, typing = 0, repaint = 1;
+  SDL_Texture *tex=0,*pane=0;u32 token=0;R lastbox={0};
+  SDL_Cursor *cur[8]; SDL_Event e; int w, ht, run = 1, shown = 0, typing = 0, repaint = 1;
   float density=SDL_GetWindowPixelDensity(win);
 #if defined(PTM_APPLE) && defined(__OBJC__)
   host_codec = h_codec;
@@ -792,7 +793,7 @@ int main(int argc, char **argv) {
       case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
         density=SDL_GetWindowPixelDensity(win);
         SDL_GetWindowSizeInPixels(win, &w, &ht); if (w && ht) app_resize(w, ht, SDL_GetWindowDisplayScale(win)); break;
-      case SDL_EVENT_RENDER_DEVICE_RESET: case SDL_EVENT_RENDER_TARGETS_RESET: SDL_DestroyTexture(tex), tex = 0, repaint = 1; break;
+      case SDL_EVENT_RENDER_DEVICE_RESET: case SDL_EVENT_RENDER_TARGETS_RESET: SDL_DestroyTexture(tex),SDL_DestroyTexture(pane),tex=pane=0,repaint=u_accel=1; break;
       case SDL_EVENT_WINDOW_EXPOSED: case SDL_EVENT_WINDOW_RESTORED: repaint = 1; break;
       case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
         int a = key(e.key.key);
@@ -820,9 +821,20 @@ int main(int argc, char **argv) {
       if (!tex) { SDL_Log("%s", SDL_GetError()); break; }
       SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE), SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST), r->d = (R){0, 0, r->w, r->h}, r->nd = 0;
     }
+    if(r->plane && (!pane || token!=r->token)) {
+      int width=r->win.x1-r->win.x0,height=r->win.y1-r->win.y0;
+      SDL_DestroyTexture(pane),pane=SDL_CreateTexture(ren,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,width,height);
+      if(!pane || !SDL_SetTextureBlendMode(pane,SDL_BLENDMODE_BLEND) || !SDL_UpdateTexture(pane,0,r->plane,width*4)) {
+        SDL_DestroyTexture(pane),pane=0,u_accel=0,u_dropwindow();
+      } else token=r->token;
+      repaint=1;
+    } else if(!r->plane && pane)SDL_DestroyTexture(pane),pane=0,repaint=1;
+    if(pane && memcmp(&r->win,&lastbox,sizeof lastbox))lastbox=r->win,repaint=1;
     if (!empty(r->d) || repaint) {
       if (r->nd > 1) { FR(i, r->nd) upload(tex, r, r->rects[i]); } else if (!empty(r->d)) upload(tex, r, r->d);
-      SDL_RenderTexture(ren, tex, 0, 0), SDL_RenderPresent(ren), repaint = 0;
+      SDL_RenderTexture(ren,tex,0,0);
+      if(pane)SDL_RenderTexture(ren,pane,0,&(SDL_FRect){r->win.x0,r->win.y0,r->win.x1-r->win.x0,r->win.y1-r->win.y0});
+      SDL_RenderPresent(ren),repaint=0;
     } else SDL_WaitEventTimeout(0, hf.read || ui.grab || A.play || j_new.b.p || ui.wake ? 5 : 80);
   }
   if(run)app_suspend();
@@ -831,7 +843,7 @@ int main(int argc, char **argv) {
 #if defined(PTM_APPLE) && defined(__OBJC__)
   if (h_monitor) [NSEvent removeMonitor:h_monitor];
 #endif
-  SDL_DestroyTexture(tex), SDL_DestroyRenderer(ren), SDL_DestroyWindow(win);
+  SDL_DestroyTexture(pane),SDL_DestroyTexture(tex),SDL_DestroyRenderer(ren),SDL_DestroyWindow(win);
   FR(i, LEN(cur)) SDL_DestroyCursor(cur[i]);
   return SDL_Quit(), 0;
 }

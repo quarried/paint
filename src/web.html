@@ -2,8 +2,8 @@
 <meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,interactive-widget=resizes-content">
 <meta name=theme-color content="#c8def2"><meta name=mobile-web-app-capable content=yes>
 <link rel=icon href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='a' x2='0' y2='1'><stop stop-color='%2340d6ff'/><stop offset='.65' stop-color='%23075fcd'/><stop offset='1' stop-color='%23048dcd'/></linearGradient><linearGradient id='b' x2='0' y2='1'><stop stop-color='white' stop-opacity='.74'/><stop offset='1' stop-color='white' stop-opacity='.1'/></linearGradient></defs><rect x='2' y='2' width='96' height='96' rx='22' fill='url(%23a)' stroke='%23094da5'/><path fill='url(%23b)' d='M5 27Q5 5 27 5H73Q95 5 95 27V36C71 35 32 62 5 51Z'/><path fill='%23ffc246' d='M40 46C50 35 72 15 79 15Q86 15 83 22C78 33 60 51 54 57Q50 49 40 46Z'/><path fill='white' d='M15 76C26 75 21 56 34 52C46 48 54 64 47 73C41 82 22 83 15 76ZM53 39Q67 24 78 19Q66 28 54 41Z'/><path fill='%2363d8ff' d='M15 76C30 78 35 66 38 61C37 74 27 82 15 76Z'/></svg>">
-<style>html,body{margin:0;height:100%;overflow:hidden;background:#c8def2;overscroll-behavior:none;font:14px system-ui}canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;outline:0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}#k{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;border:0;font-size:16px;pointer-events:none}</style>
-<canvas id=c aria-label="Paint drawing canvas. F1 for shortcuts."></canvas><input id=k aria-label="Text input" autocapitalize=off autocomplete=off autocorrect=off spellcheck=false tabindex=-1><input id=f type=file multiple hidden>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#c8def2;overscroll-behavior:none;font:14px system-ui}canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;outline:0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}#lift{pointer-events:none;user-select:none;will-change:transform;inset:auto;top:0;left:0}#k{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;border:0;font-size:16px;pointer-events:none}</style>
+<canvas id=c aria-label="Paint drawing canvas. F1 for shortcuts."></canvas><canvas id=lift hidden aria-hidden=true></canvas><input id=k aria-label="Text input" autocapitalize=off autocomplete=off autocorrect=off spellcheck=false tabindex=-1><input id=f type=file multiple hidden>
 <script type=module id=boot>
 const $ = id => document.getElementById(id), c = $('c'), kb = $('k'), file = $('f'), g = c.getContext('2d',{alpha:false,willReadFrequently:true})
 const enc = new TextEncoder, dec = new TextDecoder, pts = new Map, cur = ['default','grab','crosshair','none','text','move','ew-resize','ns-resize']
@@ -450,9 +450,11 @@ document.onpaste=e=>{
 }
 file.onchange=e=>{const l=[...file.files];file.value='';files(l,file.mode)}
 ondragover=e=>e.preventDefault();ondrop=e=>{e.preventDefault();files([...e.dataTransfer.files],0)}
+const pane=$('lift')
+let panel=0,ox,oy
 const tick=t=>{
   if(devicePixelRatio!=dpr)size()
-  const f=E.app_frame(t),m=mem(),[p,w,h,x,y,X,Y,k,txt,n,rect]=new Int32Array(m,f,11)
+  const f=E.app_frame(t),m=mem(),[p,w,h,x,y,X,Y,k,txt,n,rect,q,l,b,r,d,token]=new Int32Array(m,f,17)
   if(x<X&&y<Y&&w==c.width&&h==c.height){
     if(!pix||base!=p||buffer!=m||pix.width!=w||pix.height!=h) { pix=new ImageData(new Uint8ClampedArray(m,p,w*h*4),w,h);base=p;buffer=m }
     if(n>1&&(X-x)*(Y-y)>16384){
@@ -460,6 +462,16 @@ const tick=t=>{
       for(let i=0;i<a.length;i+=4)g.putImageData(pix,0,0,a[i],a[i+1],a[i+2]-a[i],a[i+3]-a[i+1])
     }else g.putImageData(pix,0,0,x,y,X-x,Y-y)
   }
+  if(q){
+    if(panel!=token||pane.hidden){
+      panel=token;ox=oy=undefined
+      pane.width=r-l;pane.height=d-b
+      pane.style.width=pane.width/scale+'px';pane.style.height=pane.height/scale+'px'
+      pane.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(m,q,pane.width*pane.height*4),pane.width,pane.height),0,0)
+      pane.hidden=false
+    }
+    if(ox!=l||oy!=b){ox=l;oy=b;pane.style.transform='translate3d('+l/scale+'px,'+b/scale+'px,0)'}
+  }else if(panel){pane.hidden=true;panel=pane.width=pane.height=0}
   if(last!=k)c.style.cursor=cur[last=k]
   if(focus!=txt)typing(txt)
   if(t>=titleAt){titleAt=t+250;const p=E.app_title();if(p)document.title=str(p)}
