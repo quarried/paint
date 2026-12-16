@@ -3229,7 +3229,12 @@ static void u_fopts(R c) {
   u_scrolled(8,c,s,old);
 }
 static TimelineTag u_tag;
-static struct { int choice,mode,active,point; float lo,hi,raw,offset; } u_cal;
+static const Pressure u_force={1.32f,0,.65f};
+static struct {
+  int choice,mode,active,point,stage,n,steps,warning;
+  float lo,hi,raw,offset,light,trail[192];
+  int hist[257];
+} u_cal;
 static void u_settag(int i) {
   if (i<-1) i=u_tagat(D.f);
   if (!timeline_tag(i,&u_tag)) {
@@ -3677,26 +3682,79 @@ static void u_holdwindow(R r, int id, V pos) {
 }
 static Pressure u_profile(int force) { return force ? A.force:(Pressure){A.press,A.plo,A.phi}; }
 static void u_pressure(int force, Pressure p) {
-  if (!isfinite(p.press+p.plo+p.phi)) p=(Pressure){1,0,force?.5f:1};
+  if (!isfinite(p.press+p.plo+p.phi)) p=force?u_force:(Pressure){1,0,1};
   p.press=CL(p.press,.25f,4), p.plo=CL(p.plo,0,.95f), p.phi=CL(p.phi,p.plo+.05f,1.f);
   if (force) A.force=p; else A.press=p.press,A.plo=p.plo,A.phi=p.phi;
 }
+static float u_percentile(int pct) {
+  int n=(u_cal.n-1)*pct/100;
+  FR(i,LEN(u_cal.hist))if((n-=u_cal.hist[i])<0)return i/256.f;
+  return 0;
+}
 static void u_record(int ev) {
-  if (ev<2 && A.sensor==u_cal.active) {
-    u_cal.raw=CL(A.raw,0,1);
-    if (u_cal.mode==2 && u_cal.raw>0) u_cal.lo=MIN(u_cal.lo,u_cal.raw),u_cal.hi=MAX(u_cal.hi,u_cal.raw);
-  }
-  if (ev>=2) {
-    if (ev==2 && u_cal.mode==2) {
-      if (u_cal.hi-u_cal.lo>=.049999f) {
-        int force=u_cal.active==DEV_FORCE; Pressure p=u_profile(force);
-        p.plo=u_cal.lo,p.phi=u_cal.hi,u_pressure(force,p);
-        toast(u_f("%s calibrated    %.1f%% to %.1f%%",force?"Force Touch":"Pen",100*p.plo,100*p.phi));
-        ui.prefms=ui.ms+250,u_cal.mode=0;
-      } else toast(u_cal.hi?"Try a wider range or adjust the sliders":u_cal.active==DEV_FORCE?"No Force Touch data. Try the native app or Safari":"No pen pressure data"),u_cal.mode=1;
+  int force=u_cal.active==DEV_FORCE;
+  if(ev<2) {
+    if(A.sensor!=u_cal.active || A.raw<0 || (force && !ev))return;
+    float p=u_cal.raw=CL(A.raw,0.f,1.f);
+    if((p>0||force) && u_cal.n<1000000) {
+      u_cal.trail[u_cal.n++%LEN(u_cal.trail)]=p;
+      if(!u_cal.hist[(int)(p*256+.5f)]++)u_cal.steps++;
+      u_cal.lo=MIN(u_cal.lo,p),u_cal.hi=MAX(u_cal.hi,p);
     }
-    if (ev==3) u_cal.mode=0;
-    u_cal.active=0;
+    return;
+  }
+  u_cal.active=0;
+  if(ev==3) { u_cal.mode=u_cal.stage=u_cal.n=0;return; }
+  u_cal.warning=force && !u_cal.n;
+  if(u_cal.mode!=2)return;
+  u_cal.mode=1;
+  if(force) {
+    if(u_cal.n<3) {
+      u_cal.warning=!u_cal.n?1:2;
+      return;
+    }
+    if(!u_cal.stage) {
+      u_cal.light=u_percentile(50),u_cal.stage=1,u_cal.n=0;
+      return;
+    }
+    float a=u_cal.light,b=u_percentile(80),span=b-a;
+    if(span<.045f || u_cal.steps<4) {
+      u_cal.warning=2;
+      return;
+    }
+    u_cal.lo=MAX(0.f,a-.15f*span),u_cal.hi=MIN(1.f,b+.06f*span);
+    A.curve[1]=(Response){0};
+  } else if(u_cal.hi-u_cal.lo<.049999f) {
+    toast(u_cal.hi?"Try a wider range or adjust the sliders":"No pen pressure data");
+    return;
+  }
+  Pressure p=force?u_force:u_profile(0);
+  p.plo=u_cal.lo,p.phi=u_cal.hi,u_pressure(force,p);
+  toast(u_f("%s calibrated    %.1f%% to %.1f%%",force?"Force Touch":"Pen",100*p.plo,100*p.phi));
+  ui.prefms=ui.ms+250,u_cal.mode=u_cal.stage=0;
+}
+static void u_trace(R pad,Pressure p) {
+  int n=MIN(u_cal.n,LEN(u_cal.trail)),w=pad.x1-pad.x0,h=pad.y1-pad.y0;
+  if(ui.mode<M_HASH || n<2 || w<2 || h<2)return;
+  if(!u_show(pad,UH(u_cal.n,u_hash(u_cal.trail,n*sizeof(float)),u_hash(&p,sizeof p),u_hash(&A.curve[1],sizeof(Response)))))return;
+  R clip=isect(pad,ui.s.clip);
+  float d=MIN(h*.34f,DP(24)),y=(pad.y0+pad.y1)*.5f;
+  V a={0};
+  FR(i,n) {
+    float q=pen_curve(p,u_cal.trail[(u_cal.n-n+i)%LEN(u_cal.trail)],1);
+    V v={pad.x0+(i+.5f)*w/n,q};
+    if(i) {
+      int l=i==1?pad.x0:(int)a.x,r=i==n-1?pad.x1:(int)v.x;
+      for(int x=MAX(l,clip.x0);x<MIN(r,clip.x1);x++) {
+        float k=a.y+(q-a.y)*CL((x+.5f-a.x)/(v.x-a.x),0.f,1.f),z=.75f+k*d;
+        u32 c=mix(HX(0x86c8ec),HX(0x104980),(int)(k*255));
+        for(int j=MAX(clip.y0,(int)(y-z));j<MIN(clip.y1,(int)(y+z+1));j++) {
+          u32 *v=ui.s.p+(size_t)j*ui.w+x;
+          *v=mix(*v,c,(int)(255*CL(z+.5f-fabsf(j+.5f-y),0.f,1.f)));
+        }
+      }
+    }
+    a=v;
   }
 }
 static int u_inputheight(void) {
@@ -3767,12 +3825,12 @@ static void u_input(R c) {
   R more=u_cut(&q,'r',ui.big ? 72:78);
   if (u_tip(u_btn(more,-1,advanced?"Less":"More...",advanced?ON:0),"All input devices and pressure ranges")&W_CLICK) {
     ui.o.input^=1;
-    if (!ui.o.input) u_cal.choice=u_cal.mode=0;
+    if (!ui.o.input) u_cal.choice=u_cal.mode=u_cal.n=u_cal.warning=0;
   }
   if (advanced || ((d&DEV_PEN) && (d&DEV_FORCE))) {
     u_cut(&q,'r',6);
     int device=u_tabs(q,profiles,LEN(profiles),force);
-    if (device!=force) u_cal.choice=device?DEV_FORCE:DEV_PEN,u_cal.mode=0,u_cal.raw=0;
+    if (device!=force) u_cal.choice=device?DEV_FORCE:DEV_PEN,u_cal.mode=u_cal.n=u_cal.warning=0,u_cal.raw=0;
   } else {
     ui.id+=2;
     const char *device=pen ? profiles[force]:touch?"Touch":"Mouse";
@@ -3791,7 +3849,9 @@ static void u_input(R c) {
   if (f&W_DOWN) {
     ui.own=1;
     if (A.sensor==source || (force && !A.sensor)) {
-      u_cal.active=source,u_cal.lo=1,u_cal.hi=u_cal.raw=0;
+      u_cal.active=source,u_cal.lo=1,u_cal.hi=u_cal.raw=0,u_cal.warning=u_cal.n=0;
+      if(!u_cal.mode || !u_cal.stage)u_cal.steps=0;
+      memset(u_cal.hist,0,sizeof u_cal.hist);
       if (u_cal.mode) u_cal.mode=2;
       u_record(0);
     } else if (u_cal.mode) toast(force?"Use the trackpad to calibrate":"Use the pen to calibrate");
@@ -3805,7 +3865,8 @@ static void u_input(R c) {
     u_ring((V){g.x0+p*(g.x1-g.x0),g.y1-e*(g.y1-g.y0)},DP(4),ui.lw,HX(0x8f5900),HX(0xffc53f));
   }
   if (u_cal.mode) u_box(pad,2,0x0aff9900,0x0aff9900,HX(ACC));
-  if (!(f&W_HELD)) u_text(pad,u_cal.mode?"Press lightly here":force?"Test Force Touch":pen?"Test your pen":"Press here to test",1,DIM);
+  if(force && u_cal.n>1 && (!u_cal.mode || (f&W_HELD))) u_trace(u_in(pad,DP(8)),profile);
+  else if (!(f&W_HELD)) u_text(pad,u_cal.mode?u_cal.stage?"Firmer stroke":"Light stroke":force?"Test Force Touch":pen?"Test your pen":"Press here to test",1,DIM);
   else {
     V m={(pad.x0+pad.x1)/2.f,(pad.y0+pad.y1)/2.f}; float size=MIN(pad.y1-pad.y0,pad.x1-pad.x0)*.42f, ln=A.lean*6.2831853f, tw=A.twist*6.2831853f;
     u_ring(m,MAX(1,e*size),ui.lw,HX(0x2e81b8),HX(0xb5def6));
@@ -3818,16 +3879,20 @@ static void u_input(R c) {
     u_textx(q,readout,1,HX(DIM),u_tw(readout,ui.em)>q.x1-q.x0 ? ui.em*.85f:ui.em);
     q=u_row(&s);
     if (u_tip(u_btn(u_cut(&q,'r',ui.big ? 67:70),-1,"Reset",0),"Reset this device's curve and pressure range")&W_CLICK) {
-      profile=(Pressure){1,0,force?.5f:1},A.curve[force]=(Response){0},u_cal.mode=0;
+      profile=force?u_force:(Pressure){1,0,1},A.curve[force]=(Response){0},u_cal.mode=u_cal.warning=u_cal.n=0;
     }
     u_cut(&q,'r',5);
-    if (u_tip(u_btn(u_cut(&q,'l',ui.big?95:107),-1,u_cal.mode?"Cancel":"Calibrate",u_cal.mode?ON:0),"Press lightly in the test area, vary pressure and lift to save")&W_CLICK) u_cal.mode=!u_cal.mode,u_cal.choice=source;
+    if (u_tip(u_btn(u_cut(&q,'l',ui.big?95:107),-1,u_cal.mode?"Cancel":"Calibrate",u_cal.mode?ON:0),force?"Make one light stroke and one comfortably firm stroke":"Press lightly in the test area, vary pressure and lift to save")&W_CLICK) {
+      u_cal.mode=!u_cal.mode,u_cal.choice=source,u_cal.stage=u_cal.warning=u_cal.n=0;
+    }
     int reading=u_cal.mode==2&&u_cal.hi>=u_cal.lo;
     float a=100*(reading?u_cal.lo:profile.plo),b=100*(reading?u_cal.hi:profile.phi);
     u_text(q,u_f("%.0f%% to %.0f%%",a,b),1,DIM);
     if (force || u_cal.mode) {
       q=u_cut(&s,'t',ui.big?26:21);
-      const char *t=u_cal.mode?"Vary pressure comfortably and lift to save":"Press only as firmly as feels comfortable";
+      const char *t=u_cal.warning==1?"No Force Touch data. Try Safari or the Mac app":u_cal.warning?"Try again with a wider pressure range":
+        u_cal.mode?force?u_cal.stage?"2 of 2    Draw a firmer stroke, then lift":"1 of 2    Draw lightly, then lift":"Vary pressure comfortably and lift to save":
+        u_cal.n>1?"The stroke shows your pressure from left to right":"Press only as firmly as feels comfortable";
       u_textx(q,t,1,HX(u_cal.mode?ACC:DIM),MIN(ui.em*.93f,ui.em*(q.x1-q.x0)/u_tw(t,ui.em)));
     }
     u_slide(u_row(&s),"Curve",&profile.press,.25f,4,"%.2f",2);
@@ -5509,7 +5574,7 @@ static void u_layout(void) {
 API(app_resize) void app_resize(int w, int h, float scale) { u_focus=ui.edit,u_dropwindow(); ui.pop = 0, ui.w = w = MAX(w, 1), ui.h = h = MAX(h, 1), ui.ds = CL(scale, 1, 4), ui.s = (Surf){realloc(ui.s.p, (size_t)w * h * 4), w, h, {0, 0, w, h}}, u_layout(); }
 API(app_init) void app_init(int w, int h, float scale) {
   ui.z = ui.fit = 1, ui.saved = ui.drag = ui.gi = -1, ui.ratio = ui.dopt = ui.aspect = 1, ui.o.ver = U_PREF;
-  A = (App){.bucket=r_plain,.corner=16,.edge=2,.force={1,0,.5f},.phi=1, .style_alpha = 1, .style_fxcol = 0xff000000, .tool = T_PENCIL, .col = {0xff000000, ~0u}, .fill = {P_SOLID, {~0u, 0xffe8b04a}, ID}, .line = {P_SOLID, {0xff000000, 0xffe8b04a}, ID}, .width = 4, .sides = 5, .inner = .45f, .tsize = 48, .tol = 32, .contig = 1, .loop = 1, .quality = 90, .press = 1};
+  A = (App){.bucket=r_plain,.corner=16,.edge=2,.force=u_force,.phi=1, .style_alpha = 1, .style_fxcol = 0xff000000, .tool = T_PENCIL, .col = {0xff000000, ~0u}, .fill = {P_SOLID, {~0u, 0xffe8b04a}, ID}, .line = {P_SOLID, {0xff000000, 0xffe8b04a}, ID}, .width = 4, .sides = 5, .inner = .45f, .tsize = 48, .tol = 32, .contig = 1, .loop = 1, .quality = 90, .press = 1};
   u_hue.c = 1, u_hue.h = .586f, u_hue.s = .8f, u_hue.mix[0] = HX(0x2a7fc9), u_hue.mix[1] = HX(0xffd34d), app_resize(w, h, scale), u_reset(), u_layout(), u_defaults(), doc_new(ui.big ? 900 : 1280, ui.big && h > w ? 1200 : 960), lib_init(); FR(i, 2) ui.seen[i] = ui.seen[i + 2] = A.col[i];
 }
 static void u_damage(void) {

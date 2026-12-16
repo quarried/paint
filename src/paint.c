@@ -69,6 +69,12 @@ API(app_sample) void app_sample(int ev, float x, float y, float p, int btn, int 
   if (!ev) pen_active=1,kind=device,px=x,py=y,at=ms,vel=.3f,last=CL(p,0.f,1.f);
   if (pen_active && device!=kind && ev!=3) {
     if ((device|kind)!=DEV_FORCE) return;
+    if (!kind && r_op.k==O_STROKE && !sk.dist) {
+      float q=pen_curve(A.force,MAX(p,0),1);
+      sk.start[PEN_P]=sk.pos[PEN_P]=sk.mid[PEN_P]=sk.last[PEN_P]=sk.sm[PEN_P]=sk.raw[PEN_P]=q;
+      if(sk.nlog)sk.log[0]=sk.start;
+      if(sk.n==1)r_replay(&sk.start,1,0);
+    }
     if (!device) p=last;
     device=kind=DEV_FORCE,tip=1;
   }
@@ -85,7 +91,8 @@ API(app_sample) void app_sample(int ev, float x, float y, float p, int btn, int 
   if (device==DEV_TOUCH && !ev) btn=A.finger==2 || (!A.finger && A.devices&DEV_PEN) ? 6:7;
   if (A.devices!=was) ui.wake=1;
   if (ev<2) {
-    A.raw=CL(p,0.f,1.f);
+    A.raw=device==DEV_FORCE && p<0?-1:CL(p,0.f,1.f);
+    if(A.raw<0)p=A.force.plo+.1f*(A.force.phi-A.force.plo);
     int simulated=device==DEV_PEN && !(A.devices&DEV_PRESSURE) && (p==.5f || p==1 || (!p && !last && ev==1 && (x!=px || y!=py)));
     if (ev==1 && !pen_active) pressure=1;
     else if (!ui.dlg && (A.taper==2 || (A.taper && (simulated || device==DEV_TOUCH || !device)))) {
@@ -177,11 +184,11 @@ static void h_trackpad(void) {
     SDL_Event e = {0}; e.wheel.mouse_x = p.x, e.wheel.mouse_y = p.y;
     switch (n.type) {
       case NSEventTypeLeftMouseDown:
-        e.type = h_evt+1, e.wheel.which = !!(n.associatedEventsMask & NSEventMaskPressure), e.wheel.x = e.wheel.which ? .08f : 1;
+        e.type = h_evt+1, e.wheel.which = !!(n.associatedEventsMask & NSEventMaskPressure), e.wheel.x = e.wheel.which ? -1 : 1;
         SDL_PushEvent(&e); return n;
       case NSEventTypePressure:
         if (n.stage <= 0) return n;
-        e.type = h_evt+1, e.wheel.which = 2, e.wheel.x = n.stage>1 ? 1 : MAX(.02f,n.pressure); break;
+        e.type = h_evt+1, e.wheel.which = 2, e.wheel.x = n.stage>1 ? 1 : n.pressure; break;
       case NSEventTypeScrollWheel:
         if (!n.hasPreciseScrollingDeltas) return n;
         e.type = h_evt+2, e.wheel.x = -n.scrollingDeltaX, e.wheel.y = -n.scrollingDeltaY; break;
@@ -426,6 +433,7 @@ int main(int argc, char **argv) {
       float k = SDL_GetWindowPixelDensity(win); int m = mods();
       double ms=e.common.timestamp*1e-6;
       if (e.type == h_evt+1) {
+        if (!mouse && e.wheel.which==2) continue;
         pressure=e.wheel.x,force=e.wheel.which?DEV_FORCE:0;
         if (mouse && e.wheel.which==2) app_sample(1,ui.x,ui.y,pressure,0,m,force,ms);
         continue;

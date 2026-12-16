@@ -165,18 +165,24 @@ ready=1
 new ResizeObserver(size).observe(c)
 onresize=size
 const mods=e=>e.shiftKey|(e.ctrlKey||e.metaKey)<<1|e.altKey<<2
-let force=0, forceClick=0, pressure=1, lastPoint
+let force=-1, forceClick=0, pressure=1, lastPoint
+const clickForce=MouseEvent.WEBKIT_FORCE_AT_MOUSE_DOWN||1, deepForce=MouseEvent.WEBKIT_FORCE_AT_FORCE_MOUSE_DOWN||2
 const forceValue=v=>{
-  const lo=MouseEvent.WEBKIT_FORCE_AT_MOUSE_DOWN||1,hi=MouseEvent.WEBKIT_FORCE_AT_FORCE_MOUSE_DOWN||2
-  return Math.max(.005,Math.min(1,(v-lo)/Math.max(.1,hi-lo)))
+  const x=(v-clickForce)/Math.max(.1,deepForce-clickForce)
+  return x>1?Math.min(1,.75+.25*(x-1)):Math.max(0,.75*x)
 }
-c.addEventListener('webkitmouseforcewillbegin',e=>{e.preventDefault();forceClick=1;force=0})
-c.addEventListener('webkitmouseforcechanged',e=>{
-  if(!forceClick||!e.webkitForce)return
-  force=forceValue(e.webkitForce)
-  if(id!=null&&lastPoint?.pointerType=='mouse')ptr(1,lastPoint)
+const forcePoint=()=>id!=null&&lastPoint?.pointerType=='mouse'
+c.addEventListener('webkitmouseforcewillbegin',e=>{
+  e.preventDefault()
+  forceClick=1;force=-1
+  if(forcePoint())ptr(1,lastPoint,true)
 })
-const ptr=(k,e)=>{
+for(const type of ['webkitmouseforcechanged','webkitmouseforcedown','webkitmouseforceup'])c.addEventListener(type,e=>{
+  if(!Number.isFinite(e.webkitForce)||!forceClick&&!forcePoint())return
+  forceClick=1;force=forceValue(e.webkitForce)
+  if(forcePoint())ptr(1,lastPoint,true)
+})
+const ptr=(k,e,measured=false)=>{
   const pen=e.pointerType=='pen', touch=e.pointerType=='touch'
   if (pen) {
     penAt=e.timeStamp
@@ -184,11 +190,12 @@ const ptr=(k,e)=>{
   }
   if(k==0||pen) E.app_pen(pen&&e.tiltX||0,pen&&e.tiltY||0,pen&&e.twist||0)
   if(k<2){
-    pressure=pen?e.pressure:!touch&&forceClick?force||(e.webkitForce?forceValue(e.webkitForce):.08):e.pressure>0&&e.pressure!=.5?e.pressure:1
+    if(!measured&&!pen&&!touch&&e.webkitForce>clickForce)forceClick=1,force=forceValue(e.webkitForce)
+    pressure=pen?e.pressure:!touch&&forceClick?force:e.pressure>0&&e.pressure!=.5?e.pressure:1
     lastPoint=e
   }
   E.app_sample(k,e.clientX*scale,e.clientY*scale,pressure,e.button==5||e.buttons&32?5:Math.max(e.button,0),mods(e),pen?1:touch?2:forceClick?32:0,e.timeStamp)
-  if(k>=2)forceClick=force=0,lastPoint=null
+  if(k>=2)forceClick=0,force=-1,lastPoint=null
 }
 const pair=()=>{
   const [a,b]=pts.values()
@@ -200,7 +207,7 @@ const typing = yes => {
   if (!yes && document.activeElement==kb) kb.blur()
   focus=yes
 }
-const cancel=()=>{ if(id!=null) E.app_sample(3,0,0,1,0,0,0,0);id=gest=lastPoint=null;forceClick=force=0;pts.clear() }
+const cancel=()=>{ if(id!=null) E.app_sample(3,0,0,1,0,0,0,0);id=gest=lastPoint=null;forceClick=0;force=-1;pts.clear() }
 c.onpointerdown=e=>{
   if(e.pointerType!='mouse'||!MouseEvent.WEBKIT_FORCE_AT_MOUSE_DOWN)e.preventDefault()
   if(e.pointerType=='touch'){
