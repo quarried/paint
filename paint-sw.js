@@ -1,4 +1,4 @@
-const version='4121410553'
+const version='2761146739'
 const base=self.registration.scope,prefix='Paint '+base+' ',key=prefix+version
 const files=['index.html','paint.webmanifest','paint-48.png','paint-192.png','paint-512.png'].map(t=>new URL(t,base).href)
 self.oninstall=e=>e.waitUntil((async()=>{
