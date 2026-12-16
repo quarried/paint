@@ -680,9 +680,11 @@ static void u_scrolled(int i, R v, R rest, R old) {
   if (u_sc[i].max > 0) ui.id--, v.x0 = v.x1 - DP(ui.big ? 4 : 8), u_sc[i].off = u_sc[i].max * u_bar(v, 1, u_sc[i].off / u_sc[i].max, (v.y1 - v.y0) / (v.y1 - v.y0 + u_sc[i].max));
 }
 
+static R u_port(void);
 static M u_matrix(int align) {
   float c = cosf(ui.rot) * ui.z, s = sinf(ui.rot) * ui.z, g = ui.flip ? -1 : 1; M m = {g * c, g * s, -s, c, 0, 0}; V o = app(m, ui.c);
-  m.e = (ui.cv.x0 + ui.cv.x1) / 2.f - o.x, m.f = (ui.cv.y0 + ui.cv.y1) / 2.f - o.y;
+  R r=u_port();
+  m.e = (r.x0 + r.x1) / 2.f - o.x, m.f = (r.y0 + r.y1) / 2.f - o.y;
   if (align && !ui.rot && (PIXMODE || ui.z == 1)) m.e = roundf(m.e), m.f = roundf(m.f);
   return m;
 }
@@ -693,7 +695,7 @@ static float pen_angle(float a) {
   return ui.flip?.5f-a:a;
 }
 static V u_doc(float x, float y) { return app(inv(u_vm()), (V){x, y}); }
-static float u_fitz(void) { float z = CL(MIN((ui.cv.x1 - ui.cv.x0 - DP(ui.wide ? 48 : 16)) / (float)D.w, (ui.cv.y1 - ui.cv.y0 - DP(ui.wide ? 48 : 16)) / (float)D.h), .02f, 128.f); return PIXMODE && z >= 1 ? floorf(z) : z; }
+static float u_fitz(void) { R r=u_port(); int pad=DP(ui.wide?48:16); float z=CL(MIN((r.x1-r.x0-pad)/(float)D.w,(r.y1-r.y0-pad)/(float)D.h),.02f,128.f); return PIXMODE && z >= 1 ? floorf(z) : z; }
 static void u_look(float x, float y, float dx, float dy, float zoom, float rot) {
   if (!(zoom > 0) || !isfinite(zoom + rot + x + y + dx + dy) || (zoom == 1 && !dx && !dy && !rot)) return;
   V p = app(inv(u_matrix(0)), (V){x,y});
@@ -1342,7 +1344,9 @@ static void u_frepeat(void);
   X(MODIFY, PATHREVERSE, -1, "Reverse direction", 0, 0, VEC ? f_pathstate(F_REVERSE) : 0, vec_path(F_REVERSE)) \
   X(MODIFY, PATHCLOSE, -1, "Close path", 0, 0, VEC ? f_pathstate(F_CLOSE) : 0, vec_path(F_CLOSE)) \
   X(MODIFY, PATHOPEN, -1, "Open path", 0, 0, VEC ? f_pathstate(F_OPEN) : 0, vec_path(F_OPEN)) \
-  X(MODIFY, PATHWIND, -1, "Nonzero fill", 0, 0, VEC ? f_pathstate(F_WIND) : 0, vec_path(F_WIND))
+  X(MODIFY, PATHWIND, -1, "Nonzero fill", 0, 0, VEC ? f_pathstate(F_WIND) : 0, vec_path(F_WIND)) \
+  X(FILTER, ADJUST, I_SLIDERS, "-Layer adjustments...", 0, 0, !VEC&&r_editable(), u_dialog(DLG_FILT,-1)) \
+  X(FILTER, BAKE, I_MERGE, "Apply adjustments to pixels", 0, 0, LY.nfx&&r_editable(), fx_apply_layer())
 #define X(m, id, ...) UC_##id,
 enum { U_CMDS(X) UC_N };
 #undef X
@@ -2333,11 +2337,12 @@ static void u_nav(R *r) {
 static struct { u32 *p, h; int w, t, rev; void *id; } u_th[256];
 static int u_full(const Cel *c) { if (!c) return 0; if (c->ns) return 1; FR(i, (int)(GRID(c) & 65535) * (int)(GRID(c) >> 16)) if (c->t[i]) return 1; return 0; }
 static void u_thumb(R r, int i) {
-  int w = r.x1 - r.x0, h = r.y1 - r.y0; Key *k = key_at(CS.l + i, D.f); i &= 255;
+  int w = r.x1 - r.x0, h = r.y1 - r.y0; Layer *l=CS.l+i; Key *k = key_at(l, D.f); i &= 255;
   if (ui.mode == M_HASH && w > 0 && h > 0 && (u_th[i].rev != ui.rev || u_th[i].w != w || u_th[i].t != h || (!A.play && u_th[i].id != k)) && !ui.held) {
     if (u_th[i].w != w || u_th[i].t != h) u_th[i].p = realloc(u_th[i].p, 4 * w * h), u_th[i].w = w, u_th[i].t = h;
     memset(u_th[i].p, 0, 4 * w * h); float s = MIN(w / (float)D.w, h / (float)D.h); Surf o = {u_th[i].p, w, h, {0, 0, w, h}}; ui.held = 1, ui.wake = 2;
     if (k && k->c && u_full(k->c)) {
+      int count; const Adjust *fx=fx_view(l,&count);
       const Cel *c = k->c; M m = inv(mul((M){s, 0, 0, s, (w - D.w * s) / 2, (h - D.h * s) / 2}, k->m));
       int tw = GRID(c) & 65535, a = MIN(D.w, tw * TS), b = MIN(D.h, (int)(GRID(c) >> 16) * TS), n = w < 64 ? 4 : 2;
       FR(y, h) FR(x, w) {
@@ -2346,7 +2351,11 @@ static void u_thumb(R r, int i) {
           V v = app(m, (V){x + (i + .5f) / n, y + (j + .5f) / n});
           if (v.x >= 0 && v.x < a && v.y >= 0 && v.y < b) {
             int px = (int)v.x, py = (int)v.y; Tile *t = c->t[(py / TS) * tw + px / TS];
-            if (t) col += r_in(t->px[py % TS * TS + px % TS]);
+            if (t) {
+              u32 p=t->px[py%TS*TS+px%TS];
+              if(count)fx_run(fx,count,&p,1,1,px,py);
+              col+=r_in(p);
+            }
           }
         }
         o.p[y * w + x] = r_out(col * (k->alpha / (n * n)));
@@ -2401,7 +2410,7 @@ static void u_layers(R *r, float space) {
   }
   u_cut(r, 't', 4); float h = MAX(ui.big ? 48 : 34, space - (r->y0 - top) / ui.k); R box = u_cut(r, 't', h), v = u_in(box, ui.lw), old = ui.clip; u_sunk(box, 1); R c = u_scroll(1, v); float rh = ui.big ? 48 : 32; static int slot;
   U_LAYERS(i) {
-    int dir = CS.l[i].kind == L_FOLDER; Layer *l = CS.l + i; R w = u_cut(&c, 't', rh), a = w, eye; if (w.y1 <= v.y0 || w.y0 >= v.y1) { ui.id += 4; continue; } f = u_wid(w); int id = ui.id, on = i == D.lay;
+    int dir = CS.l[i].kind == L_FOLDER; Layer *l = CS.l + i; R w = u_cut(&c, 't', rh), a = w, eye; if (w.y1 <= v.y0 || w.y0 >= v.y1) { ui.id += 5; continue; } f = u_wid(w); int id = ui.id, on = i == D.lay;
     if (f & W_DOWN) u_lay(i), ui.drag = -1, ui.own = !ui.big || ui.px > a.x1 - DP(34);
     if (f & W_DBL) u_editstart(id, l->name);
     if (f & W_RIGHT) u_lay(i), u_context(MN_LAYER, 0);
@@ -2419,7 +2428,16 @@ static void u_layers(R *r, float space) {
       e = u_mid(e, ui.big ? 54 : 36, ui.big ? 40 : 26), u_box(e, 0, ~0u, ~0u, HX(LINE)), u_thumb(u_in(e, ui.lw), i);
     }
     if (l->mask) u_maskthumb(u_mid(u_cut(&a, 'l', ui.big ? 54 : 36), ui.big ? 54 : 36, ui.big ? 42 : 28), i); else ui.id++;
-    u_cut(&a, 'l', 5); R e = u_cut(&a, 'r', 16); if (l->lock) u_iconx(e, I_LOCK, HX(DIM), HX(0xdfe8f1)); else if (l->kind == L_VECTOR) u_iconx(e, I_VECTOR, HX(DIM), HX(0xe3f1fc)); else if (ui.big) u_iconx(e, I_MENU, HX(PALE), 0);
+    u_cut(&a, 'l', 5);
+    if(l->nfx && !l->lock) {
+      R e=u_cut(&a,'r',ui.big?36:24);
+      int act=u_tip(u_btn(u_mid(e,ui.big?34:21,ui.big?36:23),-1,"fx",FLAT),u_f("Edit layer adjustments (%d)",l->nfx));
+      if(act&W_CLICK)u_lay(i),ui.cmd=UC_ADJUST+1;
+      if(act&W_RIGHT)u_lay(i),u_context(MN_FILTER,0);
+    } else {
+      ui.id++;
+      R e = u_cut(&a, 'r', 16); if (l->lock) u_iconx(e, I_LOCK, HX(DIM), HX(0xdfe8f1)); else if (l->kind == L_VECTOR) u_iconx(e, I_VECTOR, HX(DIM), HX(0xe3f1fc)); else if (ui.big) u_iconx(e, I_MENU, HX(PALE), 0);
+    }
     R t1 = u_cut(&a, 't', rh / 2 + 1), t2 = a; t2.y1 -= DP(2), t1.y0 += DP(2); u_layname(t1, i, id), u_textx(t2, u_f(l->src ? "%s %d%%  source" : "%s %d%%", u_blends[l->blend], (int)(l->op / 2.55f + .5f)), 0, HX(DIM), ui.em * .88f);
     if (ui.drag >= 0 && ui.act && slot == i + 1 && ui.drag != i) u_box((R){w.x0, w.y0 - ui.lw, w.x1, w.y0 + ui.lw}, 0, HX(ACC), HX(ACC), 0);
   }
@@ -2788,19 +2806,24 @@ static const UFParam u_fadj[F_N][3]={U_FILTERS(Y)};
 #undef U_FCMD
 static struct { float v[3]; int set; } u_fhist[F_N];
 static float u_hist[256];
+static struct { int on,at; u32 rev; } u_adj;
 static int u_hashist(int k) { return k==F_CURVE || k==F_LEVELS || k==F_THRESHOLD; }
 static void u_histogram(void) {
   memset(u_hist,0,sizeof u_hist);
-  if (r_op.k!=O_FILT || !r_op.src) return;
-  R b=isect(r_bounds(r_op.src),CANVAS);
+  Key *k=key_at(&LY,D.f);
+  const Cel *src=u_adj.on?(k?k->c:0):r_op.src;
+  if(!src)return;
+  R b=isect(r_bounds(src),CANVAS);
   if (empty(b)) return;
   int step=1+(int)sqrtf((b.x1-b.x0)*(b.y1-b.y0)/131072.f); float top=1;
   for (int y=b.y0+step/2;y<b.y1;y+=step) for (int x=b.x0+(y*107%step);x<b.x1;x+=step) {
-    Tile *t=r_op.src->t[y/TS*(GRID(r_op.src)&65535)+x/TS]; u8 m;
-    u32 c=t?t->px[y%TS*TS+x%TS]:0, a=c>>24;
+    Tile *t=src->t[y/TS*(GRID(src)&65535)+x/TS]; u8 m;
+    u32 c=t?t->px[y%TS*TS+x%TS]:0;
+    if(c && u_adj.on)fx_run(fx_stage.fx,u_adj.at,&c,1,1,x,y);
+    u32 a=c>>24;
     if (!a) continue;
     int j=CL((int)(r_lum(r_in(c))*255/a+.5f),0,255);
-    u_hist[j]+=a * r_cov(D.sel,x,y,1,&m)[0],top=MAX(top,u_hist[j]);
+    u_hist[j]+=a * (u_adj.on?255:r_cov(D.sel,x,y,1,&m)[0]),top=MAX(top,u_hist[j]);
   }
   FR(i,256) u_hist[i]=sqrtf(u_hist[i]/top);
 }
@@ -2810,16 +2833,53 @@ static void u_fload(int k,int recall) {
   ui.dv[2]=ui.fv[0]==ui.fv[1];
 }
 static float u_fval(int i) { return ui.fv[i]/MAX(1,u_fadj[ui.fk][i].hi); }
+static void u_adjsel(int i) {
+  u_adj.at=i,ui.dv[7]=0;
+  Adjust *q=fx_stage.fx+i;
+  u_fload(q->kind,0);
+  FR(j,3)ui.fv[j]=q->v[j]*MAX(1,u_fadj[q->kind][j].hi);
+}
+static void u_adjadd(void) {
+  int i=fx_stage.n++;
+  fx_stage.fx[i]=fx_adjust(ui.fk,u_fval(0),u_fval(1),u_fval(2)),u_adjsel(i);
+}
+static void u_adjstart(int add) {
+  if(add)ras_cancel();else ras_commit();
+  u_adj.on=1,u_adj.rev=D.rev;
+  if((fx_stage.n=LY.nfx))memcpy(fx_stage.fx,LY.fx,LY.nfx*sizeof(Adjust));
+  if(add || !LY.nfx) {
+    if(!add)u_fload(F_HUE,0);
+    u_adjadd();
+  } else u_adjsel(LY.nfx-1);
+}
 static void u_fpreview(int end) {
+  if(u_adj.on) {
+    int n=fx_stage.n,sz=n*(int)sizeof(Adjust);
+    if(u_adj.rev!=D.rev)end=-1;
+    if(n && end>=0) {
+      Adjust *q=fx_stage.fx+u_adj.at;
+      if(ui.fk!=q->kind)q->kind=ui.fk,q->ink=fx_adjust(ui.fk,0,0,0).ink;
+      FR(i,3)if(ui.fv[i]!=q->v[i]*MAX(1,u_fadj[ui.fk][i].hi))q->v[i]=u_fval(i);
+    }
+    fx_stage.layer=end?0:&LY;
+    if(end==1 && (n!=LY.nfx || (n && memcmp(fx_stage.fx,LY.fx,sz)))) {
+      undo_push(),free(LY.fx),LY.fx=r_dup(fx_stage.fx,sz),LY.nfx=n;
+    }
+    if(end<0 || end==1)u_adj.on=0;
+    return dirty_all();
+  }
   if (end==1) u_flast=ui.fk,u_fhist[ui.fk].set=1,memcpy(u_fhist[ui.fk].v,ui.fv,sizeof ui.fv);
   filter_preview(ui.fk,u_fval(0),u_fval(1),u_fval(2),end);
 }
 static void u_frepeat(void) {
   u_fload(u_flast,1),filter(ui.fk,u_fval(0),u_fval(1),u_fval(2));
 }
+static int u_fbelow(void) { return ui.big && (ui.w<DP(520) || (ui.h>ui.w && ui.w<DP(740))); }
+static int u_froom(void) { return (int)(ui.h/ui.k*(u_fbelow()?.68f:1.f))-(u_fbelow()?0:12); }
+static int u_fshort(void) { return ui.big && u_froom()<526; }
 static int u_fgraphic(int k) {
   switch (k) {
-    case F_CURVE: return ui.big?CL((int)(ui.h/ui.k)-306,62,144):CL((int)(ui.h/ui.k)-195,55,118);
+    case F_CURVE: return ui.big?CL(u_froom()-(u_fshort()?136+38*(u_adj.on?5:4):382),56,144):CL((int)(ui.h/ui.k)-195,55,118);
     case F_LEVELS: case F_THRESHOLD: return ui.big?82:62;
     case F_STROKE: case F_SHADOW: case F_GRADMAP: case F_MOSAIC: case F_INVERT: case F_GRAY: return ui.big?42:24;
     case F_HUE: case F_TINT: return 14;
@@ -2828,9 +2888,20 @@ static int u_fgraphic(int k) {
   }
 }
 static int u_fheight(void) {
+  if(u_adj.on && !fx_stage.n)return ui.big?178:118;
   int n=0;
   FR(i,3) n+=!!u_fadj[ui.fk][i].name;
-  return (ui.big?172:118)+n*(ui.big?42:21)+u_fgraphic(ui.fk);
+  n+=u_adj.on?2:!D.sel && fx_live(ui.fk) && LY.nfx<FX_LIMIT;
+  int h=(u_fshort()?136+38*n:ui.big?172+42*n:118+21*n)+u_fgraphic(ui.fk);
+  return MIN(h,MAX(226,u_froom()));
+}
+static R u_port(void) {
+  R r=ui.cv;
+  if(ui.dlg!=DLG_FILT || (unsigned)ui.fk>=F_N)return r;
+  if(u_fbelow())r.y1=MAX(r.y0+DP(60),ui.h-DP(u_fheight()+8));
+  else if(ui.o.lefty)r.x0=MAX(r.x0,DP(344));
+  else r.x1=MIN(r.x1,ui.w-DP(344));
+  return r.x1-r.x0<DP(140)?ui.cv:r;
 }
 static int u_fgraph(R r) {
   int curve=ui.fk==F_CURVE,threshold=ui.fk==F_THRESHOLD;
@@ -2879,12 +2950,64 @@ static int u_fgraph(R r) {
   }
   return e&(W_DOWN|W_DRAG|W_RIGHT);
 }
+static int u_adjbar(R r) {
+  static char rows[FX_LIMIT][72];
+  static const char *list[FX_LIMIT];
+  int n=fx_stage.n,i=u_adj.at,b=ui.big?36:23;
+  Adjust *a=fx_stage.fx;
+  if(!n) {
+    if(u_btn(r,I_PLUS,"Add adjustment",0)&W_CLICK) { u_fload(F_HUE,0),u_adjadd();return 1; }
+    return 0;
+  }
+  FR(j,n) {
+    snprintf(rows[j],sizeof rows[j],"%d   %s%s",j+1,u_fnames[a[j].kind],a[j].mute?"   (off)":"");
+    list[j]=rows[j];
+  }
+  R q=u_cut(&r,'r',b*4);
+  u_cut(&r,'r',4);
+  list[i]=u_f("Step %d of %d",i+1,n);
+  int sel=u_combo(r,0,list,n,i);
+  list[i]=rows[i];
+  if(sel>=0)u_adjsel(sel);
+  const char *tip[]={"Move earlier","Move later","Add adjustment","Remove adjustment"};
+  int icons[]={I_PREV,I_NEXT,I_PLUS,I_TRASH},off[]={!i,i==n-1,n>=FX_LIMIT,0};
+  FR(j,4)if(u_tip(u_btn(u_col(q,j,4,0),icons[j],0,off[j]?OFF:0),tip[j])&W_CLICK) {
+    if(j==2)u_fload(F_HUE,0),u_adjadd();
+    else if(j==3) {
+      memmove(a+i,a+i+1,(--fx_stage.n-i)*sizeof *a);
+      if(fx_stage.n)u_adjsel(MIN(i,fx_stage.n-1));
+    } else {
+      int k=i+(j?1:-1);
+      Adjust t=a[k]; a[k]=a[i],a[i]=t,u_adjsel(k);
+    }
+    return 1;
+  }
+  return 0;
+}
+static int u_adjcombo(R r) {
+  static const char *names[F_N],*groups[F_N];
+  static int ids[F_N],n;
+  if(!n)FR(i,F_N)if(fx_live(i))names[n]=u_fnames[i],groups[n]=u_fgroups[i],ids[n++]=i;
+  int cur=0;
+  FR(i,n)if(ids[i]==ui.fk)cur=i;
+  int q=u_groupcombo(r,names,groups,n,cur);
+  return q>=0?ids[q]:-1;
+}
 static void u_fopts(R c) {
   static const char *const formats[128]={[0]="%.0f%%",['n']="%.0f",['a']="%.1f%%",['e']="%.2f EV",['p']="%.0f px",['r']="%.1f px",['d']="%.0f\302\260"};
   R old=ui.clip,s=u_scroll(8,c),q=u_row(&s);
-  int f=0,reset=u_tip(u_btn(u_cut(&q,'r',ui.big?44:29),I_UNDO,0,0),"Reset filter   R")&W_CLICK;
+  int f=0;
+  if(u_adj.on) {
+    f=u_adjbar(q);
+    if(!fx_stage.n) {
+      if(f)u_fpreview(ui.dv[0]?0:2);
+      return u_scrolled(8,c,s,old);
+    }
+    q=u_row(&s);
+  }
+  int reset=u_tip(u_btn(u_cut(&q,'r',ui.big?44:29),I_UNDO,0,0),"Reset filter   R")&W_CLICK;
   u_cut(&q,'r',4);
-  int n=u_groupcombo(q,u_fnames,u_fgroups,F_N,ui.fk);
+  int n=u_adj.on?u_adjcombo(q):u_groupcombo(q,u_fnames,u_fgroups,F_N,ui.fk);
   if (n>=0 || reset) u_fload(n<0?ui.fk:n,!reset),f=1;
   int k=ui.fk,h=u_fgraphic(k);
   u_cut(&s,'t',4);
@@ -2902,8 +3025,11 @@ static void u_fopts(R c) {
       V marker={q.x0+DP(4)+(q.x1-q.x0-DP(8))*(.5f+u_fval(0)*.5f),(q.y0+q.y1)*.5f};
       u_ring(marker,4.5f*ui.k,ui.lw,HX(TXT),0),u_ring(marker,3.4f*ui.k,1.5f*ui.k,~0u,0);
     } else if (k==F_GRADMAP) {
-      Paint *p=&A.fill; int has=p->kind>=P_LINEAR;
+      Paint *p=u_adj.on?&fx_stage.fx[u_adj.at].ink:&A.fill;
+      if(u_adj.on && (p->kind!=P_LINEAR || reset)) *p=fx_adjust(k,0,0,0).ink;
+      int has=p->kind>=P_LINEAR;
       u_text(u_cut(&q,'l',ui.big?96:70),has?"Gradient":"Colours",0,DIM);
+      if(u_adj.on && (u_tip(u_wid(q),"Use the current gradient or colours")&W_CLICK)) *p=fx_adjust(k,0,0,0).ink,f=1;
       u_box(q,0,~0u,~0u,HX(LINE)), q=u_in(q,ui.lw);
       if (!has) u_ramp(q,A.col,2);
       else for (int i=0,x=q.x0;i<=p->n;i++) {
@@ -2939,7 +3065,17 @@ static void u_fopts(R c) {
       u_ramp(q,(u32[]){col^0xffffffu,HX(0xededed),col},3);
     }
   }
-  if (f && ui.dv[0]) u_fpreview(0);
+  if(u_adj.on) {
+    Adjust *a=fx_stage.fx+u_adj.at;
+    q=u_row(&s);
+    float op=a->mix*100;
+    if(u_tip(u_btn(u_cut(&q,'r',ui.big?44:29),I_EYE,0,a->mute?0:ON),a->mute?"Enable adjustment":"Disable adjustment")&W_CLICK)a->mute^=1,f=1;
+    u_cut(&q,'r',4);
+    if(u_slide(q,"Opacity",&op,0,100,"%.0f%%",1))a->mix=op/100,f=1;
+  } else if(!D.sel && fx_live(k) && LY.nfx<FX_LIMIT) {
+    if(u_tip(u_btn(u_row(&s),I_SLIDERS,"Keep editable",0),"Add this filter to the layer on every frame")&W_CLICK)u_adjstart(1),f=1;
+  }
+  if(f && (ui.dv[0] || u_adj.on)) u_fpreview(ui.dv[0]?0:2);
   u_scrolled(8,c,s,old);
 }
 static TimelineTag u_tag;
@@ -2975,7 +3111,9 @@ static void u_dialog(int d, int arg) {
     const Fmt *m; if (d != DLG_SAVE) for (int i = 0; (m = fmt_at(i)); i++) if ((d == DLG_EXPORT ? !!m->save : !!m->load) && (m->flags & FM_IMAGE) && !strncmp(m->ext, "png", 3)) { ui.fk = i; break; }
   }
   if (d==DLG_FILT) {
-    ui.dv[0]=1,ui.dv[1]=ui.dv[3]=ui.dv[7]=0,u_fload(arg,1),u_fpreview(0);
+    ui.dv[0]=1,ui.dv[1]=ui.dv[3]=ui.dv[7]=0;
+    if(arg<0)u_adjstart(0);else u_fload(arg,1);
+    u_fpreview(0);
   }
 }
 static void u_sheetexport(void) {
@@ -3084,7 +3222,7 @@ static int u_fmtgroup(const Fmt *m) {
   }
   return m->flags&FM_ANIM ? 5 : m->flags&FM_PROJECT ? 6 : m->flags&FM_VECTOR ? 7 : m->flags&FM_BRUSH ? 8 : m->flags&FM_PALETTE ? 9 : 10;
 }
-static int u_brief(void) { return (ui.dlg==DLG_EXPORT || ui.dlg==DLG_IMPORT || ui.dlg==DLG_FILT) && ui.h < DP(ui.big ? 434 : 344); }
+static int u_brief(void) { return ui.dlg==DLG_FILT?(ui.big?u_fshort():ui.h<DP(344)):(ui.dlg==DLG_EXPORT || ui.dlg==DLG_IMPORT) && ui.h<DP(ui.big?434:344); }
 static void u_embed(R q) {
   int zip=fmt_bundle(fmt_at(ui.fk))==2;
   if (u_check(q,zip?"ZIP with project":q.x1-q.x0<DP(143)?"Keep project":"Keep Paint project",A.embed)) A.embed^=1;
@@ -3546,7 +3684,7 @@ static void u_dlg(void) {
   if (u_win.paint!=Z_DLG && d!=DLG_LINE && d!=DLG_SKIN && d != DLG_FILT && d != DLG_TILE && d != DLG_SLICE) u_box(scr, 0, 0x38402c1a, 0x38402c1a, 0);
   if (u_win.paint==-Z_DLG) return;
   if ((d==DLG_FILT || d==DLG_SKIN || d==DLG_LINE) && (!ui.dv[3] || ui.dv[4]!=ui.w || ui.dv[5]!=ui.h)) {
-    ui.dpos.x=ui.big && ui.h>ui.w?0:ui.o.lefty?DP(8)-w.x0:ui.w-w.x1-DP(8);
+    ui.dpos.x=(d==DLG_FILT?u_fbelow():ui.big && ui.h>ui.w)?0:ui.o.lefty?DP(8)-w.x0:ui.w-w.x1-DP(8);
     ui.dpos.y=ui.big?ui.h-w.y1-DP(6):DP(68)-w.y0,ui.dv[4]=ui.w,ui.dv[5]=ui.h;
   } else if (d==DLG_FILT || d==DLG_LINE) ui.dpos.y+=(ui.big?-1:1)*(ui.dv[3]-w.y0);
   if (d==DLG_FILT || d==DLG_SKIN || d==DLG_LINE) ui.dv[3]=MAX(1,w.y0);
@@ -3557,7 +3695,7 @@ static void u_dlg(void) {
   if (f&(W_HOT|W_HELD)) ui.cur=CUR_MOVE;
   if (f & W_DRAG && !u_win.sec) ui.dpos.x += ui.x - ui.lx, ui.dpos.y += ui.y - ui.ly;
   R x = u_cut(&q, 'r', ui.big ? 40 : 34); x.y1 -= DP(6); f = u_tip(u_wid(x),"Close   Esc"); u_skin(x,f&W_HOT ? 8:7), u_iconx(x,I_CLOSE,~0u,0); if (f & W_CLICK) { u_close(0); return; }
-  q.x0 += DP(8), q.y1 -= DP(3), u_text(q, d==DLG_FILT ? u_f("Filter    %s",D.sel?"Selection":LY.name) : d == DLG_NEW && ui.fk ? "New sprite" : t[d].title, 0, TXT); c = (R){c.x0 + DP(5), c.y0, c.x1 - DP(5), c.y1 - DP(5)}, u_box(c, 2, HX(0xfbfdff), HX(0xf1f6fb), HX(0x7c95b0)), c = u_in(c, DP(brief ? 6 : 11));
+  q.x0 += DP(8), q.y1 -= DP(3), u_text(q, d==DLG_FILT ? (u_adj.on?u_f("Adjustments    %s",LY.name):u_f("Filter    %s",D.sel?"Selection":LY.name)) : d == DLG_NEW && ui.fk ? "New sprite" : t[d].title, 0, TXT); c = (R){c.x0 + DP(5), c.y0, c.x1 - DP(5), c.y1 - DP(5)}, u_box(c, 2, HX(0xfbfdff), HX(0xf1f6fb), HX(0x7c95b0)), c = u_in(c, DP(brief ? 6 : 11));
   if (t[d].ok) { q = u_cut(&c, 'b', ui.big ? brief ? 34 : 40 : 24); if (u_btn(u_cut(&q, 'r', d==DLG_FILT && c.x1-c.x0<DP(260) ? 64:84), -1, "Cancel", 0) & W_CLICK) { u_close(0); return; } u_cut(&q, 'r', 8); if (u_btn(u_cut(&q, 'r', d == DLG_IMPORT ? 116 : d==DLG_FILT && c.x1-c.x0<DP(260) ? 64:84), -1, t[d].ok, (d==DLG_EXPORT || d==DLG_IMPORT) && ui.fk<0 ? OFF : ON) & W_CLICK) ok = 1;
     if (d==DLG_FILT) {
       if (u_check(q,"Preview",ui.dv[0])) ui.dv[0]^=1,u_fpreview(ui.dv[0]?0:2);
@@ -3811,7 +3949,7 @@ static void u_mbuild(int d, MenuRow branch) {
   FR(index,n) {
     int i=ui.pop==4 ? u_cx.id[index] : index;
     if (ui.pop==1 && i==UC_OFFLINE && !offline_copy) continue;
-    if (ui.pop == 1 && (u_cmds[i].menu != ui.pm || (ui.pid < 0 && (i < UC_MSET || i > UC_MDROP)))) continue;
+    if (ui.pop == 1 && ((u_cmds[i].menu != ui.pm && !(ui.pm==MN_LAYER && i==UC_ADJUST)) || (ui.pid < 0 && (i < UC_MSET || i > UC_MDROP)))) continue;
     const char *g = u_group(i); int from = branch.to;
     if (from && (strncmp(prefix,g,from) || (g[from] && g[from] != '/'))) continue;
     while (g[from] == '/') from++;
@@ -4538,6 +4676,7 @@ static void u_touchquick(R r) {
   else u_textx(r, u_hint(t), 0, HX(DIM), 12 * ui.k);
 }
 static void u_touched(R r, float w, float h) {
+  if(ui.dlg==DLG_FILT) { u_sec(Z_CANVAS),u_canvas(r); return; }
   static const int c[] = {UC_UNDO, UC_REDO, UC_SAVE, UC_ZFIT, UC_VFLIP, UC_SNAP};
   int land = w > h, pad = ui.pad, hand = ui.o.lefty, all = ui.o.hide & HIDE_ALL, merged = w >= (pad ? 896 : 620), n = w < 318 ? 4 : pad || merged ? 7 : 6;
   R top = {0}, bar = {0}, time = {0}, s = {0}, q, t, tools = {0}, ink = {0};
@@ -4650,7 +4789,7 @@ static void u_all(void) {
   }
   if (ui.quick) { u_sec(Z_N); return; }
   float save=ui.row;
-  if (ui.dlg) ui.row=ui.big?40:19;
+  if (ui.dlg) ui.row=ui.dlg==DLG_FILT && u_fshort()?36:ui.big?40:19;
   u_sec(Z_DLG), u_dlg(), u_sec(Z_POP), u_popups(), u_sec(Z_TIP), u_tips(), u_sec(Z_N), ui.row=save;
 }
 
@@ -4979,7 +5118,7 @@ static int u_restore(const u8 *d, int n) {
   u_pressure(0,(Pressure){p.press,p.plo,p.phi}),u_pressure(1,p.force);
   ui.o = p.o, A.snap = p.snap, A.stab = CL(p.stab, 0, 15), A.quality = CL(p.quality, 1, 100), A.taper=CL(p.taper,0,2), A.finger=CL(p.finger,0,2); return u_layout(), 1;
 }
-API(app_file) int app_file(const char *name, const u8 *d, int n) { int r = strcmp(name, "\1ui") ? file_open(name, d, n) : u_restore(d, n); if (*name!=1 && r && i_opened) ui.gi = -1, ui.ng[0] = ui.ng[1] = 0, u_zoom(0); return ui.wake = 1, r; }
+API(app_file) int app_file(const char *name, const u8 *d, int n) { if(*name!=1 && ui.dlg==DLG_FILT)u_close(0); int r = strcmp(name, "\1ui") ? file_open(name, d, n) : u_restore(d, n); if (*name!=1 && r && i_opened) ui.gi = -1, ui.ng[0] = ui.ng[1] = 0, u_zoom(0); return ui.wake = 1, r; }
 
 static void u_flush(void) {
   static Pref was; Pref p = u_pref(); ui.prefms = 0;

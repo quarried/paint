@@ -263,6 +263,7 @@ static int ase_save(Buf *b) {
           if (!link) {
             m=(Img){r_flat(k->c,box),box.x1-box.x0,box.y1-box.y0};
             if (!m.p) goto fail;
+            if(l->nfx)fx_run(l->fx,l->nfx,m.p,m.w,m.h,box.x0,box.y0);
             FR(p,m.w*m.h) if (m.p[p]>>24<255) m.p[p]=unpremul(m.p[p]);
           }
         }

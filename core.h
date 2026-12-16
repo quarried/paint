@@ -55,7 +55,10 @@ enum { ACT_NONE, ACT_STOP, ACT_GOTO };
 typedef struct { int f; Cel *c; M m; float alpha, ease; int spin; u8 tween, act; int arg; } Key;
 enum { L_RASTER, L_VECTOR, L_FOLDER };
 enum { B_NORMAL, B_MULTIPLY, B_SCREEN, B_OVERLAY, B_LUMI, B_SHADE, B_LUMISHADE, B_DARKEN, B_LIGHTEN, B_DIFF, B_HARD, B_SOFT, B_HUE, B_SAT, B_COLOR, B_DODGE, B_BURN, B_EXCLUDE, B_SUB, B_DIVIDE, B_LIGHT, B_VIVID, B_PIN, B_HMIX, B_DARKER, B_LIGHTER, B_PASS, B_N };
-typedef struct { char name[24]; u8 kind, blend, op, vis, lock, alock, clip, src, depth, open, mhide, medit; Key *k; int nk; u8 *mask; } Layer;
+enum { FX_LIMIT=32 };
+typedef struct { u8 kind,mute; float v[3],mix; Paint ink; } Adjust;
+typedef struct { char name[24]; u8 kind, blend, op, vis, lock, alock, clip, src, depth, open, mhide, medit, nfx; Key *k; int nk; u8 *mask; Adjust *fx; } Layer;
+static void fx_apply_layer(void);
 
 typedef struct { char name[24]; Layer *l; int nl, nf; } Sym;
 typedef struct { int rc,n; u8 data[]; } TimelineMeta;

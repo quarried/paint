@@ -83,6 +83,42 @@ static void stamps(void) {
   }
   printf("%d raster and vector stamps matched\n",12*LEN(sg_names));
 }
+static void adjustments(void) {
+  doc_new(82,66),D.bg=0;
+  u32 ink=HX(0x247c87);
+  FR(i,TS*TS)tile_own(LY.k->c,0,0)[i]=scale8(ink,1+i%255);
+  int top=r_pos;
+  filter(F_INVERT,0,0,0),undo();
+  FR(i,3) {
+    if(!i)filter_preview(F_BLUR,.2f,0,0,0);
+    if(i==1)assert(r_float());
+    if(i==2)A.tool=T_PENCIL,ras_down(6,4,1),ras_move(18,14,1);
+    composite(),ras_cancel();
+    assert(r_pos==top && r_top==top+1 && pixel(62,3)==ink);
+    redo();
+    assert(pixel(62,3)==(ink^0xffffff));
+    undo();
+  }
+  int n=0;
+  FR(i,F_N)if(fx_live(i)) {
+    filter(i,.19f,.42f,.71f);
+    Img a=i2_flat();undo();
+    Adjust q=fx_adjust(i,.19f,.42f,.71f);
+    LY.fx=r_dup(&q,sizeof q),LY.nfx=1;
+    Img b=i2_flat();
+    assert(!memcmp(a.p,b.p,4*a.w*a.h));
+    free(a.p),free(b.p),free(LY.fx),LY.fx=0,LY.nfx=0,n++;
+  }
+  u_dialog(DLG_FILT,F_INVERT),u_adjstart(1),u_fpreview(0),u_close(1);
+  assert(LY.nfx && pixel(62,3)==ink && composite()[3*D.w+62]==(ink^0xffffff));
+  r_clipboard=0,pix_copy(0),r_paste();
+  assert(LY.nfx && LY.fx!=CS.l[0].fx);
+  fx_apply_layer();
+  assert(!LY.nfx && pixel(62,3)==(ink^0xffffff));
+  undo(),undo();
+  assert(LY.nfx && CS.nl==1);
+  printf("%d layer adjustments, clipboard and canceled edits passed\n",n);
+}
 static Shape square(int x) {
   Shape s={.sel=1,.closed=1,.m=ID,.alpha=1,.fill=f_solid(HX(0x0e70b1))};
   FR(i,4)f_node(&s,(Node){.x=x+(i==1||i==2)*40,.y=8+(i>1)*40,.w=1,.brk=!i});
@@ -152,7 +188,9 @@ static void artwork(void) {
 }
 static void exchange(void) {
   doc_begin(96,64);
-  j_lay(L_RASTER,"Background",0,0,255,1);
+  Layer *l=j_lay(L_RASTER,"Background",0,0,255,1);
+  Adjust a=fx_adjust(F_GRADMAP,.5f,.3f,.05f);
+  l->fx=r_dup(&a,sizeof a),l->nfx=1;
   Cel *c=j_lay(L_VECTOR,"Paths",0,0,255,1)->k->c;
   Shape s=square(4);
   s.n->w=.25f,s.line=f_solid(HX(0x183747)),s.width=5,s.n[2].ix=10;
@@ -176,6 +214,7 @@ static void exchange(void) {
     doc_new(16,16),app_mode(1);
     assert(app_file(filename,file.p,file.n));
     assert(CS.nl==2 && D.w==96 && D.h==64 && CS.nf==2 && D.sel && D.sel[3]);
+    assert(CS.l->nfx==1 && CS.l->fx->kind==F_GRADMAP && CS.l->fx->ink.c[0]==a.ink.c[0]);
     c=CS.l[1].k->c;
     assert(c->ns==2 && c->s->n->w==.25f && !strcmp(t_str(c->s+1),msg));
     count++;
@@ -186,6 +225,6 @@ static void exchange(void) {
 int main(void) {
   app_boot(1280,800,1,0);
   FR(i,3)app_frame(16*i);
-  input(),pixels(),stamps(),paths(),artwork(),exchange();
+  input(),pixels(),adjustments(),stamps(),paths(),artwork(),exchange();
   return 0;
 }

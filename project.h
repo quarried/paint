@@ -34,14 +34,14 @@ typedef struct { u16 tag, off; u8 size, type; float max; } JF;
 typedef struct { int cel, at; u32 tile; } JRef;
 typedef struct { const Tile *t; u32 id; int at, n, mask; } JTile;
 typedef struct { Doc d; Buf b, meta, tail, e; struct JMap { struct { uintptr_t k; int v; } *s; int n, cap; } m; int i, row; } JGen;
-enum { J_DOC, J_SYM, J_LAYER, J_KEY, J_CEL, J_SHAPE, J_NODE, J_REF, J_APP, J_N, J_VER = 1, J_COST = 32, J_STRIP = 131072, J_TEXT=0x74786554 };
+enum { J_DOC, J_SYM, J_LAYER, J_KEY, J_CEL, J_SHAPE, J_NODE, J_REF, J_APP, J_FX, J_N, J_VER = 1, J_COST = 32, J_STRIP = 131072, J_TEXT=0x74786554 };
 #define JF(T, tag, m, max) {tag, offsetof(T, m), sizeof ((T *)0)->m, _Generic(((T *)0)->m, float: 1, float *: 1, M: 1, char *: 2, default: 0), max}
 #define JP(t, m) JF(Shape, t, m.kind, P_RADIAL), JF(Shape, t + 1, m.c, 0), JF(Shape, t + 2, m.g, 1e6), JF(Shape, t + 3, m.n, PX), JF(Shape, t + 4, m.at, 0), JF(Shape, t + 5, m.cx, 0)
 static const struct { int size; const void *def; const JF *f; } j_tab[J_N] = {
   {sizeof(Doc), &(const Doc){.fps = 24, .bg = ~0u}, (const JF[]){JF(Doc, 1, w, IMG_MAX), JF(Doc, 2, h, IMG_MAX), JF(Doc, 3, fps, 1000), JF(Doc, 4, bg, 0), JF(Doc, 5, cur, 1e6), JF(Doc, 6, lay, 1e6), JF(Doc, 7, f, 1e6), {0}}},
   {sizeof(Sym), &(const Sym){.nf = 1}, (const JF[]){JF(Sym, 1, name, 0), JF(Sym, 2, nl, 1e6), JF(Sym, 3, nf, 1e6), {0}}},
   {sizeof(Layer), &(const Layer){.op = 255, .vis = 1, .open = 1}, (const JF[]){JF(Layer, 1, name, 0), JF(Layer, 2, kind, L_FOLDER), JF(Layer, 3, blend, B_N - 1), JF(Layer, 4, op, 0), JF(Layer, 5, vis, 1), JF(Layer, 6, lock, 1),
-    JF(Layer, 7, alock, 1), JF(Layer, 8, clip, 1), JF(Layer, 9, src, 1), JF(Layer, 10, depth, 99), JF(Layer, 11, open, 1), JF(Layer, 12, nk, 1e6), JF(Layer, 13, mhide, 1), JF(Layer, 14, medit, 1), {0}}},
+    JF(Layer, 7, alock, 1), JF(Layer, 8, clip, 1), JF(Layer, 9, src, 1), JF(Layer, 10, depth, 99), JF(Layer, 11, open, 1), JF(Layer, 12, nk, 1e6), JF(Layer, 13, mhide, 1), JF(Layer, 14, medit, 1), JF(Layer,15,nfx,FX_LIMIT), {0}}},
   {sizeof(Key), &(const Key){.m = ID, .alpha = 1}, (const JF[]){JF(Key, 1, f, 1e6), {2, offsetof(Key, c), 4, 0, 0}, JF(Key, 3, m, 1e6), JF(Key, 4, alpha, 1), JF(Key, 5, ease, 1), JF(Key, 6, spin, 0), JF(Key, 7, tween, TW_SHAPE), JF(Key, 8, act, ACT_GOTO), JF(Key, 9, arg, 1e6), {0}}},
   {sizeof(Cel), &(const Cel){0}, (const JF[]){JF(Cel, 1, ns, 1e6), {0}}},
   {sizeof(Shape), &(const Shape){.m = ID, .alpha = 1}, (const JF[]){JF(Shape, 1, kind, S_SYM), JF(Shape, 2, closed, 1), JF(Shape, 3, sel, 1), JF(Shape, 4, nn, 1 << 24), JP(5, fill), JP(11, line), JF(Shape, 17, width, 1e5), {18,offsetof(Shape,text),128,3}, JF(Shape, 19, size, 1e5),
@@ -49,6 +49,8 @@ static const struct { int size; const void *def; const JF *f; } j_tab[J_N] = {
   {sizeof(Node), &(const Node){.w = 1}, (const JF[]){JF(Node, 1, x, 1e6), JF(Node, 2, y, 1e6), JF(Node, 3, ix, 1e6), JF(Node, 4, iy, 1e6), JF(Node, 5, ox, 1e6), JF(Node, 6, oy, 1e6), JF(Node, 7, w, 1), JF(Node, 8, brk, 1), {0}}},
   {sizeof(JRef), &(const JRef){0}, (const JF[]){JF(JRef, 1, cel, 0), JF(JRef, 2, at, 0), JF(JRef, 3, tile, 0), {0}}},
   {sizeof(App), &(const App){0}, (const JF[]){JF(App, 1, file, 0), {0}}},
+  {sizeof(Adjust), &(const Adjust){.mix=1}, (const JF[]){JF(Adjust,1,kind,F_N-1),JF(Adjust,2,mute,1),JF(Adjust,3,v,1),JF(Adjust,4,mix,1),
+    JF(Adjust,5,ink.c,0),JF(Adjust,6,ink.n,PX),JF(Adjust,7,ink.at,0),JF(Adjust,8,ink.cx,0),{0}}},
 };
 static JGen j_new, j_old; static u32 j_serial, j_saved; static int j_lost, j_error;
 
@@ -57,6 +59,33 @@ static int *j_at(struct JMap *m, uintptr_t k) {
   size_t i = (size_t)((uint64_t)k * 0x9e3779b97f4a7c15u >> 32) & (m->cap - 1);
   while (m->s[i].k && m->s[i].k != k) i = (i + 1) & (m->cap - 1);
   return m->n += !m->s[i].k, m->s[i].k = k, &m->s[i].v;
+}
+static void fx_apply_layer(void) {
+  if(!r_editable() || !LY.nfx)return;
+  undo_push();
+  struct JMap seen={0},tiles={0};
+  Tile **done=0;
+  int n=0,local=0;
+  FR(i,LY.nfx)if(LY.fx[i].kind>=F_GRAIN)local=1;
+  FR(i,LY.nk) {
+    Key *k=LY.k+i;
+    if(!k->c)continue;
+    int *id=j_at(&seen,(uintptr_t)k->c);
+    if(*id) { cel_free(k->c),k->c=cel_ref(LY.k[*id-1].c);continue; }
+    *id=i+1;
+    Cel *c=cel_own(k);
+    FR(j,TW*TH)if(c->t[j]) {
+      Tile *t=c->t[j];
+      int *copy=local?0:j_at(&tiles,(uintptr_t)t);
+      if(copy && *copy) { r_drop(t),c->t[j]=r_ref(done[*copy-1]);continue; }
+      u32 *p=tile_own(c,j%TW,j/TW);
+      fx_run(LY.fx,LY.nfx,p,TS,TS,j%TW*TS,j/TW*TS);
+      if(!memcmp(p,t->px,sizeof t->px))r_drop(c->t[j]),c->t[j]=r_ref(t);
+      else if(!r_any(p,sizeof t->px))r_drop(c->t[j]),c->t[j]=0;
+      if(copy)R_PUSH(done,n,c->t[j]),*copy=n;
+    }
+  }
+  free(done),free(tiles.s),free(seen.s),free(LY.fx),LY.fx=0,LY.nfx=0,dirty_all();
 }
 static int j_open(Buf *b, const char *type) { return put32b(b, 0), put(b, type, 4), b->n; }
 static void j_close(Buf *b, int at) { if (b->cap < 0 || at < 8 || at > b->n) return; int n = b->n - at; FR(i, 4) b->p[at - 8 + i] = n >> (24 - 8 * i); put32b(b, crc(b->p + at - 4, n + 4)); }
@@ -178,7 +207,9 @@ static int j_begin(int side) {
   j_error = 0;
   JGen *g = &j_new; Buf t[J_N] = {0}, raw = {0}, png = {0}; struct JMap cels = {0}; Doc *d = &g->d; *d = doc_copy(&D);
   memcpy(d->name,A.file,sizeof d->name),j_addmask(g, d->sel, -1);
-  FR(i, d->ns) { Sym *s = d->s + i; put(t + J_SYM, s, sizeof *s); FR(j, s->nl) { Layer *l = s->l + j; put(t + J_LAYER, l, sizeof *l), j_addmask(g, l->mask, t[J_LAYER].n / (int)sizeof *l); FR(k, l->nk) {
+  FR(i, d->ns) { Sym *s = d->s + i; put(t + J_SYM, s, sizeof *s); FR(j, s->nl) { Layer *l = s->l + j; put(t + J_LAYER, l, sizeof *l), j_addmask(g, l->mask, t[J_LAYER].n / (int)sizeof *l);
+    if(l->nfx)put(t+J_FX,l->fx,sizeof(Adjust)*l->nfx);
+    FR(k, l->nk) {
     Key q = l->k[k]; Cel *c = q.c; int *v = c ? j_at(&cels, (uintptr_t)c) : 0;
     if (c && !*v) {
       int ns = l->kind == L_VECTOR ? c->ns : 0;
@@ -260,6 +291,17 @@ static int j_take(const u8 *d, int n, int restore) {
   if (ok) { J_SUM(J_SYM, s, 0, nl) J_SUM(J_LAYER, l, 1, nk) }
   if (ok) { J_SUM(J_CEL, c, 2, ns) J_SUM(J_SHAPE, sh, 3, nn) }
 #undef J_SUM
+  Adjust *fx=(Adjust *)t[J_FX].p;
+  if(ok) {
+    int n=0;
+    FR(i,t[J_LAYER].n) { n+=l[i].nfx; if(l[i].nfx && l[i].kind!=L_RASTER)ok=0; }
+    if(n!=t[J_FX].n)ok=0;
+    FR(i,t[J_FX].n) {
+      Adjust *q=fx+i;
+      if(!fx_live(q->kind) || q->mix<0) { ok=0;break; }
+      if(q->kind==F_GRADMAP)q->ink.kind=P_LINEAR,q->ink.g=ID;
+    }
+  }
   for (int i = 0, o = 0; ok && i < ns; o += s[i++].nl) {
     int max = 0; ok = s[i].nl > 0;
     for (int j = s[i].nl - 1; ok && j >= 0; j--) {
@@ -289,6 +331,7 @@ static int j_take(const u8 *d, int n, int restore) {
       Sym *q = D.s + i; q->nf = MAX(1, q->nf), q->l = r_dup(l, sizeof *l * q->nl), l += q->nl;
       FR(j, q->nl) {
         Layer *y = q->l + j; y->k = r_dup(key, sizeof *key * y->nk); if (y->nk) key += y->nk;
+        if(y->nfx)y->fx=r_dup(fx,y->nfx*sizeof *fx),fx+=y->nfx;
         FR(o, y->nk) y->k[o].c = cel_ref(cel[(uintptr_t)y->k[o].c - 1]), q->nf = MAX(q->nf, y->k[o].f + 1);
       }
     }

@@ -24,6 +24,7 @@ Pushing a release tag builds and attaches only `index.html`. For a portable copy
 - Open documents in tabs, place them as editable groups, or import flattened layers. Use a vector layer for adjustable paths, text and stamps. On a raster layer these tools paint pixels.
 - On vector layers, use **Modify → Combine paths** for unions, cuts, intersections, exclusion and compound paths. **Edit paths** can turn strokes into shapes. Choose a node with Subselection to adjust its width.
 - Double-click text to edit it on a vector layer. Drag to select, double-click a word, or use Shift and the arrow keys. Press Ctrl or Command with Enter to finish.
+- Choose **Filter → Layer adjustments** to change a raster layer across all frames. Add steps with **+**, reorder them with the arrows and toggle each with the eye. Use **fx** on the layer to edit the stack. Ordinary filters can target a selection.
 - Save a `.ptm` project for layers, masks, paths, symbols, selection and animation. Local recovery is best effort. Save a separate copy before clearing browser data.
 - **File → Export** writes an exchange format. Choose **Keep Paint project** or **ZIP with project** for an editable copy including hidden content. For public sharing, export a flattened PNG or JPEG with this option off.
 

@@ -6,7 +6,8 @@ enum { PEN_X, PEN_Y, PEN_P, PEN_DWELL, PEN_TILT, PEN_LEAN, PEN_TWIST };
 #define CANVAS ((R){0, 0, D.w, D.h})
 enum { O_NONE, O_STROKE, O_SEL, O_GRAD, O_PICK, O_XF, O_FILT };
 static struct {
-  int k, tool, mods, ctx[3], hist, stale;
+  int k, tool, mods, ctx[3], stale;
+  Doc back;
   Cel *src, *c; M m, mi;
   V p0, p1, q[4], q0[4]; int h; R box, last; u32 *img, *sim;
   int kind; float a, b, c3;
@@ -80,8 +81,8 @@ enum { R_UNDO = 100, R_TILES = 49152 };
 static u32 r_seq, r_saved;
 static int doc_modified(void) { return D.rev != r_saved; }
 static Doc r_h[R_UNDO]; static int r_pos, r_top;
-static Layer r_lcopy(const Layer *o) { Layer l = *o; if (l.mask) ++*SELH(l.mask); l.k = r_dup(o->k, sizeof(Key) * o->nk); FR(i, l.nk) if (l.k[i].c) l.k[i].c->rc++; return l; }
-static void r_lfree(Layer *l) { r_unmask(l->mask), l->mask = 0; FR(i, l->nk) cel_free(l->k[i].c); free(l->k), l->k = 0, l->nk = 0; }
+static Layer r_lcopy(const Layer *o) { Layer l = *o; if (l.mask) ++*SELH(l.mask); l.fx=r_dup(o->fx,sizeof(Adjust)*l.nfx); l.k = r_dup(o->k, sizeof(Key) * o->nk); FR(i, l.nk) if (l.k[i].c) l.k[i].c->rc++; return l; }
+static void r_lfree(Layer *l) { free(l->fx),l->fx=0,l->nfx=0,r_unmask(l->mask), l->mask = 0; FR(i, l->nk) cel_free(l->k[i].c); free(l->k), l->k = 0, l->nk = 0; }
 static void doc_free(Doc *d) {
   if (d->timing && !--d->timing->rc) free(d->timing);
   FR(i, d->ns) { FR(j, d->s[i].nl) r_lfree(d->s[i].l + j); free(d->s[i].l); }
@@ -94,12 +95,17 @@ static Doc doc_copy(Doc *o) {
   if (d.sel) ++*SELH(d.sel);
   return d;
 }
-static void undo_push(void) {
-  ras_commit();
+static Doc r_snapshot(void) {
+  memcpy(D.name,A.file,sizeof D.name);
+  Doc d=doc_copy(&D);
+  return D.rev=++r_seq,d;
+}
+static void r_record(Doc d) {
   while (r_top > r_pos) doc_free(r_h + --r_top);
   while (r_pos && (r_pos == R_UNDO || (r_ntile > R_TILES && r_pos > 2))) doc_free(r_h), memmove(r_h, r_h + 1, sizeof *r_h * --r_pos);
-  memcpy(D.name, A.file, sizeof D.name), r_h[r_pos++] = doc_copy(&D), r_top = r_pos, D.rev = ++r_seq;
+  r_h[r_pos++] = d, r_top = r_pos;
 }
+static void undo_push(void) { ras_commit(),r_record(r_snapshot()); }
 static void r_swap(int i) { f_finish(); Doc t = r_h[i]; memcpy(D.name, A.file, sizeof D.name), r_h[i] = D, D = t, memcpy(A.file, D.name, sizeof D.name), f_gen++, r_has = 0, A.play = 0, A.sym = MIN(A.sym, D.ns - 1), dirty_all(); }
 static void undo(void) { if (r_op.k) ras_cancel(); else if (r_pos) r_swap(--r_pos); }
 static void redo(void) { if (r_op.k) ras_commit(); if (r_pos < r_top) r_swap(r_pos++); }
@@ -239,15 +245,42 @@ static void r_warp(const u32 *s, int w, int h, const float *hm, float sx, float 
   }
   free(own);
 }
-static void cel_draw(Cel *c, M m, float alpha, Surf *o) {
-  if (r_int(m)) { r_tiles(c, (int)roundf(m.e), (int)roundf(m.f), (int)(alpha * 255 + .5f), 0, 0, o); return; }
+static struct { const Layer *layer; int n; Adjust fx[FX_LIMIT]; } fx_stage;
+static const Adjust *fx_view(const Layer *l,int *n) {
+  if(fx_stage.layer==l)return *n=fx_stage.n,fx_stage.fx;
+  return *n=l->nfx,l->fx;
+}
+static void fx_run(const Adjust *q,int n,u32 *p,int w,int h,int x,int y);
+static void r_adjusted(const Cel *c,M m,float alpha,int mode,int lock,Surf *o,const Adjust *fx,int n) {
+  int dx=(int)roundf(CL(m.e,-1e7f,1e7f)),dy=(int)roundf(CL(m.f,-1e7f,1e7f)),op=(int)(alpha*255+.5f);
+  if(!n)return r_tiles(c,dx,dy,op,mode,lock,o);
+  int gw=GRID(c)&65535,gh=GRID(c)>>16;
+  R b=isect(r_clip(o),(R){dx,dy,dx+gw*TS,dy+gh*TS});
+  for(int y=b.y0,h;y<b.y1;y+=h) {
+    int v=y-dy;
+    h=MIN(b.y1-y,TS-v%TS);
+    for(int x=b.x0,w;x<b.x1;x+=w) {
+      int u=x-dx;
+      w=MIN(b.x1-x,TS-u%TS);
+      const Tile *t=c->t[v/TS*gw+u/TS];if(!t)continue;
+      u32 px[TS*TS];
+      FR(i,h)memcpy(px+i*w,t->px+(v%TS+i)*TS+u%TS,w*4);
+      fx_run(fx,n,px,w,h,u,v);
+      FR(i,h)r_blend(o->p+(y+i)*o->w+x,px+i*w,w,op,mode,lock);
+    }
+  }
+}
+static void r_draw(Cel *c, M m, float alpha, Surf *o,const Adjust *fx,int n) {
+  if(r_int(m))return r_adjusted(c,m,alpha,0,0,o,fx,n);
   M i = inv(m); float sx = hypotf(i.a, i.c), sy = hypotf(i.b, i.d); R u = {0}, clip = r_clip(o); int gw = GRID(c) & 65535;
   if (i.a * i.d == i.b * i.c || empty(clip)) return;
   FR(j, gw * (int)(GRID(c) >> 16)) if (c->t[j]) u = join(u, (R){j % gw * TS, j / gw * TS, j % gw * TS + TS, j / gw * TS + TS});
   u = isect(u, RR(r_bbox(i, clip), 4 + 4 * (int)MAX(sx, sy))); if (empty(u)) return;
   R b = RR(u, 1); Surf s = r_push(b.x1 - b.x0, b.y1 - b.y0); r_tiles(c, -b.x0, -b.y0, 255, 0, 0, &s);
+  if(n)fx_run(fx,n,s.p,s.w,s.h,b.x0,b.y0);
   r_warp(s.p, s.w, s.h, (float[]){i.a, i.c, i.e - b.x0, i.b, i.d, i.f - b.y0, 0, 0, 1}, sx, sy, alpha, o, r_bbox(m, b)), r_open--;
 }
+static void cel_draw(Cel *c, M m, float alpha, Surf *o) { r_draw(c,m,alpha,o,0,0); }
 
 static int r_onion;
 static void r_stack(Layer *L, int lo, int hi, float f, M m, Surf *o);
@@ -265,9 +298,10 @@ static void r_base(Layer *L, int lo, int j, float f, M m, int op, int mode, int 
   if (!key_eval(l, f, &c, &k, &a)) return;
   int live = !c->t; FR(i, c->ns) live |= c->s[i].kind == S_SYM;
   m = mul(m, k), a *= op / 255.f;
-  if (!live && r_int(m)) { r_tiles(c, (int)roundf(m.e), (int)roundf(m.f), (int)(a * 255 + .5f), mode, lock, o); return; }
+  int n; const Adjust *fx=fx_view(l,&n);
+  if(!live && r_int(m))return r_adjusted(c,m,a,mode,lock,o,fx,n);
   int iso = mode || lock || (c->ns && a<1); Surf t = iso ? r_tmp(o, &m) : *o;
-  if (c->ns) shapes_draw(c->s, c->ns, m, 1, f - key_at(l, (int)f)->f, &t); else cel_draw(c, m, a, &t);
+  if (c->ns) shapes_draw(c->s, c->ns, m, 1, f - key_at(l, (int)f)->f, &t); else r_draw(c,m,a,&t,fx,n);
   if (iso) r_put(&t, o, c->ns?(int)(a*255+.5f):255, mode, lock);
 }
 static int r_maskval(const u8 *a, V v, int w, int h) {
@@ -355,8 +389,8 @@ static int r_begin(int kind, int vec) {
   ras_commit();
   if (!r_editable()) return toast("This layer is locked, hidden or a folder"), 0;
   if (LY.kind == L_VECTOR && !vec) return toast("This is a vector layer: rasterise it or pick a raster layer"), 0;
-  undo_push(); Key *k = key_cur();
-  r_op.k = kind, r_op.hist = 1, r_op.tool = A.tool, r_op.mods = A.mods, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f;
+  r_op.back=r_snapshot(); Key *k = key_cur();
+  r_op.k = kind, r_op.tool = A.tool, r_op.mods = A.mods, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f;
   return r_matrix(), r_op.src = cel_ref(k->c), r_op.c = cel_own(k), 1;
 }
 static void r_restore(R b) {
@@ -911,10 +945,10 @@ static void r_skdown(float x, float y, float p) {
     return;
   }
   if (!mask && (t < T_SELPEN || t >= T_CLONE)) { if (!r_begin(O_STROKE, 0)) return; } else {
-    undo_push();
+    r_op.back=r_snapshot();
     if (mask) sk.sel = LY.mask, LY.mask = r_mask(sk.sel), LY.mhide = 0;
     else sk.sel = D.sel ? D.sel : r_mask(0), D.sel = r_mask(sk.sel);
-    r_op.k = O_STROKE, r_op.hist = 1, r_op.m = r_op.mi = ID, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f;
+    r_op.k = O_STROKE, r_op.m = r_op.mi = ID, r_op.ctx[0] = D.cur, r_op.ctx[1] = D.lay, r_op.ctx[2] = D.f;
   }
   Pen q = r_pen(x, y, p), s = A.mods & MOD_SHIFT && r_has ? r_end0 : q; s[PEN_P] = q[PEN_P];
   r_skinit(tool_brush(t), t >= T_CLONE ? T_PENCIL : mask ? t == T_ERASER ? T_SELERASE : T_SELPEN : t, 0, s, sqrtf(fabsf(r_op.mi.a * r_op.mi.d - r_op.mi.b * r_op.mi.c)), t >= T_CLONE ? ~0u : A.col[0]);
@@ -1023,6 +1057,7 @@ static void r_flush(void) {
 }
 static void r_end(void) {
   int tiles = TW * TH;
+  if(r_op.back.s)r_record(r_op.back);
   r_skfree();
   if (r_op.c) FR(i, tiles) { Tile *t = r_op.c->t[i]; if (t && t->rc == 1 && !r_any(t->px, sizeof t->px)) r_drop(t), r_op.c->t[i] = 0; }
   cel_free(r_op.src), free(r_op.img), free(r_op.sim), memset(&r_op, 0, sizeof r_op), r_npt = 0, ui_dirty();
@@ -1039,7 +1074,11 @@ static void ras_commit(void) {
   }
   r_end();
 }
-static void ras_cancel(void) { int h = r_op.hist; if (r_op.k) r_end(); if (h) r_rollback(); }
+static void ras_cancel(void) {
+  Doc d=r_op.back;
+  if(r_op.k)r_op.back.s=0,r_end();
+  if(d.s)doc_free(&D),D=d,f_gen++,dirty_all();
+}
 static void r_pickup(float x, float y) { if (x >= 0 && y >= 0 && x < D.w && y < D.h) { u32 c = composite()[(size_t)y * D.w + (int)x]; if (c >> 24) A.col[0] = unpremul(c) | 0xff000000; ui_dirty(); } }
 static void ras_down(float x, float y, float p) {
   int t = A.tool; V v = {x, y}; if (r_op.k != O_XF || t != T_MOVE) ras_commit();
@@ -1130,7 +1169,7 @@ static void ras_overlay(void) {
   FR(i, 8) ov_handle(app(r_op.m, r_handle(q, i)), 0);
 }
 
-static struct { Cel *c; M m; } r_cb;
+static struct { Cel *c; M m; int nfx; Adjust fx[FX_LIMIT]; } r_cb;
 static void (*r_clipboard)(Cel *, M);
 static void (*r_request)(void);
 static void pix_merged(void) {
@@ -1139,7 +1178,7 @@ static void pix_merged(void) {
   if (bg) FR(i, D.w * D.h) s.p[i] = bg;
   render_sym(D.cur, D.f, ID, 1, &s);
   if (D.sel) FR(i, D.w * D.h) s.p[i] = scale8(s.p[i], D.sel[i]);
-  cel_free(r_cb.c), r_cb.c = cel_new(), r_cb.m = ID, r_stamp(r_cb.c, &s, 0, 0, 255, 0, 0), free(s.p);
+  cel_free(r_cb.c), r_cb.c = cel_new(), r_cb.nfx=0, r_cb.m = ID, r_stamp(r_cb.c, &s, 0, 0, 255, 0, 0), free(s.p);
   if (r_clipboard) r_clipboard(r_cb.c, ID);
 }
 static void pix_copy(int cut) {
@@ -1147,10 +1186,11 @@ static void pix_copy(int cut) {
   if (!cut) r_matrix();
   Key *k = key_at(&LY, D.f); if (!k || !k->c) return;
   cel_free(r_cb.c), r_cb.c = r_lift(cut ? r_op.src : k->c, cut ? r_op.c : 0), r_cb.m = r_op.m;
+  if((r_cb.nfx=LY.nfx))memcpy(r_cb.fx,LY.fx,sizeof(Adjust)*LY.nfx);
   if (cut) dirty_all(), r_end();
   if (r_clipboard) r_clipboard(r_cb.c, r_cb.m);
 }
-static void r_paste(void) { if (!r_cb.c) return toast("No picture to paste"); lay_add(L_RASTER); cel_free(LY.k->c), LY.k->c = cel_ref(r_cb.c), LY.k->m = r_cb.m, dirty_all(); }
+static void r_paste(void) { if (!r_cb.c) return toast("No picture to paste"); lay_add(L_RASTER); cel_free(LY.k->c), LY.k->c = cel_ref(r_cb.c), LY.k->m=r_cb.m,LY.fx=r_dup(r_cb.fx,r_cb.nfx*sizeof(Adjust)),LY.nfx=r_cb.nfx,dirty_all(); }
 
 static void pix_paste(void) { if (r_request) r_request(); else r_paste(); }
 
@@ -1183,7 +1223,7 @@ static void lay_move(int from, int to) {
 }
 static void r_collapse(int lo, int hi, int base) {
   Layer *b = base < 0 ? 0 : CS.l + base, p = b ? *b : r_layer(L_RASTER, 0), r = p; int one = r_next(CS.l, lo, hi, CS.l[hi - 1].depth) == hi - 1;
-  r.kind = L_RASTER, r.k = 0, r.nk = 0, r.vis = 1, r.mask = 0, r.mhide = r.medit = 0; if (!one) r.op = 255;
+  r.kind = L_RASTER, r.k = 0, r.nk = 0, r.vis = 1, r.mask = 0, r.mhide = r.medit = 0, r.fx=0, r.nfx=0; if (!one) r.op = 255;
   if (b) { b->blend = b->clip = 0, b->vis = 1; if (one) b->op = 255; } else r_lfree(&p);
   FR(f, CS.nf) {
     int cut = !f; for (int i = lo; i < hi; i++) { Key *k = key_at(CS.l + i, f); if (k) { cut |= k->f == f || k->tween; if (k->c) FR(j, k->c->ns) cut |= k->c->s[j].kind == S_SYM; } }

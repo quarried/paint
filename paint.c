@@ -437,7 +437,7 @@ static void send_clip(Cel *c, M m) {
   R r = isect(CANVAS, r_bbox(m, r_bounds(c)));
   if (empty(r)) return toast("There is nothing to copy");
   Surf s = r_surf(r.x1 - r.x0, r.y1 - r.y0);
-  m.e -= r.x0, m.f -= r.y0, cel_draw(c, m, 1, &s);
+  m.e -= r.x0, m.f -= r.y0, r_draw(c,m,1,&s,r_cb.fx,r_cb.nfx);
   FR(i, s.w * s.h) s.p[i] = unpremul(s.p[i]);
   Buf b = {0}; png_write(&b, &(Img){s.p, s.w, s.h}), free(s.p);
   if (b.n && b.cap >= 0) clip_crc = crc(b.p, b.n), host_copy(b.p, b.n);
@@ -544,7 +544,7 @@ API(app_flush) void app_flush(void) {
   tb_autosave(),tb_list();
 }
 
-API(app_suspend) void app_suspend(void) { app_key(0,0,0), ras_commit(), f_finish(), app_flush(); }
+API(app_suspend) void app_suspend(void) { if(ui.dlg==DLG_FILT)u_close(0); app_key(0,0,0), ras_commit(), f_finish(), app_flush(); }
 
 #if defined(PTM_ICONS) || defined(PTM_TEST)
 static void host_open(void) {}
