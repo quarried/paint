@@ -86,6 +86,7 @@ typedef struct {
 } Brush;
 typedef struct { int w, h; u8 *a; u32 *c; } Tip;
 typedef struct { float press,plo,phi; } Pressure;
+typedef struct { float y[3]; } Response;
 enum { INK_FG,INK_BG,INK_GRAD,INK_TILE };
 typedef struct { int kind,pattern,opacity,scale,angle,colour,smooth,local,x,y,radial; Paint ramp; } Fill;
 enum { SEL_RECT,SEL_OVAL,SEL_ROUND,SEL_ROW,SEL_COLUMN,SEL_N };
@@ -100,7 +101,7 @@ typedef struct {
   float tilt, lean, twist;
   int sym_n, mirror, snap; V sym_c;
   float style_alpha, style_blur, style_glow, style_shadow; u32 style_fxcol; int taper,finger,devices;
-  Pressure force; int sensor,lastpen;float raw;
+  Pressure force; Response curve[2]; int sensor,lastpen;float raw;
   float press, plo, phi;
   LineStyle stroke;
   float edge; int outline;

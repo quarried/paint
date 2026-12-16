@@ -22,7 +22,7 @@ Pushing a release tag builds and attaches only `index.html`. The build uses Zopf
 
 ## Paint
 
-- Use **View → Input settings** to test a pen or Force Touch. Choose **Calibrate**, vary your pressure up to a comfortable level, then lift. Force Touch starts at full output halfway through the range. Lower **Full at** for a lighter touch. **More** exposes both device profiles. Force and tilt depend on the hardware and browser.
+- Use **View → Input settings** to test a pen or Force Touch. Choose **Calibrate**, vary your pressure up to a comfortable level, then lift. Force Touch starts at full output halfway through the range. Lower **Full at** for a lighter touch. Drag the ends of the graph to set the range and the three dots to shape the response. Right-click to straighten it. **More** shows both device profiles. Force and tilt depend on the hardware and browser.
 - Open documents in tabs, place them as editable groups, or import flattened layers. Use a vector layer for adjustable paths, text and stamps. On a raster layer these tools paint pixels.
 - Press **Shift+M** to cycle marquee shapes or **Shift+P** for a polygon lasso. Tap the first point or press Enter to close. Backspace removes one point. Use Shift to add and Alt or Option to subtract.
 - **Shift+Delete** opens Fill. Choose a colour, gradient or repeating pattern. Drag the pattern preview to offset it. **Edit → Fill → Define pattern** captures the selected area. The bucket shares these settings. On a mask, foreground reveals and background hides.

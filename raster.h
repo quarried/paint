@@ -1371,14 +1371,24 @@ static void r_skflush(void) {
     }
   }
 }
-static float pen_curve(Pressure q,float p) {
+static float pen_knot(Response r,int j) { return j==0?0:j==4?1:j*.25f+r.y[j-1]; }
+static float pen_curve(Pressure q,float p,int force) {
   float k=q.phi>q.plo?(p-q.plo)/(q.phi-q.plo):p;
-  k=CL(k,0.f,1.f);
+  if(k<=0 || k>=1)return k>=1;
+  Response r=A.curve[force];
+  if(r.y[0] || r.y[1] || r.y[2]) {
+    int j=MIN(3,(int)(k*4));
+    float x=k*4-j,a=pen_knot(r,j),b=pen_knot(r,j+1),d=b-a;
+    float l=j?a-pen_knot(r,j-1):d,h=j<3?pen_knot(r,j+2)-b:d;
+    l=l>0?2*d*l/(d+l):0,h=h>0?2*d*h/(d+h):0;
+    k=CL(a+x*(l+x*(3*d-2*l-h+x*(l+h-2*d))),a,b);
+  }
   return q.press==1||q.press<=0?k:powf(k,q.press);
 }
 static float pen_press(float p) {
   if (A.sensor!=DEV_FORCE && A.sensor!=DEV_PEN) return p;
-  return pen_curve(A.sensor==DEV_FORCE?A.force:(Pressure){A.press,A.plo,A.phi},p);
+  int force=A.sensor==DEV_FORCE;
+  return pen_curve(force?A.force:(Pressure){A.press,A.plo,A.phi},p,force);
 }
 static float pen_axis(float a,M i) {
   a=pen_angle(a);

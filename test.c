@@ -28,15 +28,33 @@ static void input(void) {
   Pref p=u_pref();
   int key='m'|(MOD_SHIFT|MOD_CTRL)<<9;
   p.keys[UC_N+T_PENCIL]=key,p.depth=7,p.side=1,p.alpha=108,p.zoom=135;
-  for(int i=0;i<=UC_N-UC_OUTLINE;i+=2) {
+  p.curve[1]=(Response){{.125f,.25f,.1875f}};
+  FR(legacy,2)for(int i=0;i<=UC_N-UC_OUTLINE;i+=2) {
     int off=offsetof(Pref,keys)+(UC_N-i)*2;
     Pref q=p;
+    int len=legacy?offsetof(Pref,curve):sizeof p;
+    if(legacy)q.o.ver=9;
     memmove((u8 *)&q+off,(u8 *)&p+off+i*2,sizeof p-off-i*2);
     u_defaults(),u_pressure(1,(Pressure){1,0,1});
-    assert(u_restore((u8 *)&q,sizeof p-i*2));
+    assert(u_restore((u8 *)&q,len-i*2));
     assert(A.force.phi==.22f && A.phi==1 && u_keys[UC_N+T_PENCIL]==key);
+    assert(fabsf(pen_curve(A.force,.125f,1)-(legacy?.5f:.75f))<.0001f);
+    assert(pen_curve(u_profile(0),.125f,0)==.125f);
     assert(u_anim.depth==7 && A.onion_alpha==108 && A.onion_side==1 && fabsf(u_anim.zoom-1.35f)<.001f);
   }
+  FR(a,9)for(int b=a;b<=8;b++)for(int c=b;c<=8;c++)FR(g,3) {
+    A.curve[1]=(Response){{a*.125f-.25f,b*.125f-.5f,c*.125f-.75f}};
+    Pressure q={g==0?.25f:g==1?1:4,.125f,.375f};
+    float last=0;
+    FR(i,1025) {
+      float e=pen_curve(q,.125f+i/4096.f,1);
+      assert(e>=last-.000001f && e<=1);
+      last=e;
+    }
+    assert(last==1);
+  }
+  p.curve[1].y[0]=NAN;
+  assert(u_restore((u8 *)&p,sizeof p) && !A.curve[1].y[0] && !A.curve[1].y[1]);
   u_defaults();
   Turn t={0};
   assert(!u_detent(&t,.1f,1));

@@ -3229,7 +3229,7 @@ static void u_fopts(R c) {
   u_scrolled(8,c,s,old);
 }
 static TimelineTag u_tag;
-static struct { int choice,mode,active; float lo,hi,raw; } u_cal;
+static struct { int choice,mode,active,point; float lo,hi,raw,offset; } u_cal;
 static void u_settag(int i) {
   if (i<-1) i=u_tagat(D.f);
   if (!timeline_tag(i,&u_tag)) {
@@ -3703,6 +3703,58 @@ static int u_inputheight(void) {
   int active=ui.o.input || (A.devices&(DEV_PEN|DEV_FORCE));
   return ui.big ? active ? ui.o.input?608:564 : 410 : active ? 366:252;
 }
+static void u_response(R box,Pressure *q,int force,float *raw) {
+  int f=u_tip(u_wid(box),"Drag the ends to set the pressure range and the dots to shape the curve. Right-click to straighten");
+  u_sunk(box,1);
+  R g=u_in(box,DP(ui.big?9:7));
+  float w=g.x1-g.x0,h=g.y1-g.y0;
+  if(w<1 || h<1)return;
+  if(f&W_RIGHT)A.curve[force]=(Response){0},q->press=1;
+  V dot[5];
+  int k=u_cal.point;
+  float best=1e12f;
+  FR(i,5) {
+    float p=q->plo+(q->phi-q->plo)*(.25f*i);
+    dot[i]=(V){g.x0+w*p,g.y1-h*pen_curve(*q,p,force)};
+    float dx=dot[i].x-ui.x,dy=dot[i].y-ui.y,d=dx*dx+dy*dy;
+    if(!(f&W_HELD) || (f&W_DOWN))if(d<best)best=d,k=i;
+  }
+  int end=!k || k==4;
+  if(f&(W_HOT|W_HELD))ui.cur=end?CUR_WE:CUR_NS;
+  if(f&W_DOWN) {
+    ui.own=1,u_cal.point=k,u_cal.choice=force?DEV_FORCE:DEV_PEN;
+    float reach=DP(ui.big?14:7);
+    u_cal.offset=best<=reach*reach?(end?dot[k].x-ui.x:dot[k].y-ui.y):0;
+  }
+  if(f&(W_DOWN|W_DRAG)) {
+    if(end) {
+      float x=(ui.x+u_cal.offset-g.x0)/w;
+      if(k)q->phi=CL(x,q->plo+.05f,1.f);else q->plo=CL(x,0.f,q->phi-.05f);
+    } else {
+      Response *r=A.curve+force;
+      float y=powf(CL((g.y1-ui.y-u_cal.offset)/h,0.f,1.f),1/q->press);
+      y=roundf(y*0x1p24f)*0x1p-24f;
+      r->y[k-1]=CL(y,pen_knot(*r,k-1),pen_knot(*r,k+1))-.25f*k;
+    }
+  }
+  if(f&(W_HOT|W_HELD))*raw=q->plo+(q->phi-q->plo)*(.25f*k);
+  FR(i,3) {
+    float x=g.x0+w*(i+1)/4,y=g.y0+h*(i+1)/4;
+    u_line((V){x,g.y0},(V){x,g.y1},ui.lw,HX(0xe2ecf7),0,0,0),u_line((V){g.x0,y},(V){g.x1,y},ui.lw,HX(0xe2ecf7),0,0,0);
+  }
+  V last={dot[0].x,g.y1};
+  u_line((V){g.x0,g.y1},last,ui.lw,HX(ACC),0,0,0);
+  FR(i,48) {
+    float x=q->plo+(q->phi-q->plo)*((i+1)/48.f);
+    V v={g.x0+x*w,g.y1-pen_curve(*q,x,force)*h};
+    u_line(last,v,ui.lw*1.5f,HX(ACC),0,0,0),last=v;
+  }
+  u_line(last,(V){g.x1,g.y0},ui.lw,HX(ACC),0,0,0);
+  FR(i,5) {
+    int hot=i==k && (f&(W_HOT|W_HELD));
+    u_ring(dot[i],DP((ui.big?5:3)+!!hot),ui.lw,HX(0x1a6099),hot?HX(0xffc53f):i && i!=4?~0u:HX(0x72ceff));
+  }
+}
 static void u_input(R c) {
   static const char *const taper[]={"Natural pressure","Mouse and basic pens","Always use speed"};
   static const char *const finger[]={"Automatic palm guard","Draw with finger","Pen only"};
@@ -3744,21 +3796,13 @@ static void u_input(R c) {
       u_record(0);
     } else if (u_cal.mode) toast(force?"Use the trackpad to calibrate":"Use the pen to calibrate");
   }
-  float p=u_cal.active ? u_cal.raw:0, e=pen_curve(profile,p);
+  float p=u_cal.active ? u_cal.raw:0;
   u_sunk(pad,1);
-  if (!empty(g)) {
-    u_sunk(g,1); g=u_in(g,DP(6));
-    float w=g.x1-g.x0,h=g.y1-g.y0;
-    FR(i,3) {
-      float x=g.x0+w*(i+1)/4,y=g.y0+h*(i+1)/4;
-      u_line((V){x,g.y0},(V){x,g.y1},ui.lw,HX(0xe2ecf7),0,0,0),u_line((V){g.x0,y},(V){g.x1,y},ui.lw,HX(0xe2ecf7),0,0,0);
-    }
-    V last={g.x0,g.y1};
-    FR(i,40) {
-      float x=(i+1)*.025f; V v={g.x0+x*w,g.y1-pen_curve(profile,x)*h};
-      u_line(last,v,ui.lw*1.5f,HX(ACC),0,0,0),last=v;
-    }
-    if (f&W_HELD) u_ring((V){g.x0+p*w,g.y1-e*h},DP(4),ui.lw,HX(ACC),~0u);
+  if (!empty(g)) u_response(g,&profile,force,&p); else ui.id++;
+  float e=pen_curve(profile,p,force);
+  if ((f&W_HELD) && !empty(g)) {
+    g=u_in(g,DP(ui.big?9:7));
+    u_ring((V){g.x0+p*(g.x1-g.x0),g.y1-e*(g.y1-g.y0)},DP(4),ui.lw,HX(0x8f5900),HX(0xffc53f));
   }
   if (u_cal.mode) u_box(pad,2,0x0aff9900,0x0aff9900,HX(ACC));
   if (!(f&W_HELD)) u_text(pad,u_cal.mode?"Press lightly here":force?"Test Force Touch":pen?"Test your pen":"Press here to test",1,DIM);
@@ -3774,7 +3818,7 @@ static void u_input(R c) {
     u_textx(q,readout,1,HX(DIM),u_tw(readout,ui.em)>q.x1-q.x0 ? ui.em*.85f:ui.em);
     q=u_row(&s);
     if (u_tip(u_btn(u_cut(&q,'r',ui.big ? 67:70),-1,"Reset",0),"Reset this device's curve and pressure range")&W_CLICK) {
-      profile=(Pressure){1,0,force?.5f:1}, u_cal.mode=0;
+      profile=(Pressure){1,0,force?.5f:1},A.curve[force]=(Response){0},u_cal.mode=0;
     }
     u_cut(&q,'r',5);
     if (u_tip(u_btn(u_cut(&q,'l',ui.big?95:107),-1,u_cal.mode?"Cancel":"Calibrate",u_cal.mode?ON:0),"Press lightly in the test area, vary pressure and lift to save")&W_CLICK) u_cal.mode=!u_cal.mode,u_cal.choice=source;
@@ -5164,7 +5208,7 @@ static void u_event(int ev) {
   ui.wake = 1, ui.prefms = ui.ms + 2000;
 }
 static void u_commit(void) { if (ui.edit) ui.done = 1, u_event(E_NONE), ui.edit = 0; }
-enum { U_PREF = 9 };
+enum { U_PREF = 10 };
 static int u_typing(void) { return A.tool == T_TEXT && F.live == T_TEXT && f_live(); }
 static void u_release(int cancel) {
   u_dropwindow();
@@ -5393,17 +5437,19 @@ API(app_string) void app_string(const char *p) {
   const char *a=p;
   while(*p && p-a<(int)sizeof ui.buf)app_text((int)utf_read(&p));
 }
-typedef struct { __typeof__(ui.o) o; float press, plo, phi; int snap, stab, quality, taper, finger; Pressure force; u16 keys[LEN(u_keys)]; u8 depth,side,alpha,zoom; } Pref;
-static Pref u_pref(void) { Pref p; memset(&p, 0, sizeof p), p.o = ui.o, p.press = A.press, p.plo = A.plo, p.phi = A.phi, p.snap = A.snap, p.stab = A.stab, p.quality = A.quality, p.taper=A.taper, p.finger=A.finger,p.force=A.force, p.depth=u_anim.depth,p.side=A.onion_side,p.alpha=A.onion_alpha,p.zoom=(u8)roundf(u_anim.zoom*100),memcpy(p.keys,u_keys,sizeof u_keys); return p; }
+typedef struct { __typeof__(ui.o) o; float press, plo, phi; int snap, stab, quality, taper, finger; Pressure force; u16 keys[LEN(u_keys)]; u8 depth,side,alpha,zoom; Response curve[2]; } Pref;
+static Pref u_pref(void) { Pref p; memset(&p, 0, sizeof p), p.o = ui.o, p.press = A.press, p.plo = A.plo, p.phi = A.phi, p.snap = A.snap, p.stab = A.stab, p.quality = A.quality, p.taper=A.taper, p.finger=A.finger,p.force=A.force, p.depth=u_anim.depth,p.side=A.onion_side,p.alpha=A.onion_alpha,p.zoom=(u8)roundf(u_anim.zoom*100),memcpy(p.keys,u_keys,sizeof u_keys),memcpy(p.curve,A.curve,sizeof A.curve); return p; }
 static int u_restore(const u8 *d, int n) {
-  Pref p;
-  if (n==sizeof p) memcpy(&p,d,n);
-  else if ((int)sizeof p-n>0 && (int)sizeof p-n<=(UC_N-UC_OUTLINE)*2 && !(n&3)) {
-    int skip=(int)sizeof p-n,off=(int)offsetof(Pref,keys)+UC_N*2;
+  Pref p={0};
+  if(n<(int)offsetof(Pref,keys))return 0;
+  int legacy=!memcmp(d,&(int){9},sizeof(int)),size=legacy?offsetof(Pref,curve):sizeof p;
+  if (n==size) memcpy(&p,d,n);
+  else if (size-n>0 && size-n<=(UC_N-UC_OUTLINE)*2 && !(n&3)) {
+    int skip=size-n,off=(int)offsetof(Pref,keys)+UC_N*2;
     p=u_pref(),memcpy(&p,d,off-skip),memcpy((u8 *)&p+off,d+off-skip,n+skip-off);
   } else {
     int base=(int)offsetof(Pref,keys),skip=UC_FEDIT-UC_F_POSTER,files=UC_N-UC_CLOSE;
-    if (n<base) return 0;
+    if(!legacy)return 0;
     int deficit=(int)offsetof(Pref,depth)-n;
     if (deficit!=files*2 && deficit!=(files+2)*2 && deficit!=(files+2+skip)*2) return 0;
     p=u_pref(),memcpy(&p,d,base);
@@ -5424,6 +5470,7 @@ static int u_restore(const u8 *d, int n) {
     }
     for (int i=UC_CLOSE;i<UC_N;i++) if (p.keys[i]) FR(j,LEN(u_keys)) if (j!=i && p.keys[j]==p.keys[i]) p.keys[i]=0;
   }
+  if(legacy)p.o.ver=U_PREF,memset(p.curve,0,sizeof p.curve);
   if (p.o.ver != U_PREF || !(p.press > 0)) return 0;
   p.o.tw = CL(p.o.tw,1,IMG_MAX), p.o.th = CL(p.o.th,1,IMG_MAX), p.o.tx = CL(p.o.tx,0,IMG_MAX), p.o.ty = CL(p.o.ty,0,IMG_MAX), p.o.tc = CL(p.o.tc,0,LEN(u_tilecol)-1), p.o.ta = CL(p.o.ta,5,100);
   p.o.scale = CL(p.o.scale, 0, 5), p.o.mat = CL(p.o.mat, 0, LEN(u_mats) - 1), p.o.ruler = !!p.o.ruler, p.o.touch = CL(p.o.touch, 0, 2), p.o.density=CL(p.o.density,0,2), p.o.input=!!p.o.input;
@@ -5440,6 +5487,11 @@ static int u_restore(const u8 *d, int n) {
   u_anim.depth=CL(p.depth,1,8),u_anim.zoom=.01f*CL(p.zoom,70,240),A.onion_side=CL(p.side,0,2),A.onion_alpha=p.alpha;
   if (PIXMODE != (p.o.mode == U_PIXEL)) u_pixelmode(p.o.mode == U_PIXEL);
   u_pressure(0,(Pressure){p.press,p.plo,p.phi}),u_pressure(1,p.force);
+  FR(i,2) {
+    Response r=p.curve[i];
+    FR(j,4)if(!(pen_knot(r,j)<=pen_knot(r,j+1)))r=(Response){0};
+    A.curve[i]=r;
+  }
   ui.o = p.o, A.snap = p.snap, A.stab = CL(p.stab, 0, 15), A.quality = CL(p.quality, 1, 100), A.taper=CL(p.taper,0,2), A.finger=CL(p.finger,0,2); return u_layout(), 1;
 }
 API(app_file) int app_file(const char *name, const u8 *d, int n) { if(*name!=1 && u_previewing())u_close(0); int r = strcmp(name, "\1ui") ? file_open(name, d, n) : u_restore(d, n); if (*name!=1 && r && i_opened) ui.gi = -1, ui.ng[0] = ui.ng[1] = 0, u_zoom(0); return ui.wake = 1, r; }

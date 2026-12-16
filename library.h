@@ -645,6 +645,7 @@ static void l_sample(R r,const Brush *b,u32 col,int live) {
   u32 key=u_hash(b,sizeof *b)^UH(w,h,col,live,tool,l_tiprev,DP(16));
   if (live) {
     Pressure curve=u_profile(A.sensor==DEV_FORCE);
+    key^=u_hash(A.curve+(A.sensor==DEV_FORCE),sizeof(Response));
     key^=u_hash((float[]){A.tilt,pen_angle(A.lean),pen_angle(A.twist)},12)^u_hash(&curve,sizeof curve)^UH(u_masking(tool),A.stab,A.taper,A.pixelperfect);
   }
   for (int i=j;i<(live?4:LEN(cache));i++) {
