@@ -1,9 +1,10 @@
 static int rb_room(R r) { return MAX(0,(int)((r.x1-r.x0)/ui.k)); }
-static void rb_sep(R *r) {
-  R q=u_mid(u_cut(r,'l',11),2,17);
+static void rb_line(R r) {
+  R q=u_mid(r,2,17);
   u_box(q,0,0xbaffffff,0x91ffffff,0),q.x1=q.x0+ui.lw;
   u_box(q,0,HX(0xc3d6e7),HX(0x9bb7d1),0);
 }
+static void rb_sep(R *r) { rb_line(u_cut(r,'l',11)); }
 static R rb_cut(R *r,int w) {
   R q=u_cut(r,'l',w);u_cut(r,'l',ui.big?5:4);
   return q;
@@ -15,23 +16,46 @@ static int rb_cmd(R q,int c,const char *label) {
   return u_tip(f,u_f(u_keys[c]?"%s    %s":"%s",u_label(c),u_chord(c)));
 }
 static int rb_label(const char *s) { return (int)ceilf(u_tw(s,ui.em)/ui.k)+(ui.big?45:32); }
+static int rb_split(int c) {
+  switch(c) {
+    case UC_CROP:case UC_FILL:case UC_COPY:case UC_DELETE:case UC_FRONT:
+    case UC_ALEFT:case UC_ATOP:case UC_DISTH:case UC_PATHJOIN:case UC_PMSET:
+    case UC_PPREV:case UC_PSLICE:case UC_PMRASTER:case UC_RULER:case UC_ALL:
+    case UC_SMOOTH:case UC_OUTLINE:case UC_PMNEW:return 1;
+  }
+  return 0;
+}
+static void rb_menu(R q,int c,const int *a,int n) {
+  u_custom(c,a,n),ui.pr=q,u_cx.ribbon=1;
+}
+static int rb_unit(R r) { return DP(ui.big?(rb_room(r)<126?38:42):27); }
 static void rb_actions(R r,const int *a,int n,const char *const *labels,int m) {
-  int w=ui.big?(rb_room(r)<126?38:42):27,cap=MIN(10,(rb_room(r)+2)/w);
-  if(!cap)return;
-  int count=MIN(n,cap);
-  if(ui.big && count<n && count>=5 && m && labels[0] && rb_room(r)-count*w<rb_label(labels[0])-w)count--;
-  int more=count<n,pad=rb_room(r)-count*w;
-  FR(i,count-more) {
-    int extra=i<m && labels[i]?rb_label(labels[i])-w:0;
+  int room=r.x1-r.x0,w=rb_unit(r);
+  int count=MIN(n,room/w);
+  if(count<1)return;
+  int more=count<n,pad=room-count*w,groups=0;
+  count-=more;
+  for(int i=1;i<count;i++)groups+=rb_split(a[i]);
+  int first=m?DP(rb_label(labels[0]))-w:0;
+  int gap=groups?MIN(DP(11),(pad-(pad>=first+groups*DP(4)?first:0))/groups):0;
+  pad-=gap*groups;
+  FR(i,count) {
+    if(i && rb_split(a[i])) {
+      R g=r;g.x1=r.x0+=gap;
+      rb_line(g);
+    }
+    const char *name=i<m?labels[i]:u_label(a[i]);
+    int extra=pad?DP(rb_label(name))-w:0;
     if(extra>pad)extra=pad=0;
-    R q=u_cut(&r,'l',w+extra);
-    if(rb_cmd(q,a[i],extra?labels[i]:0)&W_RIGHT)u_custom(a[i],a,n),ui.pr=q;
+    R q=r;q.x1=r.x0+=w+extra;
+    if(rb_cmd(q,a[i],extra?name:0)&W_RIGHT)rb_menu(q,a[i],a,n);
     pad-=extra;
   }
   if(more) {
-    R q=u_cut(&r,'l',w);
-    if(u_tip(u_btn(q,I_MENU,0,FLAT),"More actions")&(W_DOWN|W_RIGHT))
-      u_custom(a[0],a,n),ui.pr=q;
+    r.x1=r.x0+w;
+    int f=u_tip(u_btn(r,I_MENU,0,FLAT),ui.big?"More actions":"More actions    Right-click for all");
+    if(f&W_DOWN)rb_menu(r,a[count],a+count,n-count);
+    if(f&W_RIGHT)rb_menu(r,a[0],a,n);
   }
 }
 #define RB_ACT(r,list,...) do{const char *l_[]={__VA_ARGS__};rb_actions(r,list,LEN(list),l_,LEN(l_));}while(0)
@@ -56,19 +80,19 @@ static void rb_settings(R q,int id,const char *tip) {
 static void rb_multi(R r,int paths) {
   static const int all[]={UC_GROUP,UC_ALEFT,UC_ACENT,UC_ARIGHT,UC_ATOP,UC_AMID,UC_ABOT,UC_DISTH,UC_DISTV,UC_FRONT,UC_BACK,UC_SYM,UC_COPY,UC_CUT,UC_PASTE,UC_DELETE,UC_NONE};
   static const int shapes[]={UC_GROUP,UC_UNION,UC_PUNCH,UC_SECT,UC_PATHXOR,UC_ALEFT,UC_ACENT,UC_ARIGHT,UC_ATOP,UC_AMID,UC_ABOT,UC_DISTH,UC_DISTV,UC_PATHJOIN,UC_PATHCOMPOUND,UC_PMSET,UC_LINEDLG,UC_FRONT,UC_BACK,UC_COPY,UC_CUT,UC_PASTE,UC_DELETE,UC_NONE};
-  if(paths)RB_ACT(r,shapes,"Group","Union","Subtract","Intersect");
+  if(paths)RB_ACT(r,shapes,"Group","Union","Subtract","Intersect","Exclude","Left","Centre","Right","Top","Middle","Bottom");
   else RB_ACT(r,all,"Group","Left","Centre","Right","Top","Middle","Bottom");
 }
 static void rb_text(R r,Shape *s,int multi) {
   int live=F.live==T_TEXT,button=ui.big?(rb_room(r)<350?38:42):27;
-  static const int edit[]={UC_COPY,UC_PASTE,UC_CUT,UC_ALL};
+  static const int edit[]={UC_COPY,UC_CUT,UC_PASTE,UC_ALL};
   static const int text[]={UC_FRONT,UC_BACK,UC_COPY,UC_CUT,UC_PASTE,UC_SYM,UC_BREAK,UC_EFFECTS,UC_DELETE,UC_NONE};
   if((live || (s&&!multi)) && rb_room(r)>=button*3) {
     const char *label=rb_room(r)>=(ui.big?425:335)?live?"Done":"Edit":0;
     R q=rb_cut(&r,label?rb_label(label):button);
     int hit=u_tip(u_btn(q,live?I_CHECK:T_TEXT,label,live?ON:FLAT),live?"Finish text    Ctrl+Enter":"Edit text on the canvas");
     if(hit&W_CLICK) { if(live)f_finish();else u_textedit(s);return; }
-    if(hit&W_RIGHT) { if(live)u_custom(UC_ALL,edit,LEN(edit));else u_custom(UC_COPY,text,LEN(text));ui.pr=q; }
+    if(hit&W_RIGHT) { if(live)rb_menu(q,UC_ALL,edit,LEN(edit));else rb_menu(q,UC_COPY,text,LEN(text)); }
   }
   int reserve=button+((live || s)?button:0);
   if(live && rb_room(r)>=button*4+42)reserve=button*4;
@@ -84,14 +108,19 @@ static void rb_text(R r,Shape *s,int multi) {
   if(rb_room(r)-reserve>=(ui.big?149:109))u_typestrip(rb_cut(&r,ui.big?144:104));
   if(rb_room(r)-reserve>=(ui.big?119:84) && u_alignbtn(rb_cut(&r,ui.big?114:79)))F.co=0,u_restyle(FS_ALIGN);
   if(rb_room(r)+2>=reserve)rb_settings(u_cut(&r,'l',button),DK_OPTIONS,"Text settings");
-  if(live)RB_ACT(r,edit,"Copy","Paste","Cut","Select all");
+  if(live)RB_ACT(r,edit,"Copy","Cut","Paste","Select all");
   else if(multi)rb_multi(r,0);
   else if(s)RB_ACT(r,text,"To front","To back","Copy","Cut","Paste");
 }
 static void rb_type(R r) { rb_text(r,0,0); }
 static void rb_selection(R r) {
-  static const int a[]={UC_NONE,UC_REFINE,UC_CROP,UC_XFORM,UC_FILL,UC_INVERT,UC_GROW,UC_SHRINK,UC_COPY,UC_CUT,UC_MSET,UC_DELETE};
-  RB_ACT(r,a,"Deselect","Refine","Crop","Transform","Fill","Invert");
+  static const int a[]={UC_NONE,UC_REFINE,UC_INVERT,UC_GROW,UC_SHRINK,UC_CROP,UC_XFORM,UC_FILL,UC_MSET,UC_COPY,UC_CUT,UC_DELETE};
+  if(r.x1-r.x0<LEN(a)*rb_unit(r)) {
+    static const int small[]={UC_NONE,UC_INVERT,UC_CROP,UC_XFORM,UC_FILL,UC_COPY,UC_CUT,UC_DELETE,UC_REFINE,UC_GROW,UC_SHRINK,UC_MSET};
+    RB_ACT(r,small,"Deselect");
+    return;
+  }
+  RB_ACT(r,a,"Deselect","Refine","Invert","Expand","Contract","Crop","Transform","Fill","Mask","Copy","Cut","Delete");
 }
 static void rb_ink(R *r,int fill) {
   static const char *const kinds[]={"None","Solid","Linear gradient","Radial gradient"};
@@ -132,7 +161,7 @@ static void rb_pathmask(R r) {
     }
   }
   static const int a[]={UC_PMINVERT,UC_PMTOGGLE,UC_PMSELECT,UC_PMRASTER,UC_PMAPPLY,UC_PMDROP};
-  RB_ACT(r,a,"Invert","Disable");
+  RB_ACT(r,a,"Invert","Disable","Select","Pixel mask","Apply","Remove");
 }
 static void rb_objects(R r,int tool,Shape *s) {
   int n=0,kind=s?s->kind:-1,button=ui.big?38:27;
@@ -158,7 +187,7 @@ static void rb_objects(R r,int tool,Shape *s) {
       R q=rb_cut(&r,label?rb_label("Edit"):button);
       int f=u_tip(u_btn(q,I_LIB,label?"Edit":0,0),"Edit symbol contents");
       if(f&W_CLICK)return sym_edit(s->sym);
-      if(f&W_RIGHT)u_custom(UC_BREAK,a,LEN(a)),ui.pr=q;
+      if(f&W_RIGHT)rb_menu(q,UC_BREAK,a,LEN(a));
     }
     if(rb_room(r)>=2*button)rb_settings(u_cut(&r,'l',button),DK_PROPS,"Symbol properties");
     RB_ACT(r,a,"Break apart","To front","Forward","Back","To back");
@@ -196,12 +225,27 @@ static void rb_brush(R r,int t) {
   Brush *b=tool_brush(t);
   if(PIXMODE && b->pixel) {
     static const int a[]={UC_PPERF,UC_PWRAP,UC_PINK,UC_PGRID,UC_PPREV,UC_PNEXT,UC_PMAP,UC_PSLICE,UC_PSHEET};
-    RB_ACT(r,a,"Pixel perfect","Wrap","Palette","Grid");
+    if(rb_room(r)>=365)u_bsize(rb_cut(&r,106),b,1),rb_sep(&r);
+    RB_ACT(r,a,"Pixel perfect","Wrap","Palette","Grid","Previous","Next","Map colours","Slice","Sprite sheet");
     return;
   }
   if(u_sampling(t) && rb_room(r)>=102) {
     if(u_tip(u_btn(rb_cut(&r,99),I_SOURCE,A.source_set?"Resample":"Set source",A.source_set?FLAT:ON),"Choose a source point    Alt+click")&W_CLICK)A.source_set=0;
   }
+  if(t<=T_ERASER && rb_room(r)>=604) {
+    const char *name=*b->name?b->name:u_tools[t].name;
+    R q=rb_cut(&r,134);
+    int f=u_tip(u_btn(q,-1,0,0),u_f("%s    Browse brushes",name));
+    u_icon(u_cut(&q,'l',25),t,0),u_iconx(u_cut(&q,'r',17),I_DOWN,HX(DIM),0),u_text(q,name,0,TXT);
+    if(f&W_CLICK)u_fly(LB_BRUSH);
+    if(f&W_RIGHT)u_actionmenu(UC_N+t);
+  }
+  if(rb_room(r)>=96)u_bsize(rb_cut(&r,MIN(118,rb_room(r)-4)),b,1);
+  if(rb_room(r)>=105) {
+    float v=b->dens*100;
+    if(u_slide(rb_cut(&r,106),0,&v,0,100,"Density %.0f%%",1))b->dens=v*.01f;
+  }
+  if(rb_room(r)>=120)rb_sep(&r);
   if((BP&TB(t)) && rb_room(r)>=105) {
     int n=u_groupcombo(rb_cut(&r,MIN(rb_room(r),114)),u_blends,u_mixgroups,B_PASS,b->mode);
     if(n>=0)b->mode=n;
@@ -217,7 +261,10 @@ static void rb_brush(R r,int t) {
     if(ui.hot==ui.id)u_tip(W_HOT,"Edge hardness");
   }
   if(rb_room(r)>=28)u_symbtn(rb_cut(&r,27));
-  if(rb_room(r)>=74 && u_check(rb_cut(&r,72),"Pixel",b->pixel))b->pixel^=1;
+  if(rb_room(r)>=74 && u_check(rb_cut(&r,72),"Pixel",b->pixel)) {
+    b->pixel^=1;
+    if(b->pixel)b->size=MAX(1,roundf(b->size));
+  }
 }
 static void rb_gradient(R r,Shape *s) {
   Paint *p=s?f_gpaint(s):0;
@@ -270,13 +317,13 @@ static void rb_tools(R r) {
   else if(u_lineable(t)||t==T_WIDTH || (VEC && t==T_BUCKET))rb_objects(r,t,0);
   else if(t==T_HAND || t==T_ROTATE || t==T_ZOOM) {
     static const int a[]={UC_Z100,UC_VLEFT,UC_VRIGHT,UC_RULER,UC_SNAP,UC_GRID};
-    RB_ACT(r,a,"Actual pixels","Left","Right","Rulers");
+    RB_ACT(r,a,"Actual pixels","Left","Right","Rulers","Snap","Pixel grid");
   } else if(t==T_PICK) {
     static const int a[]={UC_SWAP,UC_LCOLOR,UC_LGRAD};
     RB_ACT(r,a,"Swap","Swatches","Gradients");
   } else {
     static const int a[]={UC_LDUP,UC_LFLIPH,UC_LFLIPV,UC_MSET,UC_PMNEW,UC_EFFECTS};
-    RB_ACT(r,a,"Duplicate","Flip horizontal","Flip vertical");
+    RB_ACT(r,a,"Duplicate","Flip horizontal","Flip vertical","Mask","Path mask","Layer style");
   }
 }
 #undef RB_ACT
@@ -290,10 +337,11 @@ static void u_quick(R r) {
   R q=u_cut(&r,'r',wide?85:27);
   if(u_tip(u_btn(q,I_FILM,wide?"Timeline":0,u_istime()?ON:FLAT),u_f("Show or hide animation    %s",u_chord(UC_PTIME)))&W_CLICK)u_timeline();
   r.x1-=DP(5);
+  int spare=r.x1-r.x0-6*DP(26)-3*DP(11)-DP(50)-12*DP(27);
   static const int common[]={UC_NEW,UC_OPEN,UC_SAVE,UC_EXPORT,-1,UC_UNDO,UC_REDO,-1,UC_ZOUT,-2,UC_ZIN,UC_ZFIT};
   FR(i,LEN(common)) {
     int c=common[i];
-    if(w<825 && (c==UC_EXPORT || c==UC_ZOUT || c==UC_ZIN))continue;
+    if(spare<5*DP(26) && (c==UC_EXPORT || c==UC_ZOUT || c==UC_ZIN))continue;
     if(c==-1)rb_sep(&r);
     else if(c!=-2)u_cbtn(u_cut(&r,'l',26),c,FLAT);
     else {
@@ -303,15 +351,16 @@ static void u_quick(R r) {
       u_skin(a,f&W_HOT?1:5),u_text(a,u_f(ui.z<.1f?"%.1f%%":"%.0f%%",ui.z*100),1,TXT);
     }
   }
-  if(w>=825) {
+  if(spare>=2*DP(26)) {
     if(!BASIC && wide)u_cbtn(u_cut(&r,'l',26),UC_VLEFT,FLAT);
     int angle=!BASIC && wide;
-    int f=u_tip(u_btn(u_cut(&r,'l',angle?58:79),T_ROTATE,angle?u_f("%.0f\302\260",ui.rot*57.29578f):"Upright",ui.rot?0:FLAT),u_f("Reset rotation    %s",u_chord(UC_VZERO)));
+    int label=spare>=5*DP(26)+DP(53);
+    int f=u_tip(u_btn(u_cut(&r,'l',angle?58:label?79:26),T_ROTATE,angle?u_f("%.0f\302\260",ui.rot*57.29578f):label?"Upright":0,ui.rot?0:FLAT),u_f("Reset rotation    %s",u_chord(UC_VZERO)));
     if(f&W_CLICK)ui.cmd=UC_VZERO+1;
     if(f&W_RIGHT)u_actionmenu(UC_VZERO);
     if(angle)u_cbtn(u_cut(&r,'l',26),UC_VRIGHT,FLAT);
   }
-  if(w>=700)u_cbtn(u_cut(&r,'l',26),UC_VFLIP,FLAT);
+  if(spare>=DP(26))u_cbtn(u_cut(&r,'l',26),UC_VFLIP,FLAT);
   if(!BASIC && wide)u_cbtn(u_cut(&r,'l',26),UC_SNAP,FLAT),u_cbtn(u_cut(&r,'l',26),UC_GRID,FLAT);
   rb_sep(&r);
   if(F.live==T_TEXT)return rb_type(r);

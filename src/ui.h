@@ -1733,12 +1733,13 @@ static void u_tool(int t) {
   ui.wake = 1;
 }
 enum { CX_OPTIONS=UC_N+T_N, CX_BIND, CX_DEFAULT, CX_PICK, CX_TEXTCOPY, CX_TEXTCUT, CX_TEXTPASTE, CX_TEXTALL, CX_CLEAR, CX_SOURCE, CX_DISMISS, CX_BRUSH, CX_PIN };
-static struct { int focus,n,id[24]; } u_cx;
+static struct { int focus,n,id[24],ribbon; } u_cx;
+static int rb_split(int);
 static void u_context(int menu, int mask) {
   ui.pop=1, ui.pm=menu, ui.pid=-mask, ui.pinit=1, ui.pr=(R){(int)ui.x,(int)ui.y,(int)ui.x,(int)ui.y};
 }
 static void u_custom(int focus, const int *v, int n) {
-  u_context(0,0), ui.pop=4, u_cx.focus=focus, u_cx.n=0, ui.wake=1;
+  u_context(0,0), ui.pop=4, u_cx.focus=focus, u_cx.n=u_cx.ribbon=0, ui.wake=1;
   FR(i,n) if (v[i]>=0 && u_cx.n<LEN(u_cx.id)) u_cx.id[u_cx.n++]=v[i];
 }
 #define U_MENU(focus,...) u_custom(focus,(int[]){__VA_ARGS__},sizeof((int[]){__VA_ARGS__})/sizeof(int))
@@ -4475,6 +4476,7 @@ static void u_mbuild(int d, MenuRow branch) {
       p->cap=k;
     }
     int sep = p->n && (ui.pop==1 ? *u_cmds[i].label=='-' : ui.pop==4 && (i==CX_BIND || i==CX_TEXTALL || i==UC_ZFIT || i==UC_LNEW || i==UC_CUT || i==UC_ALL || i==UC_SCOPY || i==UC_FXBEVEL));
+    if(ui.pop==4 && u_cx.ribbon)sep=p->n && rb_split(i);
     if(extra)sep=i==UC_F_HUE || i==UC_ADJUST;
     if(window && !d)sep=i==UC_PCOLOR || i==UC_PLEFT || i==UC_PNAV || i==UC_LBRUSH || i==UC_AUTO || i==UC_RESET;
     if(ui.pop==2&&ui.pid==-6)sep=dk_sep(i);
