@@ -9,6 +9,8 @@ static int fx_curvevalid(const ToneCurve *c) {
 }
 static int fx_datavalid(const Adjust *a) {
   const Tone *t=&a->data;
+  if(a->kind==F_SHEAR)return fx_curvevalid(t->curve);
+  if(a->kind==F_CUSTOM) { FR(i,25)if(!(fabsf(t->weights[i])<=999))return 0; }
   if(a->kind==F_CURVES) { FR(i,4)if(!fx_curvevalid(t->curve+i))return 0; }
   if(a->kind==F_SELCOLOR) { FR(i,9)FR(j,4)if(abs(t->ink[i][j])>100)return 0; }
   if(a->kind==F_MIXER) { FR(i,4)FR(j,4)if(abs(t->m[i][j])>200)return 0; }
@@ -73,7 +75,8 @@ static F4 fx_selective(F4 t,const Tone *d,int relative) {
 static int fx_kernel(Fx s,float a,float b,float c) {
   int n=0,edge=roundf(c*2),dx[25],dy[25];
   float sum=0,weights[25];
-  FR(i,25)if(fx_weights[i])dx[n]=i%5-2,dy[n]=i/5-2,sum+=weights[n++]=fx_weights[i];
+  const float *m=s.q->data.weights;
+  FR(i,25)if(m[i])dx[n]=i%5-2,dy[n]=i/5-2,sum+=weights[n++]=m[i];
   float div=a?999*a:sum?sum:1;
   div=1/div;
   u32 *src=r_dup(s.p,(size_t)s.w*s.h*4);

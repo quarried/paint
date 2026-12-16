@@ -96,8 +96,8 @@ static int vp_clip(void) {
   Surf t=r_surf(b.x1-b.x0,b.y1-b.y0);
   if(!t.p)return toast("Not enough memory for the copied picture"),0;
   M m=r_cb.m;m.e-=b.x0,m.f-=b.y0;
-  r_draw(r_cb.c,m,1,&t,r_cb.fx,r_cb.nfx);
-  vp.clip=t,vp.levels[0]=(Fx){t.w,t.h,t.p},vp.nlevels=1;
+  cel_draw(r_cb.c,m,1,&t);
+  vp.clip=t,vp.levels[0]=(Fx){t.w,t.h,.p=t.p},vp.nlevels=1;
   while(vp.nlevels<LEN(vp.levels)) {
     Fx src=vp.levels[vp.nlevels-1];
     if(src.w<4 || src.h<4)break;
@@ -105,7 +105,7 @@ static int vp_clip(void) {
     u32 *pixels=malloc((size_t)w*h*4);
     if(!pixels)break;
     FR(j,h)FR(i,w)pixels[j*w+i]=r_out(fx_offset(src,2*i,2*j,.5f,.5f));
-    vp.levels[vp.nlevels++]=(Fx){w,h,pixels};
+    vp.levels[vp.nlevels++]=(Fx){w,h,.p=pixels};
   }
   return 1;
 }

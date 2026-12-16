@@ -73,7 +73,7 @@ static int pt_matrix(M m) {
   return fabsf(m.a)+fabsf(m.b)+fabsf(m.c)+fabsf(m.d)<=256 && fabsf(m.e)+fabsf(m.f)<=1e6f && fabsf(m.a*m.d-m.b*m.c)>.000001f;
 }
 static void pt_write(Buf *b,const Layer *l) {
-  if(l->kind!=L_VECTOR || l->nk!=1 || !l->k->c || l->k->c->ns!=1 || l->k->alpha!=1 || l->nfx)return;
+  if(l->kind!=L_VECTOR || l->nk!=1 || !l->k->c || l->k->c->ns!=1 || l->k->alpha!=1 || fx_active(l))return;
   const Shape *s=l->k->c->s;
   if(s->kind!=S_TEXT || s->curve || s->type.word || s->type.bend || s->type.indent || s->line.kind || s->fill.kind!=P_SOLID ||
     s->alpha!=1 || s->tint>>24 || s->blur || s->glow || s->shadow || !*t_str(s))return;

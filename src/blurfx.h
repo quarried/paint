@@ -25,7 +25,7 @@ static int bf_focus(int k,Fx s,int left,int top,float a,float b,float c) {
   u16 *map=box?0:malloc((size_t)w*h*sizeof *map);
   if(!buf || (!box && !map))return free(buf),free(map),0;
   if(map) {
-    float co=cosf(c*3.14159265f),si=sinf(c*3.14159265f),cx=blur_center.x*D.w-.5f-left,cy=blur_center.y*D.h-.5f-top;
+    float co=cosf(c*3.14159265f),si=sinf(c*3.14159265f),cx=s.q->point.x*D.w-.5f-left,cy=s.q->point.y*D.h-.5f-top;
     float span=MAX(1,fabsf(co)*D.w+fabsf(si)*D.h),unit=2.f/MIN(D.w,D.h),ratio=exp2f(c);
     FR(y,h)FR(x,w) {
       float u=x-cx,v=y-cy,z;

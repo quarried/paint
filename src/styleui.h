@@ -1,25 +1,81 @@
 static LayerStyle su_clip;
 static int su_copied;
 static struct { int page,tab,colour,stop,drag; } su;
-static const char *const su_names[]={"Drop shadow","Outer glow","Pattern overlay","Gradient overlay","Colour overlay","Satin","Inner glow","Inner shadow","Bevel and emboss","Stroke","Blending options"};
-static const char *const su_groups[]={"Shadows","Light","Overlays","Overlays","Overlays","Surface","Light","Shadows","Surface",0,0};
-static void su_copy(void) {
-  const LayerStyle *p=ui.dlg==DLG_STYLE?&ls_stage.style:LY.style;
-  if(p)su_clip=*p,su_copied=1,toast("Layer style copied");
+static const char *const su_names[]={"Drop shadow","Outer glow","Pattern overlay","Gradient overlay","Colour overlay","Satin","Inner glow","Inner shadow","Bevel and emboss","Stroke","All effects","Blend if"};
+static const char *const su_groups[]={"Shadows","Light","Overlays","Overlays","Overlays","Surface","Light","Shadows","Surface",0,0,0};
+static int su_count(void) {
+  int n=0;
+  FR(i,LS_N)n+=!!ls_stage.style.e[i].on;
+  return n;
 }
-static void su_apply(const LayerStyle *p) {
-  if(LY.lock)return;
+static void su_pages(R *c) {
+  int filters=ui.dlg==DLG_FILT && fx_stage.on,next=filters;
+  R row=u_cut(c,'t',ui.big?(u_fshort()?34:38):24);
+  u_cut(c,'t',4);
+  FR(i,2) {
+    int on=i==filters,n=i?fx_stage.n:su_count();
+    const char *name=i?"Filters":"Effects";
+    R q=u_col(row,i,2,0);
+    int f=u_tip(u_wid(q),on?(i?"Add, reorder and adjust filters on this layer":"Edit layer effects, fill opacity and blending ranges"):
+      i?"Switch to layer filters    Tab":"Switch to layer effects    Tab");
+    if(f&W_CLICK)next=i;
+    u_tabskin(q,on?5:f&W_HOT?1:6,!i);
+    int icon=ui.big?32:26,badge=ui.big?28:24;
+    int label=u_tw(name,ui.em)+DP(6);
+    if(q.x1-q.x0<label+DP(icon+badge+6))badge=0;
+    q=u_mid(q,icon+badge+label/ui.k,(q.y1-q.y0)/ui.k);
+    u_icon(u_cut(&q,'l',icon),i?I_GALLERY:I_LSTYLE,0);
+    if(badge) {
+      R b=u_mid(u_cut(&q,'r',badge),badge-2,ui.big?21:16);
+      u_box(b,3,HX(on?0xd7ebff:0xe9f1f8),HX(on?0xf1f9ff:0xf5faff),HX(on?0x93bddf:0xb8cbdc));
+      u_text(b,u_f("%d",n),1,on?0x134777:DIM);
+    }
+    u_text(q,name,0,on?0x123957:0x294964);
+  }
+  if(next!=filters)ui.hot=ui.act=0,u_fxpage(next);
+}
+static Adjust su_stack[FX_LIMIT];
+static int su_nfx;
+static int su_empty(const LayerStyle *p) {
   LayerStyle def=ls_default();
-  if(p && !memcmp(p,&def,sizeof def))p=0;
-  if(p?LY.style&&!memcmp(p,LY.style,sizeof *p):!LY.style)return;
-  undo_push(),ls_set(&LY,p),dirty_all();
+  return !p || !memcmp(p,&def,sizeof def);
 }
-static void su_paste(void) { if(su_copied)su_apply(&su_clip); }
-static void su_clear(void) { su_apply(0); }
+static void su_copy(void) {
+  int stage=fx_stage.on;
+  if(stage && u_missing())return toast(u_missing());
+  const LayerStyle *s=stage?&ls_stage.style:LY.style;
+  fx_release(su_stack,su_nfx);
+  su_clip=s?*s:ls_default(),su_copied=1,su_nfx=stage?fx_stage.n:LY.nfx;
+  fx_copy(su_stack,stage?fx_stage.fx:LY.fx,su_nfx);
+  toast("Layer style copied");
+}
+static int su_apply(const LayerStyle *s,const Adjust *fx,int n) {
+  if(LY.lock)return 0;
+  if(su_empty(s))s=0;
+  if((s?LY.style&&!memcmp(s,LY.style,sizeof *s):!LY.style) && n==LY.nfx && (!n || !memcmp(fx,LY.fx,n*sizeof *fx)))return 1;
+  if(!uf_ready(fx,n))return 0;
+  Doc back;
+  if(!r_start(&back))return 0;
+  LayerStyle *p=r_dup(s,s?sizeof *s:0);
+  Adjust *q=fx_dup(fx,n);
+  if((s && !p) || (n && !q))io_limit();
+  free(LY.style),fx_free(LY.fx,LY.nfx);
+  LY.style=p,LY.fx=q,LY.nfx=q?n:0;
+  return r_finish(back);
+}
 static void su_preview(void) {
-  ls_stage.layer=ui.dv[0]?&LY:0;
-  dirty_all();
+  ls_stage.empty=su_empty(&ls_stage.style);
+  ls_stage.layer=fx_stage.layer=ui.dv[0]?&LY:0;
+  fx_stage.failed=0,r_damage(CANVAS);
 }
+static void su_paste(void) {
+  if(!su_copied)return;
+  if(!fx_stage.on){su_apply(&su_clip,su_stack,su_nfx);return;}
+  ls_stage.style=su_clip;
+  fx_release(fx_stage.fx,fx_stage.n),fx_stage.n=su_nfx;
+  fx_copy(fx_stage.fx,su_stack,su_nfx),fx_stage.at=MAX(0,su_nfx-1),su_preview();
+}
+static void su_clear(void) { su_apply(0,0,0); }
 static void su_page(int page) {
   su.page=page,su.tab=su.colour=su.stop=ui.edit=0,u_sc[8].off=0;
 }
@@ -28,12 +84,30 @@ static void su_open(int arg) {
   int k=LS_N;
   FR(i,LS_N)if(ls_stage.style.e[i].on)k=i;
   if(arg>0 && arg<=LS_N)k=arg-1,ls_stage.style.e[k].on=1,ls_stage.style.mute=0;
-  su_page(k),ui.dv[0]=1,ui.dv[3]=0,su_preview();
+  fx_stage.on=1,fx_stage.at=MAX(0,LY.nfx-1),fx_stage.rev=D.rev;
+  fx_stage.n=LY.nfx,fx_copy(fx_stage.fx,LY.fx,LY.nfx);
+  su_page(k),ui.dv[0]=1,ui.dv[3]=ui.dv[7]=0,ui.fk=F_HUE,su_preview();
 }
-static void su_close(int ok) {
-  ls_stage.layer=0;
-  if(ok)su_apply(&ls_stage.style);
-  dirty_all();
+static int su_close(int ok) {
+  if(!fx_stage.on)return 1;
+  if(ok && D.rev==fx_stage.rev) {
+    const char *why=u_missing();
+    if(why)return toast(why),0;
+    int changed=fx_stage.n && (fx_stage.n!=LY.nfx || memcmp(fx_stage.fx,LY.fx,fx_stage.n*sizeof(Adjust)));
+    if(!su_apply(&ls_stage.style,fx_stage.fx,fx_stage.n))return su_preview(),0;
+    if(changed) {
+      Adjust *a=fx_stage.fx+fx_stage.at;
+      fx_unref(uf_last.asset),uf_last=*a,uf_last.mask=0,fx_ref(a->asset);
+      u_flast=a->kind,fg_remember(a->kind);
+      if(ui.dlg==DLG_FILT || ui.dlg==DLG_STYLE) {
+        u_adjsel(fx_stage.at);
+        u_fhist[ui.fk].set=1,memcpy(u_fhist[ui.fk].v,ui.fv,sizeof ui.fv),uf_save(ui.fk);
+      }
+    }
+  }
+  ls_stage.layer=fx_stage.layer=0,fx_stage.failed=0;
+  fx_release(fx_stage.fx,fx_stage.n),fx_stage.n=fx_stage.on=fx_brush.on=0;
+  return r_damage(CANVAS),1;
 }
 static void su_byte(R *r,const char *name,u8 *v,int lo,int hi,const char *fmt) {
   int x=*v;
@@ -180,6 +254,9 @@ static void su_bevel(R *r,LayerEffect *e) {
     if(u_check(u_row(r),"Reverse direction",e->reverse))e->reverse^=1;
   }
 }
+static int su_hasgradient(int k,const LayerEffect *e) {
+  return k==LS_GRADIENT || ((k==LS_STROKE || k==LS_INNER || k==LS_OUTER) && e->paint==1);
+}
 static void su_effect(R *r,int k,LayerEffect *e) {
   static const char *const pos[]={"Outside","Inside","Centre"},*const paint[]={"Colour","Gradient","Pattern"};
   static const char *const shapes[]={"Linear","Radial","Angle","Reflected","Diamond","Shape burst"};
@@ -193,7 +270,7 @@ static void su_effect(R *r,int k,LayerEffect *e) {
     su_pattern(r,e,0),su_angle(r,e);
     return;
   }
-  if(k==LS_GRADIENT||((k==LS_STROKE||glow)&&e->paint==1)) {
+  if(su_hasgradient(k,e)) {
     su_gradient(r,e);
     if(!glow) {
       u8 *v=k==LS_STROKE?&e->shape:&e->type;
@@ -219,10 +296,9 @@ static void su_range(R *r,const char *title,u8 *lo,u8 *hi) {
   u_ramp(u_in(q,DP(4)),(u32[]){HX(0),~0u},2);
   su_byte(r,"Black",lo,0,*hi,"%.0f"),su_byte(r,"White",hi,*lo,255,"%.0f");
 }
-static const int su_icons[]={I_F_SHADOW,I_F_BLOOM,I_LGRAIN,I_LGRAD,I_LCOLOR,I_SHADES,I_F_RADIAL,I_F_VIGNETTE,I_F_EMBOSS,I_F_STROKE,I_SLIDERS};
+static const int su_icons[]={I_F_SHADOW,I_F_BLOOM,I_LGRAIN,I_LGRAD,I_LCOLOR,I_SHADES,I_F_RADIAL,I_F_VIGNETTE,I_F_EMBOSS,I_F_STROKE,I_SLIDERS,I_LGRAD};
 static void su_overview(R *r,LayerStyle *s) {
-  static const char *const tabs[]={"Effects","Blend if"},*const channel[]={"Grey","Red","Green","Blue"};
-  su_tabs(r,tabs,2);
+  static const char *const channel[]={"Grey","Red","Green","Blue"};
   su_op(r,"Fill opacity",&s->fill);
   if(su.tab) {
     SU_PICK("Channel",s->channel,channel);
@@ -286,12 +362,12 @@ static void su_panel(R c) {
   R q=u_row(&c);
   float w=ui.big?39:26;
   int n,k;
-  int compact=ui.big && c.y1-c.y0<DP(220);
+  int compact=ui.big && c.y1-c.y0<DP(344);
   if(compact) {
-    static const char *const more[]={"All effects","Aero glass","Polished gold","Neon ice","Sticker","Letterpress","Halftone","Reset section","Clear style","Copy style","Paste style"};
+    static const char *const more[]={"All effects","Aero glass","Polished gold","Neon ice","Sticker","Letterpress","Halftone","Reset section","Clear effects","Copy style","Paste style"};
     static const char *const groups[]={0,"Presets","Presets","Presets","Presets","Presets","Presets",0,0,0,0};
     R b=u_cut(&q,'r',w);
-    if(u_tip(u_btn(b,I_MENU,0,FLAT),"Presets and style actions")&W_DOWN)
+    if(u_tip(u_btn(b,I_MENU,0,FLAT),"Presets and effect actions")&W_DOWN)
       u_popup(ui.id,b,more,LEN(more)-!su_copied,-1),ui.groups=groups;
     PICKS(more,I_SLIDERS,I_F_BLOOM,I_SHADES,I_F_RADIAL,I_F_STROKE,I_F_EMBOSS,I_F_HALFTONE,I_RESET,I_TRASH,I_DUP,I_PASTE);
     n=u_picked(ui.id);
@@ -299,12 +375,12 @@ static void su_panel(R c) {
     if(n>0 && n<7)su_preset(n);
     if(n==8)su_preset(0);
     if(n==9)su_copy();
-    if(n==10)*s=su_clip,su_page(LS_N);
+    if(n==10)su_paste(),su_page(LS_N);
   } else {
     if(u_tip(u_btn(u_cut(&q,'r',w),I_TRASH,0,FLAT),"Clear all effects and blending options")&W_CLICK)su_preset(0);
-    if(u_tip(u_btn(u_cut(&q,'r',w),I_PASTE,0,su_copied?FLAT:OFF),"Paste layer style")&W_CLICK)*s=su_clip,su_page(LS_N);
+    if(u_tip(u_btn(u_cut(&q,'r',w),I_PASTE,0,su_copied?FLAT:OFF),"Paste layer style")&W_CLICK)su_paste(),su_page(LS_N);
     if(u_tip(u_btn(u_cut(&q,'r',w),I_DUP,0,FLAT),"Copy layer style")&W_CLICK)su_copy();
-    if(u_tip(u_btn(u_cut(&q,'r',w),I_SLIDERS,0,FLAT|(su.page==LS_N?ON:0)),"All effects and blending options")&W_CLICK)su_page(LS_N);
+    if(u_tip(u_btn(u_cut(&q,'r',w),I_SLIDERS,0,FLAT|(su.page==LS_N&&su.tab?ON:0)),"Blend if    Limit visibility by brightness")&W_CLICK)su_page(LS_N),su.tab=1;
     n=u_combo(q,0,presets,LEN(presets),0);
     PICKS(presets,I_LSTYLE,I_F_BLOOM,I_SHADES,I_F_RADIAL,I_F_STROKE,I_F_EMBOSS,I_F_HALFTONE);
     if(n>0)su_preset(n);
@@ -314,32 +390,41 @@ static void su_panel(R c) {
   k=su.page;
   if(n==7) {
     LayerStyle def=ls_default();
+    int tab=su.tab;
     if(k<LS_N)def.e[k].on=s->e[k].on,s->e[k]=def.e[k];
     else memcpy(s,&def,offsetof(LayerStyle,e));
-    su_page(k);
+    su_page(k),su.tab=tab;
   }
-  if(u_check(u_cut(&q,'l',ui.big?60:52),"On",k==LS_N?!s->mute:s->e[k].on)) {
+  if(k!=LS_N || su.tab) {
+    if(u_tip(u_btn(u_cut(&q,'l',w),I_LEFT,0,FLAT),"Back to all effects")&W_CLICK)su_page(LS_N),k=LS_N;
+  } else ui.id++;
+  if(u_check(u_cut(&q,'l',ui.big?52:46),"On",k==LS_N?!s->mute:s->e[k].on)) {
     if(k==LS_N)s->mute^=1;
     else s->e[k].on^=1,s->mute=0;
   }
   if(ui.hot==ui.id)u_tip(W_HOT,k==LS_N?"Toggle all layer effects":u_f("Toggle %s",su_names[k]));
-  n=u_groupcombo(q,su_names,su_groups,LEN(su_names),k);
+  n=u_groupcombo(q,su_names,su_groups,LEN(su_names),k==LS_N?k+su.tab:k);
   if(ui.pop==2 && ui.pl==su_names) {
     u_pic.n=LEN(su_names);
     FR(i,LEN(su_names))u_pic.id[i]=i<LS_N&&s->e[i].on?I_CHECK:su_icons[i];
   }
   if(n>=0) {
-    su_page(n),k=n;
+    k=MIN(n,LS_N),su_page(k),su.tab=n>LS_N;
     if(k<LS_N)s->e[k].on=1,s->mute=0;
   }
   u_cut(&c,'t',4);
   R old=ui.clip,r=u_scroll(8,c);
+  float row=ui.row;
+  int fixed=k==LS_BEVEL?41:k<LS_N && su_hasgradient(k,s->e+k)?50:0;
+  int height=(c.y1-c.y0)/ui.k+2-fixed,lines=height/34;
+  if(ui.big && lines>0)ui.row=MIN(42,height/lines-2);
   if(k==LS_N)su_overview(&r,s);
   else {
     LayerEffect original=s->e[k];
     su_effect(&r,k,s->e+k);
     if(memcmp(&original,s->e+k,sizeof original))s->e[k].on=1,s->mute=0;
   }
+  ui.row=row;
   if(c.y1-r.y0>=DP(ui.big?56:37) && !u_sc[8].off) {
     static const char *const hints[]={
       "Angle sets the light direction. Distance offsets the shadow.",
@@ -358,8 +443,7 @@ static void su_panel(R c) {
     h=u_cut(&h,'b',ui.big?48:36);
     u_box(h,2,HX(0xf5fbff),HX(0xe6f2fd),HX(0xbbd1e5));
     h.x0+=DP(8),h.x1-=DP(6);
-    int count=0;
-    FR(i,LS_N)count+=!!s->e[i].on;
+    int count=su_count();
     u_text(u_cut(&h,'t',ui.big?24:18),u_f("%s    %d effect%s%s",LY.name,count,count==1?"":"s",s->mute?" off":""),0,0x225481);
     const char *hint=k==LS_N&&su.tab?"Set the visible brightness range.":k==LS_GRADIENT&&ui.big?"Tap to add a stop. Hold it for options.":hints[k];
     u_textx(h,hint,0,HX(DIM),MIN(ui.em*.93f,ui.em*(h.x1-h.x0)/u_tw(hint,ui.em)));

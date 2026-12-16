@@ -46,8 +46,9 @@ static float mt_height(const Tip *p,float x,float y) {
 }
 static int mt_surface(Fx s,int left,int top,float scale,float relief,float angle) {
   if(!relief)return 1;
-  int id=material_pattern?material_pattern:A.bucket.pattern;
-  const Tip *p=grain_get(id?id:13);
+  int id=s.q->pattern;
+  FxAsset *t=s.q->asset;
+  const Tip *p=t?&(Tip){t->w,t->h,0,t->p}:grain_get(id?id:13);
   if(!p || !p->w || !p->h || (!p->a && !p->c))return 0;
   float co=cosf(angle),si=sinf(angle),step=1/MAX(scale,.1f);
   float d=MIN(.47f,.55f*step);
@@ -71,7 +72,7 @@ static int mt_light(int k,Fx s,int left,int top,float a,float b,float c) {
   float *buf=malloc(sizeof(float)*3*n);
   if(!buf)return 0;
   float *up=buf+1,*mid=up+n,*down=mid+n;
-  float size=MAX(1,MIN(D.w,D.h)),cx=blur_center.x*D.w,cy=blur_center.y*D.h;
+  float size=MAX(1,MIN(D.w,D.h)),cx=s.q->point.x*D.w,cy=s.q->point.y*D.h;
   float co=cosf(a*3.14159265f),si=sinf(a*3.14159265f);
   float radius=point?MAX(.01f,a*2):1,z=point?radius*.54f:.42f;
   float dx=spot?co*.42f:0,dy=spot?si*.42f:0;
@@ -168,7 +169,7 @@ static int material_filter(int k,Fx s,int left,int top,float a,float b,float c) 
   FR(j,s.h)FR(i,s.w) {
     u32 *p=s.p+j*s.w+i;
     float x=i+left+.5f,y=j+top+.5f;
-    if(k==F_JULIA)*p=mt_julia((x-blur_center.x*D.w)*zoom,(y-blur_center.y*D.h)*zoom,b,c);
+    if(k==F_JULIA)*p=mt_julia((x-s.q->point.x*D.w)*zoom,(y-s.q->point.y*D.h)*zoom,b,c);
     else if(k==F_TURBULENCE)*p=mix(fg,bg,rn_t(mt_turbulence(x*scale,y*scale,b,seed)));
     else if(*p>>24) {
       F4 z=r_in(*p);

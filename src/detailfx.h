@@ -10,7 +10,7 @@ static void dt_average(Fx s,int left,int top,float a) {
   u64 sum[4]={0};
   FR(y,s.h)for(int x=0;x<s.w;x+=TS) {
     int n=MIN(TS,s.w-x);u8 buf[TS];
-    const u8 *m=D.sel?r_cov(D.sel,left+x,top+y,n,buf):0;
+    const u8 *m=s.sel?r_cov_m(s.m,s.sel,left+x,top+y,n,buf):0;
     FR(i,n) {
       u32 p=s.p[y*s.w+x+i],w=m?m[i]:255;
       FR(j,4)sum[j]+=CH(p,j)*w;
@@ -68,7 +68,7 @@ static int dt_sharpen(Fx s,float a,float r,float noise) {
   if(!r)return 1;
   size_t size=(size_t)s.w*s.h*4;
   u32 *src=r_dup(s.p,size);
-  Fx t={s.w,s.h,malloc(size)};
+  Fx t={s.w,s.h,.p=malloc(size)};
   if(!src || !t.p)return free(src),free(t.p),0;
   u32 mask=~0u;FR(i,s.w*s.h)mask&=src[i];
   int opaque=(mask>>24)==255;

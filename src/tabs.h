@@ -185,7 +185,7 @@ static int tab_close(int i,int discard) {
     return 1;
   }
   if(!tb_room() || (i==tb_i && !tb_park(0)))return 0;
-  tb_forget(&tb_closed),tb_closed=tabs[i];
+  fx_prune(),tb_forget(&tb_closed),tb_closed=tabs[i];
   int id=tb_closed.m.id;
   memmove(tabs+i,tabs+i+1,sizeof(Tab)*(tb_n-i-1));tabs[--tb_n]=(Tab){0};
   if(!tb_n) {

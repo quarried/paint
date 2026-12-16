@@ -1469,10 +1469,11 @@ static int lib_palette(const Color **s) {
   if (s) *s=L.color+p->first;
   return p->n;
 }
-static struct { const Color *c; int n,rev,axis,*order; u32 *key; u16 *index; } l_map;
+static struct { const Color *c; const u32 *p; int n,axis,*order; u32 rev; u32 *key; u16 *index; } l_map;
+static u32 l_mapcol(int i) { return l_map.p?l_map.p[i]:l_map.c[i].c; }
 static int l_compare(const void *x,const void *y) {
   int i=*(const int *)x,j=*(const int *)y;
-  int a=CH(l_map.c[i].c,l_map.axis),b=CH(l_map.c[j].c,l_map.axis);
+  int a=CH(l_mapcol(i),l_map.axis),b=CH(l_mapcol(j),l_map.axis);
   return a!=b?a-b:i-j;
 }
 static void l_split(int *a,int n,int axis) {
@@ -1484,7 +1485,7 @@ static void l_split(int *a,int n,int axis) {
 static int l_near(const int *a,int n,u32 c,int axis,int *best,int pick) {
   static const int w[]={3,6,2};
   while (n) {
-    int m=n<=8?0:n/2, id=a[m]; u32 p=l_map.c[id].c;
+    int m=n<=8?0:n/2, id=a[m]; u32 p=l_mapcol(id);
     int r=(int)CH(c,0)-(int)CH(p,0),g=(int)CH(c,1)-(int)CH(p,1),b=(int)CH(c,2)-(int)CH(p,2);
     int d=3*r*r+6*g*g+2*b*b;
     if (d<*best || (d==*best && id<pick)) *best=d,pick=id;
@@ -1497,19 +1498,18 @@ static int l_near(const int *a,int n,u32 c,int axis,int *best,int pick) {
   }
   return pick;
 }
-static int lib_nearest(u32 c) {
-  const Color *s; int n=lib_palette(&s);
-  if (s!=l_map.c || n!=l_map.n || l_map.rev!=l_colorrev) {
+static int l_lookup(u32 c,const Color *s,const u32 *pal,int n,u32 rev) {
+  if(s!=l_map.c || pal!=l_map.p || n!=l_map.n || l_map.rev!=rev) {
     if ((!l_map.key && !(l_map.key=malloc(4096*4))) || (!l_map.index && !(l_map.index=malloc(4096*2))) ||
         !resize_array(&l_map.order,n,sizeof(int))) {
       int best=1<<30,id=0;
       FR(i,n) {
-        u32 p=s[i].c; int r=(int)CH(c,0)-(int)CH(p,0),g=(int)CH(c,1)-(int)CH(p,1),b=(int)CH(c,2)-(int)CH(p,2);
+        u32 p=pal?pal[i]:s[i].c; int r=(int)CH(c,0)-(int)CH(p,0),g=(int)CH(c,1)-(int)CH(p,1),b=(int)CH(c,2)-(int)CH(p,2);
         int d=3*r*r+6*g*g+2*b*b; if (d<best) best=d,id=i;
       }
       return id;
     }
-    l_map.c=s,l_map.n=n,l_map.rev=l_colorrev;
+    l_map.c=s,l_map.p=pal,l_map.n=n,l_map.rev=rev;
     memset(l_map.key,0,4096*4);
     FR(i,n) l_map.order[i]=i;
     l_split(l_map.order,n,1);
@@ -1522,6 +1522,8 @@ static int lib_nearest(u32 c) {
   }
   return l_map.index[h];
 }
+static int lib_nearest(u32 c) { const Color *s;int n=lib_palette(&s);return l_lookup(c,s,0,n,l_colorrev); }
+static int lib_fixed(const FxAsset *p,u32 c) { return l_lookup(c,0,p->p,p->w,p->serial); }
 static u32 lib_shade(u32 c,int steps) {
   const Color *s; int n=lib_palette(&s),i=lib_nearest(c);
   return s[CL(i+CL(steps,-n,n),0,n-1)].c;

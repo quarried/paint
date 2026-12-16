@@ -102,7 +102,7 @@ static int print_filter(int k,Fx s,int left,int top,float a,float b,float c) {
   if(textured&&(!grain||grain->w<2||!grain->a))return 0;
   int direct=k==F_HALFPAT||k==F_DARKSTROKES||k==F_RETICULATION;
   size_t bytes=(size_t)w*h*4;
-  Fx q={w,h,direct?s.p:k==F_PLASTER||k==F_UNDERPAINT?malloc(bytes):r_dup(s.p,bytes)};
+  Fx q={w,h,.p=direct?s.p:k==F_PLASTER||k==F_UNDERPAINT?malloc(bytes):r_dup(s.p,bytes)};
   if(!q.p)return 0;
   if(k==F_PLASTER)FR(i,w*h) {
     F4 z=r_in(s.p[i]);

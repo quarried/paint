@@ -73,7 +73,9 @@ static int p_layer_data(Buf *b, int big, int alpha) {
   put(b, 0, (inner - b->n) & 3);
   return b->cap >= 0;
 }
+static int p_psd(Buf *),p_psb(Buf *);
 static int p_save(Buf *b, int big) {
+  if(j_groups())return j_effects(b,big?p_psb:p_psd,0);
   int alpha = D.bg >> 24 != 255;
   put(b, "8BPS", 4), put16b(b, big + 1), put(b, 0, 6), put16b(b, 3 + alpha), put32b(b, D.h), put32b(b, D.w), put16b(b, 8), put16b(b, 3), put(b, 0, 8);
   int outer = p_mark(b, big), inner = p_mark(b, big);

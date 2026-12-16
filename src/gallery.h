@@ -3,7 +3,7 @@ static const char *fg_tip(int);
 static void u_close(int);
 enum { FG_W=TS,FG_H=38 };
 static struct {
-  int id[F_N],count,pick,group,returning,recent[12],nr,menu;
+  int id[F_N],count,pick,group,returning,empty,recent[12],nr,menu;
   u32 *p[F_N],key;
   Tile *src;
 } fg;
@@ -26,10 +26,12 @@ static void fg_remember(int k) {
   memmove(fg.recent+1,fg.recent,n*sizeof(int)),fg.recent[0]=k;
 }
 static void fg_source(void) {
-  R b=isect(r_op.limit,r_op.box);
   if(fg.src || !(fg.src=calloc(1,sizeof(Tile))))return;
   fg.src->rc=1;
-  if(!r_op.src || empty(b))return;
+  Cel *src=uf_source(fg.returning==1?fx_stage.at:fx_stage.n);
+  R b=src?isect(r_bounds(src),CANVAS):(R){0};
+  fg.empty=empty(b);
+  if(fg.empty)return cel_free(src);
   float step=MAX((b.x1-b.x0)/(float)(FG_W-4),(b.y1-b.y0)/(float)(FG_H-4));
   float left=(b.x1+b.x0-step*FG_W)*.5f,top=(b.y1+b.y0-step*FG_H)*.5f;
   int n=CL((int)ceilf(step),1,4);
@@ -38,40 +40,43 @@ static void fg_source(void) {
     FR(j,n)FR(i,n) {
       int a=floorf(left+step*(x+(i+.5f)/n)),v=floorf(top+step*(y+(j+.5f)/n));
       if(a<b.x0 || a>=b.x1 || v<b.y0 || v>=b.y1)continue;
-      Tile *t=r_op.src->t[v/TS*TW+a/TS];
+      Tile *t=src->t[v/TS*TW+a/TS];
       if(t)p+=r_in(t->px[v%TS*TS+a%TS]);
     }
     fg.src->px[y*TS+x]=r_out(p*(1.f/(n*n)));
   }
+  cel_free(src);
 }
 static void fg_render(int k) {
   fg_source();
   if(!fg.src || !(fg.p[k]=malloc(FG_W*FG_H*4)))return;
   Tile dst=*fg.src,*a[]={(Tile *)(uintptr_t)65537,fg.src},*b[]={a[0],&dst};
   Cel src={1,a+1},out={1,b+1};
-  Doc doc=D;
-  __typeof__(r_op) op=r_op;
-  V point=blur_center;
-  Tone data=fx_data;
-  float v[3]={0},m[25];
+  float v[3]={0};
   FR(i,3) {
     const UFParam *p=u_fadj[k]+i;
     float z=u_fhist[k].set?u_fhist[k].v[i]:p->at;
     if(p->fmt=='r' || p->fmt=='p')z=CL(z*.25f,p->lo,p->hi);
     v[i]=z/MAX(1,p->hi);
   }
-  if(k>=F_CURVES && k<=F_MIXER)fx_data=*uf_data(k);
-  if(k==F_CUSTOM)memcpy(m,fx_weights,sizeof m),memcpy(fx_weights,uf.weights,sizeof m);
-  blur_center=u_fhist[k].set?u_fhist[k].point:(V){.5f,.5f};
-  D.w=FG_W,D.h=FG_H,D.sel=0;
-  r_op=(__typeof__(r_op)){.src=&src,.c=&out,.m=ID,.mi=ID,.kind=k,.a=v[0],.b=v[1],.c3=v[2],.box=CANVAS,.limit=CANVAS};
-  fx_sampling=1,r_filt(),fx_sampling=0;
-  memcpy(fg.p[k],dst.px,FG_W*FG_H*4);
-  D=doc,r_op=op,blur_center=point,fx_data=data;
-  if(k==F_CUSTOM)memcpy(fx_weights,m,sizeof m);
+  Adjust q=fx_adjust(k,v[0],v[1],v[2]);
+  if(k>=F_CURVES && k<=F_MIXER)q.data=*uf_data(k);
+  if(k==F_CUSTOM)memcpy(q.data.weights,uf.weights,sizeof uf.weights);
+  if(k==F_SHEAR)q.data.curve[0]=uf.shear;
+  q.point=u_fhist[k].set?u_fhist[k].point:(V){.5f,.5f};
+  if(k!=F_GRADMAP)memcpy(q.ink.c,A.col,sizeof q.ink.c);
+  if(k==F_TEXTURIZER)q.pattern=u_fhist[k].set?uf.pattern:A.bucket.pattern?A.bucket.pattern:13;
+  int w=D.w,h=D.h;
+  D.w=FG_W,D.h=FG_H;
+  R touched;
+  int ok=fx_render(&q,&src,&out,CANVAS,CANVAS,0,0,&touched);
+  D.w=w,D.h=h;
+  if(ok)memcpy(fg.p[k],dst.px,FG_W*FG_H*4);
+  else free(fg.p[k]),fg.p[k]=0;
 }
 static void fg_art(R r,int k,int *budget) {
-  if(uf_note(k) || (empty(r_op.box) && !fx_generate(k)) || (!u_fhist[k].set && (k==F_CUSTOM || k==F_MIXER || k==F_SHEAR))) {
+  if(ui.mode==M_HASH && !fg.src)fg_source();
+  if(uf_note(k) || (fg.empty && !fx_generate(k)) || (!u_fhist[k].set && (k==F_CUSTOM || k==F_MIXER || k==F_SHEAR))) {
     u_icon(r,u_cmds[u_fcmd(k)].icon,0);return;
   }
   if(!fg.p[k] && ui.mode==M_HASH) {
@@ -99,7 +104,11 @@ static void fg_open(int returning) {
 static void fg_pick(int k,int how) {
   ui.edit=ui.pop=ui.find=0,ui.wake=1;
   if(how==2) { fg_toggle(k);return; }
-  fg_free(),u_fload(k,how!=3),u_fpreview(ui.dv[0]?0:2);
+  int replace=fg.returning==1 && fx_stage.n;
+  fg_free();
+  if(replace)u_fload(k,how!=3),u_adjwrite();
+  else if(!u_adjadd(k,how!=3))return;
+  su_preview();
   if(how==1)u_close(1);
 }
 static const char *fg_alias(int k) {
@@ -129,7 +138,7 @@ static const char *fg_alias(int k) {
   }
 }
 static void fg_list(R c) {
-  static const char *const base[]={"All filters","Favourites","Recent","Editable"};
+  static const char *const base[]={"All filters","Favourites","Recent","On this layer"};
   static const char *groups[40];
   static char names[40][36];
   static int count,group[F_N],icons[40]={I_GALLERY,I_FILEPIN,I_REDO,I_SLIDERS};
@@ -166,7 +175,10 @@ static void fg_list(R c) {
     int k=fg.group==2?fg.recent[i]:i;
     if(fg.group>=4 && group[k]!=fg.group)continue;
     if(fg.group==1 && !fg_star(k))continue;
-    if(fg.group==3 && !fx_live(k))continue;
+    if(fg.group==3) {
+      int j=0;while(j<fx_stage.n && fx_stage.fx[j].kind!=k)j++;
+      if(j==fx_stage.n)continue;
+    }
     if(!u_match(u_fnames[k],ui.search) && !u_match(u_fgroups[k],ui.search) && !u_match(fg_alias(k),ui.search))continue;
     fg.id[n++]=k;
   }
@@ -225,7 +237,7 @@ static int fg_kind(int i) {
   return i>=UC_F_ALPHACUT && i<u_fcmd(F_N)?F_ALPHACUT+i-UC_F_ALPHACUT:-1;
 }
 static const char *fg_tip(int k) {
-  if(uf_focus(k))return "Drag on the image to position the centre. Right-click to recenter";
+  if(fx_focus(k))return "Drag on the image to position the centre. Right-click to recenter";
   if(fx_generate(k))return "Create pixels on this layer or in the selection";
   switch(k) {
     case F_CUSTOM:return "Edit a 5 by 5 convolution matrix. A scale of zero uses the sum of the weights";
@@ -246,7 +258,6 @@ static const char *fg_tip(int k) {
     case F_WALPHA:case F_BALPHA:return "Recover transparent edges and original ink colours";
     default:break;
   }
-  if(fx_live(k))return "Adjust the selection or keep an editable step on the whole layer";
   if(uf_colours(k)==2)return "Choose ink and paper colours in the filter settings";
   if(uf_colours(k))return "Uses an adjustable ink colour";
   const UFParam *p=u_fadj[k];

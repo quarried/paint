@@ -365,7 +365,7 @@ static int ase_write(Buf *b,VClock *c,int ch,int trans) {
       if (l->kind == L_FOLDER) continue;
       Key *k = i < 0 ? 0 : key_at(CS.l + i, f);
       int link = f && (i < 0 || (k && k->f>=state.epoch && k->f < f && !k->tween && l->kind == L_RASTER));
-      Img m = {0}; int alpha = k && !k->tween && l->kind == L_RASTER && (!l->style || l->style->mute); float a = alpha ? k->alpha : 1;
+      Img m = {0}; int alpha = k && !fx_active(l) && !k->tween && l->kind == L_RASTER && (!l->style || l->style->mute); float a = alpha ? k->alpha : 1;
       if (!link && alpha && !l->mask && !l->path.c && k->c && k->c->t && !k->c->ns && r_int(k->m)) {
         R box=r_bounds(k->c);
         if (empty(box)) { t->link=-1; continue; }
@@ -382,7 +382,6 @@ static int ase_write(Buf *b,VClock *c,int ch,int trans) {
           if (!link) {
             m=(Img){r_flat(k->c,box),box.x1-box.x0,box.y1-box.y0};
             if (!m.p) goto fail;
-            if(l->nfx)fx_run(l->fx,l->nfx,m.p,m.w,m.h,box.x0,box.y0);
             FR(p,m.w*m.h) if (m.p[p]>>24<255) m.p[p]=unpremul(m.p[p]);
           }
         }
@@ -423,6 +422,7 @@ fail:
   return b->cap<0 || !io_ok()?0:result;
 }
 static int ase_save(Buf *b) {
+  if(j_groups())return j_effects(b,ase_save,1);
   VClock *c=v_clock(); int ch=4,t=0;
   if (c && c->extra>=20) {
     const u8 *p=v_extra(c);
@@ -607,6 +607,7 @@ static void xf_mask(Buf *b, int at, int sel, const u8 *p, int w, int h) {
   xf_prop(b, 6, 255), xf_prop(b, 8, !sel), xf_prop(b, 0, -1), put32b(b, 0), xf_write(b, b->n - 4, p, w, h, D.w, 1);
 }
 static int xf_save(Buf *b) {
+  if(j_groups())return j_effects(b,xf_save,0);
   int lo = J_LO, n = CS.nl - lo, path[100] = {0}, depth = -1;
   if (n <= 0 || n > 10000) return 0;
   put(b, "gimp xcf v010", 14), put32b(b, D.w), put32b(b, D.h), put32b(b, 0), put32b(b, 150);
@@ -663,6 +664,7 @@ static int ps_write(Buf *b, Img m, const u8 *mask, int composite) {
   return free(p),b->cap>=0 && io_ok();
 }
 static int ps_save(Buf *b) {
+  if(j_groups())return j_effects(b,ps_save,0);
   int lo = J_LO, count = CS.nl-lo, flags = 1;
   if (count < 1 || count>10000) return 0;
   FR(i,CS.nl) if (CS.l[i].kind == L_FOLDER) flags |= 8;
@@ -876,6 +878,7 @@ static int ps_open(const char *name, const u8 *p, int n) {
 }
 static const char tl_prefix[] = "Adobe Photoshop Document Data Block";
 static int tl_save(Buf *b) {
+  if(j_groups())return j_effects(b,tl_save,0);
   put(b,"MM\0*\0\0\0",8), put(b,tl_prefix,sizeof tl_prefix), put(b,"8BIMLayr",8);
   int at = p_mark(b,0);
   if (b->cap<0 || !p_layer_data(b,0,D.bg>>24!=255)) return 0;
@@ -1047,6 +1050,7 @@ static int xl_write(u16 *p, int stride, int y, int h, const float *t) {
   return free(s.p),1;
 }
 static int xl_save(Buf *b) {
+  if(j_groups())return j_effects(b,xl_save,0);
   int n=CS.nl-J_LO, nc=0;
   if (n<1 || n>9997) return 0;
   put32(b,0x1312f76),put32(b,1026),i2_exattr(b,"paintLayers","paintLayers",0,0);

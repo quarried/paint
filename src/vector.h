@@ -168,9 +168,10 @@ static void vg_layers(Buf *b, int lo, int hi, int f, int *count, int depth,VGIns
   if (depth > 48) { b->cap = -1; return; }
   int d = hi > lo ? CS.l[hi-1].depth : 0;
   for (int i = lo, j; i < hi && b->cap >= 0; i = j+1) {
-    j = r_next(CS.l,i,hi,d); Layer *l = CS.l+j; int dir = l->kind == L_FOLDER;
-    Cel *c = 0; M k = ID; float a = 1; int path = l->kind == L_VECTOR && key_eval(l,f,&c,&k,&a);
-    int mask=0,clip=0,vm=l->path.c && !l->phide && l->pdensity;
+    j = r_next(CS.l,i,hi,d); Layer *l = CS.l+j; int filtered=fx_active(l),dir = l->kind == L_FOLDER && !filtered;
+    Cel *c = 0; M k = ID; float a = 1; int path = l->kind == L_VECTOR && !filtered && key_eval(l,f,&c,&k,&a);
+    int bake=filtered && l->style && !l->style->mute;
+    int mask=0,clip=0,vm=!bake && l->path.c && !l->phide && l->pdensity;
     int simple=vm && l->pdensity==100 && !l->pinvert && !l->pfeather && l->path.c->ns;
     if(simple)FR(n,l->path.c->ns)if(l->path.c->s[n].pathop)simple=0;
     if(simple) {
@@ -184,7 +185,7 @@ static void vg_layers(Buf *b, int lo, int hi, int f, int *count, int depth,VGIns
       }
       putfmt(b,"</clipPath></defs>\n");
     }
-    if(l->mask || vm) {
+    if(!bake && (l->mask || vm)) {
       mask=++*count;
       Img m={malloc((size_t)D.w*D.h*4),D.w,D.h};
       if(!m.p){b->cap=-1;return;}
@@ -236,7 +237,7 @@ static void vg_layers(Buf *b, int lo, int hi, int f, int *count, int depth,VGIns
         if(group)putfmt(b,"</g>\n");
       }
     } else {
-      int x, y; Img m = j_paint(j,f,&x,&y,2);
+      int x, y; Img m = j_paint(j,f,&x,&y,bake?0:2);
       vg_image(b,m,x,y);
     }
     putfmt(b,"</g>\n");
@@ -1086,7 +1087,7 @@ static int j_ksvg(const u8 *d,int n,const char *root,const char *file,int x,int 
   return vg_free(&g),free(s),ok && io_ok();
 }
 static int j_kpath(Zip *z,const Layer *l,int num) {
-  if (l->nk!=1 || l->style || l->nfx || l->path.c || l->mask || l->k->f || l->k->alpha!=1) return 0;
+  if (l->nk!=1 || l->style || fx_active(l) || l->path.c || l->mask || l->k->f || l->k->alpha!=1) return 0;
   Cel *c=l->k->c; if (!c || (!c->ns && c->t && !empty(r_bounds(c)))) return 0;
   FR(i,c->ns) {
     Shape *s=c->s+i;

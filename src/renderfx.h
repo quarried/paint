@@ -165,7 +165,7 @@ static int render_filter(int k,Fx s,int left,int top,float a,float b,float c) {
       case F_STARFIELD:*p=rn_stars(X,Y,a,b,seed);continue;
       case F_CELLS:t=rn_cells(x/MAX(1.f,256*a),y/MAX(1.f,256*a),b,seed);break;
       case F_PERLIN:t=rn_tile(rn_frac(x/w),rn_frac(y/h),MAX(1,(int)roundf(a*32)),b,seed);break;
-      case F_MANDELBROT:*p=rn_fractal((x-blur_center.x*w)/w,(y-blur_center.y*h)/w,a,(int)roundf(b*240),c);continue;
+      case F_MANDELBROT:*p=rn_fractal((x-s.q->point.x*w)/w,(y-s.q->point.y*h)/w,a,(int)roundf(b*240),c);continue;
       case F_GRID: {
         float n=MAX(2.f,256*a),u=rn_frac((cs*X-sn*Y)/n+.5f),v=rn_frac((sn*X+cs*Y)/n+.5f);
         float d=MIN(fabsf(u-.5f),fabsf(v-.5f))*n;

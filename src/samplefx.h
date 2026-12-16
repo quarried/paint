@@ -1,8 +1,7 @@
-static float sample_curve[256];
 static int sample_ink(int k) { (void)k;return 0; }
 static int sample_pad(int k,float a,float b,float c) {
   if(k==F_TILES)return 2+ceilf(a*256*b);
-  if(k==F_DISPLACE && c>.25f && r_int(r_cb.m))return 2+ceilf(256*MAX(fabsf(a),fabsf(b)));
+  if(k==F_DISPLACE && c>.25f)return 2+ceilf(256*MAX(fabsf(a),fabsf(b)));
   return -1;
 }
 static inline u32 sample_at(Fx s,float x,float y,int edges) {
@@ -75,28 +74,11 @@ static void sample_tiles(Fx s,Fx src,int left,int top,int size,float amount,u32 
   }
 }
 static int sample_map(Fx s,int left,int top) {
-  if(!r_cb.c)return 0;
-  R r=r_bounds(r_cb.c);
-  if(empty(r))return 0;
-  R box=r_bbox(r_cb.m,r);
-  if(empty(box))return 0;
-  int w=box.x1-box.x0,h=box.y1-box.y0;
-  if(r_int(r_cb.m) && (w!=D.w || h!=D.h)) {
-    float dx=(float)w/D.w,dy=(float)h/D.h;
-    int x0=MAX(0,(int)(left*dx)-1),y0=MAX(0,(int)(top*dy)-1);
-    int x1=MIN(w,2+(int)((left+s.w)*dx)),y1=MIN(h,2+(int)((top+s.h)*dy));
-    Surf t=r_surf(x1-x0,y1-y0);
-    if(!t.p)return -1;
-    r_adjusted(r_cb.c,(M){1,0,0,1,-r.x0-x0,-r.y0-y0},1,0,0,&t,r_cb.fx,r_cb.nfx);
-    Fx map={t.w,t.h,t.p};
-    FR(y,s.h)FR(x,s.w)s.p[y*s.w+x]=r_out(fx_offset(map,0,0,(x+left+.5f)*dx-x0-.5f,(y+top+.5f)*dy-y0-.5f));
-    return free(t.p),1;
-  }
-  float x=(float)D.w/w,y=(float)D.h/h;
-  M m=mul((M){x,0,0,y,-left-box.x0*x,-top-box.y0*y},r_cb.m);
-  Surf t={s.p,s.w,s.h,{0,0,s.w,s.h}};
-  memset(t.p,0,(size_t)s.w*s.h*4);
-  r_draw(r_cb.c,m,1,&t,r_cb.fx,r_cb.nfx);
+  const FxAsset *a=s.q->asset;
+  if(!a)return 0;
+  float dx=(float)a->w/D.w,dy=(float)a->h/D.h;
+  Fx map={a->w,a->h,.p=(u32 *)a->p};
+  FR(y,s.h)FR(x,s.w)s.p[y*s.w+x]=r_out(fx_offset(map,0,0,(x+left+.5f)*dx-.5f,(y+top+.5f)*dy-.5f));
   return 1;
 }
 static int sample_filter(int k,Fx s,int left,int top,float a,float b,float c) {
@@ -132,6 +114,10 @@ static int sample_filter(int k,Fx s,int left,int top,float a,float b,float c) {
       *p=sample_at(src,x-2*a*(CH(*p,0)-mid),y-2*b*(CH(*p,1)-mid),edges);
     }
   } else if(k==F_SHEAR) {
+    float sample_curve[256];
+    const ToneCurve *curve=s.q->data.curve;
+    fx_line(sample_curve,curve,1);
+    FR(i,256)sample_curve[i]=!curve->n?.5f:.5f+(sample_curve[i]-128)/(sample_curve[i]<128?256.f:254.f);
     int v=b>.5f,len=v?s.w:s.h,count=v?s.h:s.w;
     FR(i,len) {
       float t=len==1?127.5f:i*255.f/(len-1);

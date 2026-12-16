@@ -420,6 +420,7 @@ static int cl_build(ClWriter *s) {
   return cl_finish(&s->db);
 }
 static int cl_save(Buf *b) {
+  if(j_groups())return j_effects(b,cl_save,0);
   if(!D.s || !z_dim(D.w,D.h) || !CS.nl || CS.nl-J_LO>9999 || !io_ok() || b->n || !z_room(b,80))return 0;
   ClWriter *s=calloc(1,sizeof *s);
   if(!s || !(s->raw=malloc(327680)))return free(s),0;

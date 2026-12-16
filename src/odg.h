@@ -143,10 +143,11 @@ static void od_layers(ODW *o,int lo,int hi,int f) {
   if (depth>48) { b->cap=-1; return; }
   for (int i=lo,j;i<hi && od_ready(o);i=j+1) {
     j=r_next(CS.l,i,hi,depth); Layer *l=CS.l+j; if (!l->vis || !l->op) continue;
-    if (l->kind==L_FOLDER) { od_layers(o,i,j,f); continue; }
+    int filtered=fx_active(l);
+    if (l->kind==L_FOLDER && !filtered) { od_layers(o,i,j,f); continue; }
     Cel *c=0; M m; float a=1,op=l->op/255.f;
-    if (!key_eval(l,f,&c,&m,&a) || !c) continue;
-    int path=l->kind==L_VECTOR && !l->mask && (c->ns<2 || (a==1 && op==1));
+    if (!filtered && (!key_eval(l,f,&c,&m,&a) || !c)) continue;
+    int path=l->kind==L_VECTOR && !filtered && !l->mask && (c->ns<2 || (a==1 && op==1));
     if (path) FR(t,c->ns) {
       Shape *s=c->s+t;
       if (s->kind==S_SYM || s->tint>>24 || s->glow || s->shadow || s->blur || pd_fade(&s->line) || pd_fade(&s->fill)) path=0;
@@ -171,11 +172,7 @@ static int od_write(Buf *b,int flat,int pres) {
   } else putfmt(s,"%s<office:document office:mimetype=\"%s\"%s>",xml,mime,od_ns);
   putfmt(s,"<office:styles>"),putfmt(q,"<style:style style:family=\"graphic\" style:name=\"text\"><style:graphic-properties draw:fill=\"none\" draw:stroke=\"none\" draw:auto-grow-width=\"true\" fo:wrap-option=\"no-wrap\" draw:textarea-horizontal-align=\"left\" draw:auto-grow-height=\"true\" fo:padding-left=\"0mm\" fo:padding-top=\"0mm\" fo:padding-right=\"0mm\" fo:padding-bottom=\"0mm\"/></style:style>");
   putfmt(p,"<office:body><office:%s>",kind);
-  int flatpage=0;
-  FR(i,CS.nl) {
-    Layer *l=CS.l+i;
-    if (l->vis && (l->clip || (l->blend && l->blend!=B_PASS) || (l->kind==L_FOLDER && (l->mask || l->op!=255)))) flatpage=1;
-  }
+  int flatpage=pd_flat(PD_ODG);
   FR(f,CS.nf) {
     putfmt(p,"<draw:page draw:name=\"Page %d\" draw:master-page-name=\"Default\">",f+1);
     if (flatpage) od_image(&d,i2_frame(f),0,0,1);

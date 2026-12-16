@@ -1,6 +1,5 @@
 static struct { int on; u32 c[2]; } fx_brush;
-#define FX_COL (fx_brush.on?fx_brush.c:A.col)
-typedef struct { int w,h; u32 *p; } Fx;
+typedef struct { int w,h; u32 *p; const Adjust *q; const u8 *sel; M m; R bounds; } Fx;
 static inline float fx_sat(float a) { return CL(a,0.f,1.f); }
 static inline float fx_smooth(float a) { a=fx_sat(a);return a*a*(3-2*a); }
 static inline F4 fx_straight(F4 u) { return u*(255/MAX(u[3],1.f)); }
@@ -149,12 +148,12 @@ static int fx_outline(Fx s,float size,int inside) {
   }
   return free(q),1;
 }
-static void fx_levels(F4 *lut,R r,float amount) {
+static void fx_levels(F4 *lut,R r,float amount,const Cel *src,Fx s) {
   uint64_t hist[4][256]={0},sum=0;
   for(int y=r.y0;y<r.y1;y++)for(int x=r.x0,e;x<r.x1;x=e){
     e=MIN(r.x1,(x/TS+1)*TS);
-    Tile *t=r_op.src->t[y/TS*TW+x/TS];if(!t)continue;
-    u8 buf[TS];const u8 *mask=r_cov(D.sel,x,y,e-x,buf);
+    Tile *t=src->t[y/TS*TW+x/TS];if(!t)continue;
+    u8 buf[TS];const u8 *mask=r_cov_m(s.m,s.sel,x,y,e-x,buf);
     FR(i,e-x){
       u32 p=t->px[y%TS*TS+x%TS+i];
       int alpha=(p>>24)*mask[i];
@@ -188,17 +187,8 @@ static const u8 fx_rank[64]={
    2,50,14,62, 1,49,13,61,34,18,46,30,33,17,45,29,
   10,58, 6,54, 9,57, 5,53,42,26,38,22,41,25,37,21};
 #include "tone.h"
-static int fx_live(int k) {
+static int fx_pointwise(int k) {
   return (k>=F_CURVES && k<=F_MIXER) || k==F_HUE || k==F_BRIGHT || k==F_CURVE || (k>=F_INVERT && k<=F_GRAIN && k!=F_AUTO) || k==F_HALFTONE || k==F_DITHER || k==F_VIGNETTE;
-}
-static Adjust fx_adjust(int kind,float a,float b,float c) {
-  Adjust q={.kind=kind,.mix=1,.v={a,b,c}};
-  if(kind>=F_CURVES && kind<=F_MIXER)q.data=fx_data;
-  if(kind==F_GRADMAP) {
-    q.ink=A.fill.kind<P_LINEAR?(Paint){.c={FX_COL[0],FX_COL[1]}}:A.fill;
-    q.ink.kind=P_LINEAR,q.ink.g=ID;
-  }
-  return q;
 }
 static int fx_map(F4 *lut,int kind,float a,float b,float c,Paint fill) {
   float n=MAX(2.f,roundf(64*a))-1,g=exp2f(-2*c),light=exp2f(a*5);
@@ -302,14 +292,17 @@ static F4 fx_point(const FxPlan *p,F4 u,int x,int y) {
   }
   return fx_color(v,al);
 }
+static inline F4 fx_blend(const Adjust *q,F4 u,F4 v) {
+  return q->blend && v[3]>0?r_compose(u*(1/255.f),v/v[3],q->blend,0)*v[3]:v;
+}
 static inline u32 fx_pixel(const FxPlan *t,u32 p,int x,int y) {
   if(!p)return 0;
-  if(t->simple && (p>>24)==255)return RGBA(t->map[CH(p,0)],t->map[CH(p,1)],t->map[CH(p,2)],255);
-  F4 u=r_in(p),v=fx_point(t,u,x,y);
+  if(t->simple && !t->q.blend && (p>>24)==255)return RGBA(t->map[CH(p,0)],t->map[CH(p,1)],t->map[CH(p,2)],255);
+  F4 u=r_in(p),v=fx_blend(&t->q,u,fx_point(t,u,x,y));
   return r_out(u+(v-u)*t->q.mix);
 }
 static void fx_run(const Adjust *q,int n,u32 *p,int w,int h,int X,int Y) {
-  FR(i,n)if(!q[i].mute && q[i].mix>0) {
+  FR(i,n)if(!q[i].mute && q[i].mix>0 && fx_pointwise(q[i].kind)) {
     const FxPlan *t=fx_plan(q+i);
     FR(y,h)FR(x,w)p[y*w+x]=fx_pixel(t,p[y*w+x],X+x,Y+y);
   }
@@ -330,13 +323,13 @@ static F4 fx_sobel(Fx s,int x,int y,int kind,float a,float b,float c,float dx,fl
   }
   return fx_color(z,m[3]);
 }
-static int fx_sampling;
 static void fx_dirty(R b) {
-  if(!fx_sampling && !empty(b))dirty(r_int(r_op.m)?r_bbox(r_op.m,b):CANVAS);
+  if(!empty(b))dirty(r_int(r_op.m)?r_bbox(r_op.m,b):CANVAS);
 }
 static void fx_restore(void) {
   r_restore(r_op.last),fx_dirty(r_op.last),r_op.last=(R){0};
 }
+#define FX_COL (s.q->ink.c)
 #include "objectfx.h"
 #include "warpfx.h"
 #include "texturefx.h"
@@ -350,6 +343,7 @@ static void fx_restore(void) {
 #include "materialfx.h"
 #include "printfx.h"
 #include "mapfx.h"
+#undef FX_COL
 
 static int fx_ink(int k) {
   if(k<=F_VIGNETTE)return k==F_STROKE || k==F_SHADOW;
@@ -370,16 +364,32 @@ static int fx_process(int k,Fx s,int x,int y,float a,float b,float c) {
 #undef X
   return k==F_CUSTOM && fx_kernel(s,a,b,c);
 }
+static int fx_focus(int k) {
+  if(k==F_RADIAL || k==F_SPINBLUR || k==F_FLARE || k==F_RAYS)return 2;
+  return k==F_MANDELBROT || k==F_JULIA || k==F_FIELD || k==F_IRIS || k==F_TILT || k==F_POINTLIGHT || k==F_SPOTLIGHT;
+}
 static int fx_generate(int k) {
   return (k>=F_CLOUDS && k<=F_WEAVE) || k==F_JULIA || k==F_TURBULENCE || k==F_ALPHAGRAY;
 }
-static void r_filt(void) {
-  int kind=r_op.kind;
-  float a=r_op.a,b=r_op.b,c=r_op.c3;
-  R r=r_op.box;
-  r_op.failed=0,fx_restore();
-  if(fx_generate(kind))r=CANVAS;
-  if(empty(r))return;
+static Adjust fx_adjust(int kind,float a,float b,float c) {
+  const u32 *col=fx_brush.on?fx_brush.c:A.col;
+  Adjust q={.kind=kind,.mix=1,.v={a,b,c},.ink={.c={col[0],col[1]}},.point=blur_center};
+  if(kind>=F_CURVES && kind<=F_MIXER)q.data=fx_data;
+  if(kind==F_SHEAR)q.data.curve[0]=fx_shear;
+  if(kind==F_CUSTOM)memcpy(q.data.weights,fx_weights,sizeof fx_weights);
+  if(kind==F_TEXTURIZER)q.pattern=material_pattern?material_pattern:A.bucket.pattern;
+  if(kind==F_GRADMAP) {
+    if(A.fill.kind>=P_LINEAR)q.ink=A.fill;
+    q.ink.kind=P_LINEAR,q.ink.g=ID;
+  }
+  return q;
+}
+static int fx_execute(const Adjust *q,const Cel *source,Cel *target,R bounds,R limit,const u8 *sel,int alock,R *affected,M m) {
+  int kind=q->kind;
+  float a=q->v[0],b=q->v[1],c=q->v[2],mix=q->mix;
+  R r=fx_generate(kind)?CANVAS:bounds;
+  *affected=(R){0};
+  if(empty(r) || q->mute || mix<=0)return 1;
   int stroke=kind==F_STROKE,shadow=kind==F_SHADOW,bloom=kind==F_BLOOM,blur=kind==F_BLUR;
   int sharp=kind==F_SHARP||kind==F_UNSHARP,motion=kind==F_MOTION||kind==F_RADIAL;
   int mosaic=kind==F_MOSAIC,median=kind==F_MEDIAN;
@@ -388,7 +398,7 @@ static void r_filt(void) {
   float rad=blur||bloom?a*60:kind==F_SHARP?b*9:kind==F_UNSHARP?b*20:shadow?c*60:0;
   int pad=(int)ceilf(3*rad);
   if(blur||bloom||sharp)pad+=3;
-  if(blur&&rad==0)return;
+  if(blur&&rad==0)return 1;
   if(stroke)pad=2+(int)roundf(a*64);
   if(shadow)pad+=3+MAX(abs(sx),abs(sy));
   if(mosaic)pad=MAX(dx,dy);
@@ -400,18 +410,18 @@ static void r_filt(void) {
   if(full)r=CANVAS,pad=0;
   int use=extra||blur||bloom||sharp||shadow||stroke||motion||mosaic||median||kind==F_SWIRL||kind==F_RIPPLE||kind==F_CA||kind==F_EDGES||kind==F_EMBOSS;
   r=isect(RR(r,pad),CANVAS);
-  R out=isect(r,r_op.limit);
-  if(empty(out))return;
+  R out=isect(r,limit);
+  if(empty(out))return 1;
   if(!full) {
     int halo=use?MAX(1,pad+(motion?8:0)):0;
     r=isect(r,RR(out,halo));
   }
   int w=r.x1-r.x0,h=r.y1-r.y0;
-  Fx s={w,h,0};
+  Fx s={w,h,0,q,sel,m,bounds};
   if (use) {
     Surf t=r_surf(w,h);
     if(!t.p)goto fail;
-    r_tiles(r_op.src,-r.x0,-r.y0,255,0,0,&t);s.p=t.p;
+    r_tiles(source,-r.x0,-r.y0,255,0,0,&t);s.p=t.p;
     if (mosaic) fx_mosaic(s,r.x0,r.y0,dx,dy);
     if (bloom) FR(i,w*h) {
       F4 z=r_in(s.p[i]);
@@ -423,21 +433,20 @@ static void r_filt(void) {
   }
   FxPlan plan;
   if(!use) {
-    Adjust q=fx_adjust(kind,a,b,c);
-    fx_prepare(&plan,&q);
-    if(kind==F_AUTO)fx_levels(plan.lut,r,a);
+    fx_prepare(&plan,q);
+    if(kind==F_AUTO)fx_levels(plan.lut,r,a,source,s);
   }
-  F4 ink=r_in(premul(FX_COL[0]));
+  F4 ink=r_in(premul(q->ink.c[0]));
   float co=cosf(b*3.14159265f),si=sinf(b*3.14159265f),cx=D.w*.5f,cy=D.h*.5f;
   float aberr=a*80,period=6.2831853f/MAX(1.f,b*300);
-  r_op.last=out,fx_dirty(out);
+  *affected=out;
   for(int y=out.y0-r.y0;y<out.y1-r.y0;y++) for(int x=out.x0-r.x0,e;x<out.x1-r.x0;x=e){
     int X=x+r.x0,Y=y+r.y0;
     e=MIN(out.x1-r.x0,x+TS-X%TS);
     u8 buf[TS];
-    const u8 *cv=r_cov(D.sel,X,Y,e-x,buf);
+    const u8 *cv=r_cov_m(m,sel,X,Y,e-x,buf);
     int tile=Y/TS*TW+X/TS,off=Y%TS*TS+X%TS;
-    Tile *t=r_op.src->t[tile];
+    Tile *t=source->t[tile];
     if ((!use&&!t)||!r_any(cv,e-x))continue;
     const u32 *src=(t?t->px:r_none)+off;
     u32 *dst=0;
@@ -445,10 +454,10 @@ static void r_filt(void) {
       if(!cv[i])continue;
       u32 p=src[i],z=use?s.p[y*w+x+i]:0;
       int xx=X+i;
-      if((!use||extra) && cv[i]==255 && !LY.alock) {
+      if((!use||(extra && mix==1 && !q->blend)) && cv[i]==255 && !alock) {
         u32 v=extra?z:fx_pixel(&plan,p,xx,Y);
         if(p==v)continue;
-        if(!dst && !(dst=tile_own(r_op.c,X/TS,Y/TS)))goto fail;
+        if(!dst && !(dst=tile_own(target,X/TS,Y/TS)))goto fail;
         dst[off+i]=v;continue;
       }
       F4 u=r_in(p),v=r_in(z);
@@ -489,15 +498,77 @@ static void r_filt(void) {
         if(!al)continue;
         v=fx_point(&plan,u,xx,Y);
       }
-      if(LY.alock)v=fx_color(fx_straight(v),u[3]);
-      u32 out=r_out(u+(v-u)*(cv[i]/255.f));
+      v=fx_blend(q,u,v);
+      if(alock)v=fx_color(fx_straight(v),u[3]);
+      u32 out=r_out(u+(v-u)*(cv[i]/255.f*mix));
       if(out==p)continue;
-      if(!dst && !(dst=tile_own(r_op.c,X/TS,Y/TS)))goto fail;
+      if(!dst && !(dst=tile_own(target,X/TS,Y/TS)))goto fail;
       dst[off+i]=out;
     }
   }
-  free(s.p);
-  return;
+  return free(s.p),1;
 fail:
-  free(s.p),fx_restore(),r_op.failed=1,toast("Not enough memory for this effect");
+  return free(s.p),0;
+}
+static int fx_below(const Adjust *q) { return q->kind==F_LAYERALPHA || (q->kind==F_MATCHCOLOUR && q->v[2]>.5f); }
+static int fx_reference(void) {
+  if(!D.s || D.lay<=0 || D.lay>=CS.nl)return -1;
+  int i=r_block(D.lay)-1;
+  return i>=0 && CS.l[i].depth==LY.depth?i:-1;
+}
+static FxAsset *fx_capture_rect(const Adjust *q,M m,R rect) {
+  int type=fx_assetkind(q);
+  FxAsset *a=0;
+  if(type==FA_PALETTE) {
+    const Color *c;int n=lib_palette(&c);
+    if(n && n<=IMG_MAX && (a=fx_asset(type,n,1,ID)))FR(i,n)a->p[i]=c[i].c;
+  } else if(type==FA_TEXTURE) {
+    const Tip *t=grain_get(q->pattern?q->pattern:13);
+    if(t && (t->a || t->c) && (a=fx_asset(type,t->w,t->h,ID))) {
+      if(t->c)memcpy(a->p,t->c,(size_t)t->w*t->h*4);
+      else FR(i,t->w*t->h)a->p[i]=0xff000000|((255u-t->a[i])*0x010101);
+    }
+  } else if(type==FA_IMAGE) {
+    int below=fx_below(q),ref=fx_reference();
+    M source=ID;
+    R b=CANVAS;
+    if(below) {
+      if(ref<0)return 0;
+    } else {
+      if(!r_cb.c)return 0;
+      R r=r_bounds(r_cb.c);
+      if(empty(r))return 0;
+      source=r_cb.m;
+      if(q->kind==F_MATCHCOLOUR)source=ID;
+      b=r_bbox(source,r);
+    }
+    int aligned=q->kind==F_LAYERALPHA || (q->kind==F_PASTEALPHA && q->v[2]<=.5f);
+    if(aligned) {
+      b=rect;source=inv(m);source.e-=b.x0;source.f-=b.y0;
+      if(!below)source=mul(source,r_cb.m);
+    }
+    int w=b.x1-b.x0,h=b.y1-b.y0;
+    if(z_dim(w,h) && (a=fx_asset(type,w,h,(M){1,0,0,1,b.x0,b.y0}))) {
+      Surf t={a->p,w,h,{0,0,w,h}};
+      memset(t.p,0,(size_t)w*h*4);if(!aligned)source.e-=b.x0,source.f-=b.y0;
+      if(below)r_item(CS.l,r_block(ref),ref,D.f,source,255,0,0,&t);
+      else cel_draw(r_cb.c,source,1,&t);
+    }
+  }
+  if(!io_ok())return fx_unref(a),(FxAsset *)0;
+  return a;
+}
+static FxAsset *fx_capture(const Adjust *q,M m) { return fx_capture_rect(q,m,CANVAS); }
+static int fx_render_m(const Adjust *q,const Cel *src,Cel *dst,R bounds,R limit,const u8 *sel,int alock,R *affected,M m) {
+  if(q->asset || !fx_assetkind(q))return fx_execute(q,src,dst,bounds,limit,sel,alock,affected,m);
+  Adjust fixed=*q;
+  *affected=(R){0};
+  R r=isect(bounds,CANVAS),out=isect(r,limit);
+  if(empty(out))return 1;
+  if(!(fixed.asset=fx_capture_rect(q,m,isect(r,RR(out,1)))))return 0;
+  int ok=fx_execute(&fixed,src,dst,bounds,limit,sel,alock,affected,m);
+  return fx_unref(fixed.asset),ok;
+}
+static int fx_render(const Adjust *q,const Cel *src,Cel *dst,R bounds,R limit,const u8 *sel,int alock,R *affected) {
+  return fx_render_m(q,src,dst,bounds,limit,sel,alock,affected,ID);
 }

@@ -249,7 +249,7 @@ static int art_filter(int k,Fx s,int left,int top,float a,float b,float c) {
   int smooth=oil||wet||k==F_DRYBRUSH||k==F_SUMIE||(cut&&b>0),ok=1;
   if(cut&&!smooth)return art_cut(s,s,MAX(2,art_px(a,24)),c);
   size_t size=(size_t)w*h*4;
-  Fx q={w,h,smooth||k==F_NEON?malloc(size):r_dup(s.p,size)};
+  Fx q={w,h,.p=smooth||k==F_NEON?malloc(size):r_dup(s.p,size)};
   if(!q.p)return 0;
   if(k==F_NEON)ok=art_neon(s,q,blur,b,c);
   else if(smooth)ok=art_kuwa(q,s,cut?art_px(b,14):r,oil?b:cut?1-c:wet?.63f:.28f);

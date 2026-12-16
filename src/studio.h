@@ -899,7 +899,7 @@ static int st_ascii(Buf *b,const char *s) {
 }
 static const Cel *st_ink(const Layer *l) {
   M ident=ID;
-  if (l->kind!=L_VECTOR || l->nk!=1 || l->k->f || l->k->alpha!=1 || memcmp(&l->k->m,&ident,sizeof ident)) return 0;
+  if (l->kind!=L_VECTOR || fx_active(l) || l->nk!=1 || l->k->f || l->k->alpha!=1 || memcmp(&l->k->m,&ident,sizeof ident)) return 0;
   const Cel *c=l->k->c;
   if (!c || !c->ns) return 0;
   FR(i,c->ns) {
@@ -985,6 +985,7 @@ static int st_thumb1(StWriter *s) {
   return st_write(s->out,&s->root,"thumbnail",0,b);
 }
 static int st_write1(Buf *out) {
+  if(j_groups())return j_effects(out,st_write1,0);
   StWriter s={out}; Buf *b=&s.file;
   if (CS.nl-J_LO>9999) return 0;
   put(out,0,12288); FR(i,2) put32(s.table+i,0);
@@ -1325,7 +1326,7 @@ static int st_pixels2(Buf *b,int id,int mask,int cols,int rows) {
   return free(m.p),st_ready(b);
 }
 static int st_kind2(const Layer *l) {
-  if (l->kind!=L_VECTOR || l->nk!=1 || l->k->f || l->k->alpha!=1) return 0;
+  if (l->kind!=L_VECTOR || fx_active(l) || l->nk!=1 || l->k->f || l->k->alpha!=1) return 0;
   const Cel *c=l->k->c; if (!c || !c->ns || c->ns>65535) return 0;
   int fill=!!c->s->fill.kind;
   FR(i,c->ns) {
@@ -1362,6 +1363,7 @@ static void st_paths2(Buf *b,const Layer *l,int fill) {
   put32(b,0);
 }
 static int st_write2(Buf *b) {
+  if(j_groups())return j_effects(b,st_write2,0);
   int white=D.bg==0xffffffff,lo=white?0:J_LO,n=2,at=64,cols=(D.w+31)/32,rows=(D.h+31)/32,loss=CS.nf>1;
   if (CS.nl-lo>9999) return 0;
   for (int i=lo;i<CS.nl;i++) { const Layer *l=J_LAY(i); n+=1+(l->kind!=L_FOLDER)+!!l->mask; }
@@ -1498,6 +1500,7 @@ static int st_packlayer(StPack *s,int id,int kind,int mask,int children) {
     "extendedBlend",mode,"extendedBlend2",mode,"blend",blend<20?mode:ko_int(k,0),(char *)0));
 }
 static int st_writepro(Buf *b) {
+  if(j_groups())return j_effects(b,st_writepro,0);
   StPack s={0}; KOut *k=&s.k; Buf all={0},tree[62]={0};
   if (CS.nl>9999 || !(s.raw=malloc(256*256*4))) return 0;
   ko_begin(k);

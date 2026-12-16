@@ -65,7 +65,7 @@ static void t_assign(Shape *s,const char *p) {
   }
 }
 static void shape_free(Shape *s) { free(s->n),free(s->text),free(s->curve); }
-typedef struct { int rc; Tile **t; Shape *s; int ns; } Cel;
+typedef struct { int rc; Tile **t; Shape *s; int ns; u32 serial; } Cel;
 enum { TW_NONE, TW_MOTION, TW_SHAPE };
 enum { ACT_NONE, ACT_STOP, ACT_GOTO };
 typedef struct { int f; Cel *c; M m; float alpha, ease; int spin; u8 tween, act; int arg; } Key;
@@ -74,8 +74,10 @@ enum { B_NORMAL, B_MULTIPLY, B_SCREEN, B_OVERLAY, B_LUMI, B_SHADE, B_LUMISHADE, 
 #include "layerstyle.h"
 enum { FX_LIMIT=32 };
 typedef struct { u8 n,x[16],y[16]; } ToneCurve;
-typedef union { ToneCurve curve[4]; int16_t m[4][4]; int8_t ink[9][4]; } Tone;
-typedef struct { u8 kind,mute; float v[3],mix; Paint ink; Tone data; } Adjust;
+typedef union { ToneCurve curve[4]; int16_t m[4][4]; int8_t ink[9][4]; float weights[25]; } Tone;
+enum { FA_IMAGE=1,FA_PALETTE,FA_TEXTURE,FA_MASK };
+typedef struct { int rc,kind,w,h; M m; u32 serial,p[]; } FxAsset;
+typedef struct { u8 kind,mute,blend; u16 pattern; float v[3],mix; Paint ink; Tone data; V point; FxAsset *asset,*mask; } Adjust;
 typedef struct { char name[24]; u8 kind, blend, op, vis, lock, alock, clip, src, depth, open, mhide, medit, nfx; Key *k; int nk; u8 *mask; Adjust *fx; LayerStyle *style; Key path; u8 phide,pedit,pinvert,pdensity; float pfeather; } Layer;
 static void fx_apply_layer(void);
 
@@ -191,8 +193,6 @@ _Static_assert(F_N<=256,"filter index");
 static float r_curve(float x,float a,float b,float c) {
   return CL(x+(1-x)*x*2*(a*(1-x)*(1-x)*1.5f+b*x*(1-x)*4+c*x*x*1.5f),0.f,1.f);
 }
-static void filter(int kind, float a, float b, float c);
-static void filter_preview(int kind, float a, float b, float c, int end);
 
 static void shapes_draw(Shape *, int n, M m, float alpha, float symframe, Surf *);
 static int shape_outline(const Shape *, float tol, V **pts, int **cnt);
@@ -228,7 +228,7 @@ static int set_new(int kind, const char *group, const char *name, int user);
 static void lib_add(int kind, const void *item);
 static void lib_init(void);
 static void lib_use(int kind, int i);
-static int lib_palette(const Color **), lib_nearest(u32);
+static int lib_palette(const Color **), lib_nearest(u32),lib_fixed(const FxAsset *,u32);
 static void lib_pixel(R);
 static u32 lib_shade(u32,int);
 static void lib_panel(int kind, R r);

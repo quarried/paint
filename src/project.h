@@ -11,20 +11,22 @@ static Img j_paint(int i, int f, int *x, int *y, int raw) {
   Layer *l=i<0?0:CS.l+i;
   const LayerStyle *style=l && raw!=2?ls_view(l):0;
   if (style && style->mute) style=0;
-  R b=!l?CANVAS:l->kind==L_FOLDER?(R){0}:f_rect(f_laybox(l,f,0));
+  int from=i;
+  if(l && l->kind==L_FOLDER && l->nfx)while(from>0 && CS.l[from-1].depth>l->depth)from--;
+  R b=!l || l->nfx?CANVAS:l->kind==L_FOLDER?(R){0}:f_rect(f_laybox(l,f,0));
   if (style && !empty(b)) { int pad=ls_pad(style,1); b=RR(b,pad); }
   b=isect(CANVAS,b);
   if (empty(b)) b = (R){0, 0, 1, 1};
   Surf s = r_surf(b.x1 - b.x0, b.y1 - b.y0); *x = b.x0, *y = b.y0;
   if (!s.p) return (Img){0};
   if (i < 0) { FR(j, s.w * s.h) s.p[j] = D.bg; }
-  else if (l->kind != L_FOLDER) {
+  else if (l->kind != L_FOLDER || l->nfx) {
     M m={1,0,0,1,-b.x0,-b.y0};
-    if (raw==1 && style) {
+    if (raw==1 && style && l->kind!=L_FOLDER) {
       Layer copy=*l; copy.mask=0;
       ls_draw(&copy,0,0,1,f,m,255,0,0,&s,style);
     } else {
-      (raw ? r_base : r_item)(CS.l,i,i,f,m,255,0,0,&s);
+      (raw ? r_base : r_item)(CS.l,from,i,f,m,255,0,0,&s);
       if (raw==1 && l->path.c && !l->phide) path_clip(l,m,&s,0);
     }
     FR(j, s.w * s.h) s.p[j] = unpremul(s.p[j]);
@@ -51,7 +53,9 @@ typedef struct { int cel, at; u32 tile; } JRef;
 typedef struct { const Tile *t; u32 id; int at, n, mask; } JTile;
 typedef struct { Doc d; Buf b, meta, tail, e; struct JMap { struct { uintptr_t k; int v; } *s; int n, cap; } m; int i, row; } JGen;
 typedef struct { int layer; LayerStyle s; } JStyle;
-enum { J_DOC, J_SYM, J_LAYER, J_KEY, J_CEL, J_SHAPE, J_NODE, J_REF, J_APP, J_FX, J_STYLE, J_EFFECT, J_N, J_VER = 1, J_COST = 32, J_STRIP = 131072, J_TEXT=0x74786554, J_CURVE=0x68746150 };
+typedef struct { int kind,w,h; M m; FxAsset *p; } JAsset;
+typedef struct { const u8 *p; int n; Tile *t; } JC;
+enum { J_DOC, J_SYM, J_LAYER, J_KEY, J_CEL, J_SHAPE, J_NODE, J_REF, J_APP, J_FX, J_STYLE, J_EFFECT, J_ASSET, J_N, J_VER = 1, J_COST = 32, J_STRIP = 131072, J_TEXT=0x74786554, J_CURVE=0x68746150 };
 #define JF(T, tag, m, max) {tag, offsetof(T, m), sizeof ((T *)0)->m, _Generic(((T *)0)->m, float: 1, float *: 1, M: 1, char *: 2, default: 0), max}
 #define JP(t, m) JF(Shape, t, m.kind, P_RADIAL), JF(Shape, t + 1, m.c, 0), JF(Shape, t + 2, m.g, 1e6), JF(Shape, t + 3, m.n, PX), JF(Shape, t + 4, m.at, 0), JF(Shape, t + 5, m.cx, 0)
 static const struct { int size; const void *def; const JF *f; } j_tab[J_N] = {
@@ -70,8 +74,9 @@ static const struct { int size; const void *def; const JF *f; } j_tab[J_N] = {
   {sizeof(Node), &(const Node){.w = 1}, (const JF[]){JF(Node, 1, x, 1e6), JF(Node, 2, y, 1e6), JF(Node, 3, ix, 1e6), JF(Node, 4, iy, 1e6), JF(Node, 5, ox, 1e6), JF(Node, 6, oy, 1e6), JF(Node, 7, w, 1), JF(Node, 8, brk, 1), {0}}},
   {sizeof(JRef), &(const JRef){0}, (const JF[]){JF(JRef, 1, cel, 0), JF(JRef, 2, at, 0), JF(JRef, 3, tile, 0), {0}}},
   {sizeof(App), &(const App){0}, (const JF[]){JF(App, 1, file, 0), {0}}},
-  {sizeof(Adjust), &(const Adjust){.mix=1}, (const JF[]){JF(Adjust,1,kind,F_N-1),JF(Adjust,2,mute,1),JF(Adjust,3,v,1),JF(Adjust,4,mix,1),
-    JF(Adjust,5,ink.c,0),JF(Adjust,6,ink.n,PX),JF(Adjust,7,ink.at,0),JF(Adjust,8,ink.cx,0),JF(Adjust,9,data,0),{0}}},
+  {sizeof(Adjust), &(const Adjust){.mix=1,.point={.5f,.5f}}, (const JF[]){JF(Adjust,1,kind,F_N-1),JF(Adjust,2,mute,1),JF(Adjust,3,v,1e6),JF(Adjust,4,mix,1),
+    JF(Adjust,5,ink.c,0),JF(Adjust,6,ink.n,PX),JF(Adjust,7,ink.at,0),JF(Adjust,8,ink.cx,0),JF(Adjust,9,data,0),JF(Adjust,10,pattern,0),
+    JF(Adjust,11,point.x,1),JF(Adjust,12,point.y,1),JF(Adjust,13,ink.kind,P_RADIAL),JF(Adjust,14,ink.g,1e6),{15,offsetof(Adjust,asset),4},{16,offsetof(Adjust,mask),4},JF(Adjust,17,blend,B_PASS-1),{0}}},
   {sizeof(JStyle), &(const JStyle){0}, (const JF[]){JF(JStyle,1,layer,65535),JF(JStyle,2,s.mute,1),JF(JStyle,3,s.fill,0),
     JF(JStyle,4,s.channel,3),JF(JStyle,5,s.lo,0),JF(JStyle,6,s.hi,0),JF(JStyle,7,s.under_lo,0),JF(JStyle,8,s.under_hi,0),
     JF(JStyle,9,s.feather,0),{10,offsetof(JStyle,s.tile),128},{11,offsetof(JStyle,s.tile)+128,128},{0}}},
@@ -81,6 +86,7 @@ static const struct { int size; const void *def; const JF *f; } j_tab[J_N] = {
     JE(14,technique,2),JE(15,paint,2),JE(16,range,100),JE(17,shape,5),JE(18,color,0),JE(19,color2,0),JE(20,size,1e5),JE(21,distance,1e5),
     JE(22,angle,1e5),JE(23,altitude,360),JE(24,depth,1e5),JE(25,scale,1e5),JE(26,ink.n,PX),JE(27,ink.at,0),JE(28,ink.cx,0),JE(29,ink.kind,P_RADIAL),JE(30,ink.c,0),JE(31,ink.g,1e6),{0}}},
 #undef JE
+  {sizeof(JAsset), &(const JAsset){.m=ID}, (const JF[]){JF(JAsset,1,kind,FA_MASK),JF(JAsset,2,w,IMG_MAX),JF(JAsset,3,h,IMG_MAX),JF(JAsset,4,m,1e6),{0}}},
 };
 static JGen j_new, j_old; static u32 j_serial, j_saved; static int j_lost, j_error;
 
@@ -103,37 +109,6 @@ static int *j_at(struct JMap *m,uintptr_t k) {
   int i=j_slot(m,k);
   m->n+=!m->s[i].k,m->s[i].k=k;
   return &m->s[i].v;
-}
-static void fx_apply_layer(void) {
-  if(!r_editable() || !LY.nfx)return;
-  undo_push();
-  struct JMap seen={0},tiles={0};
-  Tile **done=0;
-  int n=0,local=0;
-  FR(i,LY.nfx)if(LY.fx[i].kind>=F_GRAIN)local=1;
-  FR(i,LY.nk) {
-    Key *k=LY.k+i;
-    if(!k->c)continue;
-    int *id=j_at(&seen,(uintptr_t)k->c);
-    if(!id)goto fail;
-    if(*id) { cel_free(k->c),k->c=cel_ref(LY.k[*id-1].c);continue; }
-    *id=i+1;
-    Cel *c=cel_own(k);if(!c)goto fail;
-    FR(j,TW*TH)if(c->t[j]) {
-      Tile *t=c->t[j];
-      int *copy=local?0:j_at(&tiles,(uintptr_t)t);
-      if(copy && *copy) { r_drop(t),c->t[j]=r_ref(done[*copy-1]);continue; }
-      u32 *p=tile_own(c,j%TW,j/TW);if(!p)goto fail;
-      fx_run(LY.fx,LY.nfx,p,TS,TS,j%TW*TS,j/TW*TS);
-      if(!memcmp(p,t->px,sizeof t->px))r_drop(c->t[j]),c->t[j]=r_ref(t);
-      else if(!r_any(p,sizeof t->px))r_drop(c->t[j]),c->t[j]=0;
-      if(copy) { if(!R_PUSH(done,n,c->t[j]))goto fail;*copy=n; }
-    }
-  }
-  free(done),free(tiles.s),free(seen.s),free(LY.fx),LY.fx=0,LY.nfx=0,dirty_all();
-  return;
-fail:
-  free(done),free(tiles.s),free(seen.s),r_rollback();
 }
 static int j_open(Buf *b, const char *type) { return put32b(b, 0), put(b, type, 4), b->n; }
 static void j_close(Buf *b, int at) { if (b->cap < 0 || at < 8 || at > b->n) return; int n = b->n - at; FR(i, 4) b->p[at - 8 + i] = n >> (24 - 8 * i); put32b(b, crc(b->p + at - 4, n + 4)); }
@@ -175,6 +150,7 @@ static void j_row(Buf *b, int id, const void *rows, int n) {
 static void j_clear(Buf *t) {
   Shape *s=(Shape *)t[J_SHAPE].p;
   FR(i,t[J_SHAPE].n) free(s[i].text),free(s[i].curve);
+  FR(i,t[J_ASSET].n)fx_unref(((JAsset *)t[J_ASSET].p)[i].p);
   FR(i,J_N) free(t[i].p),t[i]=(Buf){0};
 }
 static int j_rows(Rd *r, Buf *t) {
@@ -248,6 +224,29 @@ static void j_addmask(JGen *g, u8 *p, int id) {
   if(!slot){g->e.cap=-1;return;}
   put(&g->e,&t,sizeof t),*slot=g->e.n/(int)sizeof t;
 }
+static int j_assetvalid(int kind,int w,int h,M m) {
+  return kind>=FA_IMAGE && kind<=FA_MASK && z_dim(w,h) && (kind!=FA_PALETTE || h==1) && (kind!=FA_MASK || !memcmp(&m,&ID,sizeof m));
+}
+static int j_fxrow(JGen *g,Buf *t,Adjust q) {
+  FR(j,2) {
+    FxAsset **slot=j?&q.mask:&q.asset,*a=*slot;
+    if(j && !a)continue;
+    if((j?FA_MASK:fx_assetkind(&q))!=(a?a->kind:0))return 0;
+    if(!a)continue;
+    int k=j_get(&g->m,(uintptr_t)a),id;
+    if(k)id=-1-((JTile *)g->e.p)[k-1].mask;
+    else {
+      if(!j_assetvalid(a->kind,a->w,a->h,a->m))return 0;
+      put(t+J_ASSET,&(JAsset){a->kind,a->w,a->h,a->m},sizeof(JAsset));
+      if(t[J_ASSET].cap<0)return 0;
+      id=t[J_ASSET].n/(int)sizeof(JAsset);
+      j_addmask(g,(u8 *)a,-1-id);
+      if(g->e.cap<0)return 0;
+    }
+    *slot=(FxAsset *)(uintptr_t)id;
+  }
+  return put(t+J_FX,&q,sizeof q),t[J_FX].cap>=0;
+}
 static int j_step(int budget) {
   JGen *g = &j_new; JTile *e = (JTile *)g->e.p; int n = g->e.n / (int)sizeof *e; if (!g->b.p) return 0;
   for (; budget > 0 && g->i < n; g->i++) {
@@ -255,8 +254,10 @@ static int j_step(int budget) {
     if (t->n) put(&g->b, j_old.b.p + t->at, t->n), budget -= 1 + t->n / 4096;
     else if (t->mask) {
       if (!g->row) t->at = at;
-      int size = g->d.w * g->d.h, k = MIN(J_STRIP, size - g->row), a = j_open(&g->b, "ptMM");
-      put32(&g->b, t->mask), put32(&g->b, g->row), zlib(&g->b, (const u8 *)t->t + g->row, k, 1), j_close(&g->b, a), g->row += k, budget -= 6 * J_COST;
+      const FxAsset *v=t->mask < -1?(const FxAsset *)t->t:0;
+      const u8 *src=v?(const u8 *)v->p:(const u8 *)t->t;
+      int size=v?(int)fx_assetbytes(v->kind,v->w,v->h):g->d.w*g->d.h,k=MIN(J_STRIP,size-g->row),a=j_open(&g->b,v?"ptMA":"ptMM");
+      put32(&g->b,v?-1-t->mask:t->mask),put32(&g->b,g->row),zlib(&g->b,src+g->row,k,1), j_close(&g->b, a), g->row += k, budget -= 6 * J_COST;
       if (g->row < size) { g->i--; continue; }
       at = t->at, g->row = 0;
     } else j_enc(&g->b, t), budget -= J_COST;
@@ -278,7 +279,7 @@ static int j_begin(int side) {
       put(t+J_STYLE,&(JStyle){t[J_LAYER].n/(int)sizeof *l-1,*l->style},sizeof(JStyle));
       put(t+J_EFFECT,l->style->e,sizeof l->style->e);
     }
-    if(l->nfx)put(t+J_FX,l->fx,sizeof(Adjust)*l->nfx);
+    FR(o,l->nfx)if(!j_fxrow(g,t,l->fx[o]))goto fail;
     FR(k, l->nk+!!l->path.c) {
     int path=k==l->nk; Key q = path?l->path:l->k[k]; Cel *c = q.c; int *v = c ? j_at(&cels, (uintptr_t)c) : 0;
     if((c && !v) || !io_ok())goto fail;
@@ -298,7 +299,7 @@ static int j_begin(int side) {
   } } }
   if (g->e.cap < 0) goto fail;
   put(t + J_DOC, d, sizeof *d), put(t + J_APP, &A, sizeof A), put32(&raw, J_VER);
-  FR(i, J_N) { if (t[i].cap < 0) goto fail; if(i>=J_STYLE && i<=J_EFFECT && !t[i].n)continue; j_row(&raw, i, t[i].p, t[i].n / j_tab[i].size); free(t[i].p), t[i].p = 0; }
+  FR(i, J_N) { if (t[i].cap < 0) goto fail; if(i>=J_STYLE && !t[i].n)continue; j_row(&raw, i, t[i].p, t[i].n / j_tab[i].size); free(t[i].p), t[i].p = 0; }
   if (raw.cap < 0 || raw.n > MEM_MAX / 8) goto fail;
   float k = MIN(1, (float)side / MAX(D.w, D.h)); Surf s = r_surf((int)(D.w * k), (int)(D.h * k));
   if(!s.p)goto fail;
@@ -332,10 +333,57 @@ static int j_graph(int id, int depth, int *cost) {
   }
   return cost[id] = n | h << 20, n;
 }
+static int j_fxload(Buf *t,Buf strips) {
+  JAsset *a=(JAsset *)t[J_ASSET].p;
+  Adjust *fx=(Adjust *)t[J_FX].p;
+  int n=t[J_ASSET].n,count=0,next=0;
+  if(strips.cap<0)return 0;
+  FR(i,t[J_FX].n) {
+    Adjust *q=fx+i;
+    if(!fx_datavalid(q) || q->mix<0 || q->point.x<0 || q->point.y<0)return 0;
+    FR(j,3) {
+      const UFParam *u=u_fadj[q->kind]+j;
+      float v=q->v[j],unit=MAX(1,u->hi);
+      if(!u->name) { if(!(fabsf(v)<=1))return 0;continue; }
+      if(!(v>=u->lo/unit && v<=u->hi/unit))return 0;
+      if((u->fmt=='b' || uf_modes(u->fmt)) && v!=roundf(v*unit)/unit)return 0;
+    }
+    if(q->kind==F_GRADMAP)q->ink.kind=P_LINEAR,q->ink.g=ID;
+    FR(j,2) {
+      uintptr_t id=(uintptr_t)(j?q->mask:q->asset);
+      if(j && !id)continue;
+      if(id>(uintptr_t)n || id>(uintptr_t)count+1 || (j?FA_MASK:fx_assetkind(q))!=(id?a[id-1].kind:0))return 0;
+      if(id>(uintptr_t)count)count++;
+    }
+  }
+  if(n!=count)return 0;
+  FR(i,n) {
+    JAsset *v=a+i;
+    if(!j_assetvalid(v->kind,v->w,v->h,v->m))return 0;
+    int bytes=(int)fx_assetbytes(v->kind,v->w,v->h);
+    if((bytes+J_STRIP-1)/J_STRIP>(int)(strips.n/sizeof(JC))-next)return 0;
+    v->p=fx_asset(v->kind,v->w,v->h,v->m);
+    if(!v->p)return 0;
+    for(int off=0;off<bytes;off+=J_STRIP) {
+      JC c=((JC *)strips.p)[next++];
+      Rd r={c.p,c.n};
+      if(rd32(&r)!=(u32)i+1 || rd32(&r)!=(u32)off)return 0;
+      int len=MIN(J_STRIP,bytes-off),got=0;
+      u8 *p=z_inflate(c.p+8,c.n-8,1,&got,len);
+      if(!p || got!=len)return free(p),0;
+      memcpy((u8 *)v->p->p+off,p,len),free(p);
+    }
+  }
+  if(next!=(int)(strips.n/sizeof(JC)))return 0;
+  FR(i,t[J_FX].n) {
+    if(fx[i].asset)fx[i].asset=a[(uintptr_t)fx[i].asset-1].p;
+    if(fx[i].mask)fx[i].mask=a[(uintptr_t)fx[i].mask-1].p;
+  }
+  return 1;
+}
 static int j_take(const u8 *d, int n, int restore) {
   if (n < 53 || memcmp(d, "\211PNG\r\n\032\n", 8) || (memcmp(d + 37, "ptMD", 4) && !restore)) return 0;
-  typedef struct { const u8 *p; int n; Tile *t; } JC;
-  Buf list = {0}, masks = {0}, t[J_N] = {0}; struct JMap ids = {0};
+  Buf list = {0}, masks = {0}, assets={0}, t[J_N] = {0}; struct JMap ids = {0};
   int ok = 0, lost = 0, k = 0, at[4] = {0}, meta = 0, nsel = 0, ntime=0; const u8 *sel = 0, *timing=0; int64_t work = 0;
   for (int i = 37; i < n - 8 && work < 8ll * n; i++) {
     const u8 *p = memchr(d + i, 'p', n - 8 - i); if (!p) break;
@@ -351,6 +399,7 @@ static int j_take(const u8 *d, int n, int restore) {
       *v=list.n/(int)sizeof c;
     } else if (p[-1]=='L' && size<=1u<<24) timing=p,ntime=size;
     else if (p[-1] == 'S') sel = p, nsel = size;
+    else if(p[-1]=='A' && size>8 && size<J_STRIP*2)put(&assets,&(JC){p,(int)size},sizeof(JC));
     else if (p[-1] == 'M' && size > 8 && size < J_STRIP * 2 && masks.n < 1 << 21) put(&masks, &(JC){p, (int)size}, sizeof(JC));
     else if (p[-1] == 'D' && !meta) {
       j_clear(t);
@@ -369,13 +418,8 @@ static int j_take(const u8 *d, int n, int restore) {
   Adjust *fx=(Adjust *)t[J_FX].p;
   if(ok) {
     int n=0;
-    FR(i,t[J_LAYER].n) { n+=l[i].nfx; if(l[i].nfx && l[i].kind!=L_RASTER)ok=0; }
-    if(n!=t[J_FX].n)ok=0;
-    FR(i,t[J_FX].n) {
-      Adjust *q=fx+i;
-      if(!fx_live(q->kind) || !fx_datavalid(q) || q->mix<0) { ok=0;break; }
-      if(q->kind==F_GRADMAP)q->ink.kind=P_LINEAR,q->ink.g=ID;
-    }
+    FR(i,t[J_LAYER].n)n+=l[i].nfx;
+    ok=n==t[J_FX].n && j_fxload(t,assets);
   }
   for (int i = 0, o = 0; ok && i < ns; o += s[i++].nl) {
     int max = 0; ok = s[i].nl > 0;
@@ -440,7 +484,7 @@ static int j_take(const u8 *d, int n, int restore) {
           v->c=cel_ref(cel[(uintptr_t)v->c-1]),y->nk++,q->nf=MAX(q->nf,v->f+1);
         }
         if(y->nfx) {
-          y->fx=r_dup(fx,y->nfx*sizeof *fx);
+          y->fx=fx_dup(fx,y->nfx);
           if(!y->fx)goto failed;
           fx+=y->nfx;
         }
@@ -511,7 +555,7 @@ finish:
     if (ok && (j_lost = lost)) toast("Damaged project. Some tiles are missing");
   }
   j_clear(t);
-  return free(masks.p), free(list.p), free(ids.s), free(cel), ok;
+  return free(assets.p),free(masks.p), free(list.p), free(ids.s), free(cel), ok;
 }
 static int j_ptm_load(const char *name, const u8 *d, int n) { return (void)name, j_take(d, n, 0); }
 static int autosave_load(const u8 *d, int n) {
@@ -573,7 +617,9 @@ static int j_preview(Zip *z, const char *name) {
   FR(i, s.w * s.h) s.p[i] = unpremul(s.p[i]);
   return j_png(z, name, (Img){s.p, s.w, s.h});
 }
+#include "exportfx.h"
 static int j_ora_save(Buf *b) {
+  if(j_groups())return j_effects(b,j_ora_save,0);
   Zip z = {0}; Buf a = {0}; int depth = 0, ok = 1;
   zip_add(&z, "mimetype", "image/openraster", 16, 1);
   putfmt(&a, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<image version=\"0.0.6\" w=\"%d\" h=\"%d\" xmlns:pt=\"urn:click.thunk.paint\"><stack>\n", D.w, D.h);
@@ -935,6 +981,7 @@ static int j_clock(int **at) {
   return hz;
 }
 static int j_kra_save(Buf *b) {
+  if(j_groups())return j_effects(b,j_kra_save,1);
   int *at=0,hz=j_clock(&at),anchor=-1;
   if (!hz) return 0;
   if (CS.nf>1) FR(i,CS.nl) if (CS.l[i].kind!=L_FOLDER) {

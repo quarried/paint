@@ -39,7 +39,7 @@ static void obj_alpha(Fx s,int k,float a,float b,float c) {
 }
 static int obj_smooth(Fx s,float a,float b) {
   if(!a)return 1;
-  Fx t={s.w,s.h,r_dup(s.p,(size_t)s.w*s.h*4)};
+  Fx t={s.w,s.h,.p=r_dup(s.p,(size_t)s.w*s.h*4)};
   if(!t.p)return 0;
   FR(y,s.h)FR(x,s.w) {
     int i=y*s.w+x;
@@ -61,7 +61,7 @@ static int obj_smooth(Fx s,float a,float b) {
 static int obj_blur(Fx s,int k,float a,float b,float c) {
   int shadow=k==F_INSHADOW;
   if(!shadow && (!a||!b))return 1;
-  Fx t={s.w,s.h,r_dup(s.p,(size_t)s.w*s.h*4)};
+  Fx t={s.w,s.h,.p=r_dup(s.p,(size_t)s.w*s.h*4)};
   if(!t.p)return 0;
   if(!fx_blur(t,(shadow?c:a)*60))return free(t.p),0;
   float dx=-cosf(b*3.14159265f)*a*96,dy=-sinf(b*3.14159265f)*a*96;

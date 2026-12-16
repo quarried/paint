@@ -206,14 +206,14 @@ static void pd_layers(PDW *o,int lo,int hi,int f,M k,M base,int level) {
     float alpha=l->op/255.f,a=1; M m=ID; Cel *c=0;
     if(o->eps!=2)putfmt(&o->cmd,"/PaintLayer << /Name "),pd_hexout(&o->cmd,l->name,0),putfmt(&o->cmd," >> BDC\n");
     else if(l->clip || (l->blend && l->blend!=B_PASS)){o->flat=1;return;}
-    int path=l->kind==L_VECTOR && !l->mask && key_eval(l,f,&c,&m,&a);
+    int path=l->kind==L_VECTOR && !fx_active(l) && !l->mask && key_eval(l,f,&c,&m,&a);
     if (path) FR(t,c->ns) {
       Shape *s=c->s+t;
       if ((s->tint>>24) || s->glow || s->shadow || s->blur || pd_fade(&s->fill) || pd_fade(&s->line)) path=0;
       if (s->kind==S_SYM && (s->alpha!=1 || l->op!=255 || l->blend)) path=0;
     }
     if (l->kind==L_FOLDER) {
-      if (!l->mask && l->op==255 && (!l->blend || l->blend==B_PASS)) pd_layers(o,i,j,f,k,base,level+1);
+      if (!fx_active(l) && !l->mask && l->op==255 && (!l->blend || l->blend==B_PASS)) pd_layers(o,i,j,f,k,base,level+1);
       else {
         Surf g=r_surf(D.w,D.h);
         if (g.p) { r_item(CS.l,i,j,f,ID,255,0,0,&g); FR(p,D.w*D.h) g.p[p]=unpremul(g.p[p]); }
@@ -240,13 +240,24 @@ static u32 pd_sign(const u8 *p,int n,int at) {
   u32 x=crc(p,at),y=crc(p+at+10,n-at-10);
   return x^((y<<13)|(y>>19));
 }
+enum { PD_PDF,PD_EPS,PD_ODG };
+static int pd_flat(int type) {
+  for(int i=CS.nl;i;) {
+    Layer *l=CS.l+--i;
+    int group=l->kind==L_FOLDER,filtered=group && fx_active(l);
+    if(l->vis && (l->clip || (type==PD_PDF?!pd_modes[l->blend]:l->blend && l->blend!=B_PASS) ||
+        (type==PD_ODG && group && !filtered && (l->mask || l->op!=255))))return 1;
+    if(filtered)i=j_group_start(i);
+  }
+  return 0;
+}
 static int pd_write(Buf *b,int pages) {
   if (!pd_pagesize(pages)) return 0;
   PDW o={b}; double w=D.w*.75,h=D.h*.75; M base={.75f,0,0,-.75f,0,h};
   putfmt(b,"%%PDF-1.7\n%%\303\251\377\375\n"),put(&o.off,0,4*(pages+3));
+  int flat=pd_flat(PD_PDF);
   FR(page,pages) {
-    int f=pages>1?page:D.f,flat=0;
-    FR(i,CS.nl) if (CS.l[i].vis && (CS.l[i].clip || !pd_modes[CS.l[i].blend])) flat=1;
+    int f=pages>1?page:D.f;
     o.im.n=o.gs.n=o.pat.n=o.cmd.n=0,o.state=0;
     putfmt(&o.cmd,"q 1 J 1 j 4 M "),pd_mat(&o.cmd,base),put(&o.cmd,"cm\n",3);
     if (flat) pd_image(&o,i2_frame(f),0,0,ID,1,0);
@@ -1277,9 +1288,9 @@ static int eps_write(Buf *b,int eps) {
     "/BI {mark} bind def /ID {counttomark 2 idiv {def} repeat pop Width Height 8 [Width 0 0 Height neg 0 Height]\n"
     " currentfile /ASCIIHexDecode filter /FlateDecode filter false 3 colorimage} bind def /EI {} def\n%%%%EndProlog\n");
   if (!eps) putfmt(b,"<< /PageSize [%.2f %.2f] >> setpagedevice\n",w,h);
+  int flat=pd_flat(PD_EPS);
   FR(i,pages) {
-    PDW o={.b=b,.eps=1}; int f=eps?D.f:i;
-    FR(k,CS.nl) if (CS.l[k].vis && (CS.l[k].clip || (CS.l[k].blend && CS.l[k].blend!=B_PASS))) o.flat=1;
+    PDW o={.b=b,.eps=1,.flat=flat}; int f=eps?D.f:i;
     putfmt(b,"%%%%Page: %d %d\nq 1 J 1 j 4 M .75 0 0 -.75 0 %.2f cm\n",i+1,i+1,h);
     if (!o.flat && D.bg>>24) {
       pd_col(&o.cmd,over(~0u,premul(D.bg)));

@@ -50,13 +50,14 @@ static F4 map_texel(Fx t,float x,float y,float sx,float sy) {
   }
   return z/(w*h);
 }
-static void map_apply(Fx s,Surf t,int lum,int inv,int replace,float opacity,R rect) {
+static void map_apply(Fx s,Surf t,int lum,int inv,int replace,float opacity,R rect,int fit) {
   float sx=(float)t.w/(rect.x1-rect.x0),sy=(float)t.h/(rect.y1-rect.y0);
   int aligned=rect.x0==0 && rect.y0==0 && s.w==t.w && s.h==t.h && sx==1 && sy==1;
   FR(y,s.h)FR(x,s.w) {
     int i=y*s.w+x;
     if(!s.p[i])continue;
-    F4 z=aligned?r_in(t.p[i]):map_texel((Fx){t.w,t.h,t.p},(x-rect.x0+.5f)*sx,(y-rect.y0+.5f)*sy,sx,sy);
+    int X=x-rect.x0,Y=y-rect.y0;
+    F4 z=aligned?r_in(t.p[i]):!fit?((unsigned)X<(unsigned)t.w && (unsigned)Y<(unsigned)t.h?r_in(t.p[Y*t.w+X]):r_all(0)):map_texel((Fx){t.w,t.h,.p=t.p},(x-rect.x0+.5f)*sx,(y-rect.y0+.5f)*sy,sx,sy);
     float m=lum?r_lum(z):z[3];
     if(inv)m=255-m;
     F4 p=r_in(s.p[i]);
@@ -68,7 +69,7 @@ static void map_stats(MFStats *z,Fx s,int left,int top,int mask) {
   u32 prev=0; F4 v={0};
   FR(y,s.h)for(int x=0;x<s.w;x+=TS) {
     int n=MIN(TS,s.w-x);
-    u8 buf[TS];const u8 *m=mask?r_cov(D.sel,left+x,top+y,n,buf):0;
+    u8 buf[TS];const u8 *m=mask?r_cov_m(s.m,s.sel,left+x,top+y,n,buf):0;
     FR(i,n) {
       u32 p=s.p[y*s.w+x+i];
       int w=(p>>24)*(m?m[i]:255);
@@ -79,24 +80,13 @@ static void map_stats(MFStats *z,Fx s,int left,int top,int mask) {
     }
   }
 }
-static int map_match(Fx s,int left,int top,int below,float strength,float contrast) {
+static int map_match(Fx s,int left,int top,float strength,float contrast) {
   MFStats from={0},to={0};
   if(!strength)return 1;
-  if(below) {
-    u32 *p=r_sample(D.lay-1);
-    if(!p)return 0;
-    map_stats(&to,(Fx){D.w,D.h,p},0,0,0);
-    free(p);
-  } else {
-    u32 size=GRID(r_cb.c);int w=size&65535;
-    FR(i,w*(int)(size>>16))if(r_cb.c->t[i]) {
-      u32 tmp[TS*TS],*p=r_cb.c->t[i]->px;
-      if(r_cb.nfx)memcpy(tmp,p,sizeof tmp),fx_run(r_cb.fx,r_cb.nfx,tmp,TS,TS,i%w*TS,i/w*TS),p=tmp;
-      map_stats(&to,(Fx){TS,TS,p},0,0,0);
-    }
-  }
+  FxAsset *a=s.q->asset;
+  map_stats(&to,(Fx){a->w,a->h,.p=a->p},0,0,0);
   if(!to.n)return toast("Reference image is empty"),1;
-  map_stats(&from,s,left,top,D.sel!=0);
+  map_stats(&from,s,left,top,s.sel!=0);
   if(!from.n)return 1;
   F4 scale={1,1,1,1},shift={0};
   FR(i,3) {
@@ -120,58 +110,42 @@ static int map_match(Fx s,int left,int top,int below,float strength,float contra
   return 1;
 }
 static int map_ref(int k,Fx s,int left,int top,float a,float b,float c) {
-  int below=k==F_LAYERALPHA || (k==F_MATCHCOLOUR && c>.5f);
-  if(below && (!D.s || D.lay<=0 || D.lay>=CS.nl || CS.l[D.lay-1].depth!=LY.depth))
-    return toast("Choose a layer with another layer below it"),1;
-  if(!below && !r_cb.c)return toast("Copy pixels in Paint first"),1;
-  if(k==F_MATCHCOLOUR)return map_match(s,left,top,below,a,b);
-  R dst={0,0,s.w,s.h};
-  M m=r_op.mi;m.e-=left,m.f-=top;
-  int w=s.w,h=s.h;
-  if(!below) {
-    R src=r_bounds(r_cb.c);
-    if(empty(src))return toast("Copy pixels in Paint first"),1;
-    if(c>.5f) {
-      R box=r_bbox(r_cb.m,src);
-      if(empty(box))return 1;
-      if(!empty(r_op.box))dst=(R){r_op.box.x0-left,r_op.box.y0-top,r_op.box.x1-left,r_op.box.y1-top};
-      m=ID,m.e=-box.x0,m.f=-box.y0;
-      w=box.x1-box.x0,h=box.y1-box.y0;
-    }
-    m=mul(m,r_cb.m);
-  }
-  Surf t=r_surf(w,h);
-  if(!t.p)return 0;
-  if(below)r_item(CS.l,r_block(D.lay-1),D.lay-1,D.f,m,255,0,0,&t);
-  else r_draw(r_cb.c,m,1,&t,r_cb.fx,r_cb.nfx);
-  if(io_ok())map_apply(s,t,(below?b:a)>.5f,(below?c:b)>.5f,!below,below?a:1,dst);
-  return free(t.p),io_ok();
+  if(k==F_MATCHCOLOUR)return map_match(s,left,top,a,b);
+  FxAsset *ref=s.q->asset;
+  int below=k==F_LAYERALPHA;
+  int x=(int)ref->m.e-left,y=(int)ref->m.f-top;
+  R dst={x,y,x+ref->w,y+ref->h};
+  int fit=!below && c>.5f;
+  if(fit && !empty(s.bounds))dst=(R){s.bounds.x0-left,s.bounds.y0-top,s.bounds.x1-left,s.bounds.y1-top};
+  map_apply(s,(Surf){ref->p,ref->w,ref->h,(R){0}},(below?b:a)>.5f,(below?c:b)>.5f,!below,below?a:1,dst,fit);
+  return 1;
 }
 typedef struct { u8 n,index[8]; } MFCell;
 static inline int map_dist(u32 a,u32 b) {
   int r=(int)CH(a,0)-(int)CH(b,0),g=(int)CH(a,1)-(int)CH(b,1),z=(int)CH(a,2)-(int)CH(b,2);
   return 3*r*r+6*g*g+2*z*z;
 }
-static int map_near(const Color *p,int n,MFCell *grid,u32 c) {
-  if(!grid)return lib_nearest(c);
+static int map_near(const FxAsset *a,int n,MFCell *grid,u32 c) {
+  const u32 *p=a->p;
+  if(!grid)return lib_fixed(a,c);
   MFCell *cell=grid+((CH(c,0)>>4)|(c&0xf000)>>8|(c&0xf00000)>>12);
   if(!cell->n) {
-    u32 v=(c&0xf0f0f0)|0x080808,q=p[lib_nearest(v)].c;
+    u32 v=(c&0xf0f0f0)|0x080808,q=p[lib_fixed(a,v)];
     int d=map_dist(v,q);
     FR(i,n) {
-      u32 z=p[i].c;
+      u32 z=p[i];
       int r=abs((int)CH(z,0)-(int)CH(q,0)),g=abs((int)CH(z,1)-(int)CH(q,1)),b=abs((int)CH(z,2)-(int)CH(q,2));
       if(map_dist(v,z)-d>16*(3*r+6*g+2*b))continue;
       if(++cell->n>LEN(cell->index))break;
       cell->index[cell->n-1]=i;
     }
   }
-  if(cell->n>LEN(cell->index))return lib_nearest(c);
+  if(cell->n>LEN(cell->index))return lib_fixed(a,c);
   int pick=cell->index[0];
   if(cell->n>1) {
-    int best=map_dist(c,p[pick].c);
+    int best=map_dist(c,p[pick]);
     for(int i=1;i<cell->n;i++) {
-      int j=cell->index[i],d=map_dist(c,p[j].c);
+      int j=cell->index[i],d=map_dist(c,p[j]);
       if(d<best)best=d,pick=j;
     }
   }
@@ -205,11 +179,11 @@ static u32 map_inks(u32 p,F4 fg,F4 ink) {
 }
 static int map_paint(int k,Fx s,float a,float b,float c) {
   F4 ink={a,b,c},bg={0},fg=r_in(FX_COL[0])/255;
-  const Color *pal=0;
+  const FxAsset *pal=s.q->asset;
   int n=0;
   if(k==F_REPLACE)fg=map_lab(FX_COL[0]),bg=map_lab(FX_COL[1]);
-  if(k==F_PALETTEMAP && (!a || !(n=lib_palette(&pal))))return 1;
-  if(n && b<=.5f && (lib_nearest(pal[0].c),!io_ok()))return 0;
+  if(k==F_PALETTEMAP && (!a || !(n=pal->w)))return 1;
+  if(n && b<=.5f && (lib_fixed(pal,pal->p[0]),!io_ok()))return 0;
   int count=b>.5f?0:map_grid(s,n);
   MFCell *grid=count?calloc(count,sizeof *grid):0;
   if(count && !grid)return 0;
@@ -223,7 +197,7 @@ static int map_paint(int k,Fx s,float a,float b,float c) {
       else {
         u32 z=unpremul(p);
         int ix=b>.5f?map_index(z,n):map_near(pal,n,grid,z);
-        F4 v=fx_color(r_in(pal[c>.5f?n-ix-1:ix].c),p>>24);
+        F4 v=fx_color(r_in(pal->p[c>.5f?n-ix-1:ix]),p>>24);
         q=r_out(r_in(p)*(1-a)+v*a);
       }
     }
@@ -232,16 +206,16 @@ static int map_paint(int k,Fx s,float a,float b,float c) {
   return free(grid),1;
 }
 static int map_floyd(Fx s,int left,int top,int levels,float amount,int usepal) {
-  const Color *pal=0;
-  int np=usepal?lib_palette(&pal):0,cells=map_grid(s,np);
+  const FxAsset *pal=s.q->asset;
+  int np=usepal?pal->w:0,cells=map_grid(s,np);
   if(usepal && !np)return 1;
-  if(np && (lib_nearest(pal[0].c),!io_ok()))return 0;
+  if(np && (lib_fixed(pal,pal->p[0]),!io_ok()))return 0;
   int w=s.w,n=w+2;
-  F4 *err=calloc(1,(size_t)n*2*sizeof(F4)+cells*sizeof(MFCell)+(D.sel?w:0));
+  F4 *err=calloc(1,(size_t)n*2*sizeof(F4)+cells*sizeof(MFCell)+(s.sel?w:0));
   if(!err)return 0;
   MFCell *grid=(MFCell *)(err+n*2);
   FR(y,s.h) {
-    const u8 *m=D.sel?r_cov(D.sel,left,top+y,w,(u8 *)(grid+cells)):0;
+    const u8 *m=s.sel?r_cov_m(s.m,s.sel,left,top+y,w,(u8 *)(grid+cells)):0;
     int rev=(y+top)&1,dx=rev?-1:1;
     F4 *line=err+n*rev+1,*next=err+n*(1-rev)+1;
     memset(next-1,0,n*sizeof(F4));
@@ -249,7 +223,7 @@ static int map_floyd(Fx s,int left,int top,int levels,float amount,int usepal) {
       u32 *p=s.p+y*w+x;
       if(!*p || (m&&!m[x]))continue;
       F4 u=r_in(*p),v=r_min(r_max(u+line[x],r_all(0)),r_all(u[3])),q;
-      if(pal)q=fx_color(r_in(pal[map_near(pal,np,cells?grid:0,r_out(fx_straight(v)))].c),u[3]);
+      if(np)q=fx_color(r_in(pal->p[map_near(pal,np,cells?grid:0,r_out(fx_straight(v)))]),u[3]);
       else {
         float t=(levels-1)/u[3];
         q=__builtin_convertvector(__builtin_convertvector(v*t+.5f,I4),F4)/t;

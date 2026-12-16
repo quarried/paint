@@ -37,7 +37,7 @@ static void send_clip(Cel *c, M m) {
   if (empty(r)) return toast("There is nothing to copy");
   Surf s = r_surf(r.x1 - r.x0, r.y1 - r.y0);
   if(!s.p)return toast("Not enough memory to copy");
-  m.e -= r.x0, m.f -= r.y0, r_draw(c,m,1,&s,r_cb.fx,r_cb.nfx);
+  m.e -= r.x0, m.f -= r.y0, cel_draw(c,m,1,&s);
   FR(i, s.w * s.h) s.p[i] = unpremul(s.p[i]);
   Buf b = {0}; png_write(&b, &(Img){s.p, s.w, s.h}), free(s.p);
   if (b.n && b.cap >= 0) clip_crc = crc(b.p, b.n), host_copy(b.p, b.n);
